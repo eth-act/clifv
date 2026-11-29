@@ -18,6 +18,7 @@ import FV.E2E.DeadCleanupPipeline
 import FV.E2E.VmctxLeafFinal
 import FV.E2E.FmaLeafFinal
 import FV.E2E.IreduceLeaf
+import FV.E2E.I128LogicLeaf
 import FV.E2E.IncomingArgSpFinal
 import FVTest.Backend.FnVerdict
 import FV.Opt.MidValCond
@@ -569,19 +570,24 @@ def runCore (input output : String) (o : Opts) (src : String)
   let specialCandidates := specialCandidates ++ vmctxCandidates.map fun (n, (_, vc)) =>
     (n, (vc, "E2E.backend_correct_vmctx_leaf"))
   let reduceTheorem := "E2E.IreduceLeaf.backend_correct_ireduce_leaf"
-  let nativeReduce := if !o.deadCleanup || mid.isSome ||
+  let logicTheorem := "E2E.I128Logic.backend_correct_i128_logic_leaf"
+  let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
     source.funcs.filterMap fun p => do
       guard (lg.accepted.contains p.name)
       guard ((source.funcs.filter (·.name == p.name)).length == 1)
       let f ← p.func.toOption
-      let shape ← E2E.IreduceLeaf.checkSource f
-      guard (shape.width.ty == .i64)
+      let thm ← if (E2E.IreduceLeaf.checkSource f).any (fun shape => shape.width.ty == .i64) then
+        some reduceTheorem
+      else if (f.blocks.any fun b => b.body.any fun s =>
+          s.inst matches .unary .bitrev .i128 _) && (E2E.I128Logic.checkSource f).isSome then
+        some logicTheorem
+      else none
       let g ← (pfc.funcs.find? (·.name == p.name)).bind (·.func.toOption)
       guard (I128Native.abiAgrees f g)
       let vc ← (I128Native.code true f).toOption
-      pure (p.name, (vc, reduceTheorem))
-  let specialCandidates := specialCandidates ++ nativeReduce
+      pure (p.name, (vc, thm))
+  let specialCandidates := specialCandidates ++ nativeLeaves
   let specialUsed ← IO.mkRef (#[] : Array (String × String))
   let allocNone : Array VCode → IO (Array (Except String AFunc)) := fun vcs => do
     -- regalloc2 sees the code as Cranelift's lowering gives it (`CraneliftInput.shape`, #551)
@@ -673,16 +679,18 @@ def runCore (input output : String) (o : Opts) (src : String)
       let (vcp, rf, _, _) ← allocRecord n
       let _ ← E2E.FmaLeaf.checkArtifact f vcp rf c.preserveFramePointers a
       pure n
-  let coveredReduce : List String :=
+  let coveredNative : List (String × String) :=
     if proved.isNone || mid.isSome then [] else
       source.funcs.filterMap fun p => do
         guard (lg.accepted.contains p.name)
         let f ← p.func.toOption
         let a ← fa.funcs.find? (·.name == p.name)
-        let _ ← E2E.IreduceLeaf.check f a
-        pure p.name
+        if (E2E.IreduceLeaf.check f a).isSome then pure (p.name, reduceTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == logicTheorem) &&
+            (E2E.I128Logic.check f a).isSome then pure (p.name, logicTheorem)
+        else none
   let fa := { fa with unverified := fa.unverified.filter fun (n, _) =>
-    !coveredFma.contains n && !coveredReduce.contains n }
+    !coveredFma.contains n && (coveredNative.lookup n).isNone }
   let leafTheorem (name : String) :=
     if lg.accepted.contains name then "E2E.backend_correct_legal_wide_cleanup_exL"
     else "backend_correct_final_cleanup_leaf"
@@ -717,17 +725,17 @@ def runCore (input output : String) (o : Opts) (src : String)
         else if lg.accepted.contains name then legalLeafMiss? name rf a
         else none
       | _, _ => some "missing compilation record"
-  let leaves := nf.toList.filter fun p => !coveredFma.contains p.1 && !coveredReduce.contains p.1 &&
+  let leaves := nf.toList.filter fun p => !coveredFma.contains p.1 && (coveredNative.lookup p.1).isNone &&
     !special.any (·.1 == p.1) && fa.funcs.any (·.name == p.1) &&
     !fa.unverified.any (·.1 == p.1) && !fa.unvalidated.any (·.1 == p.1) && !rs0.any (·.1 == p.1)
   let outside := leaves.filterMap fun (n, why) => (leafMiss? n).map fun m =>
     (n, s!"{why} outside {leafTheorem n}: {m}")
   let fa := { fa with unverified := fa.unverified ++ outside }
   let coveredLeaves := (leaves.filter fun p => (leafMiss? p.1).isNone).map (·.1)
-  let checkedSpecial := special.toList.filter fun (n, _) => !coveredReduce.contains n &&
+  let checkedSpecial := special.toList.filter fun (n, _) => (coveredNative.lookup n).isNone &&
     !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n) && !rs0.any (·.1 == n)
   let specialMiss? (n : String) : Option String :=
-    if (nativeReduce.lookup n).isSome then some "emitted reduction failed its artifact check"
+    if (nativeLeaves.lookup n).isSome then some "emitted native leaf failed its artifact check"
     else match allocRecord n, fa.funcs.find? (·.name == n) with
     | some (vcp, rf, af, chk), some a =>
       if !(chk || (checkAlloc vcp rf).isOk) then some "allocation check"
@@ -764,7 +772,7 @@ def runCore (input output : String) (o : Opts) (src : String)
     | .ok f, some a =>
       if fa.unverified.any (·.1 == p.name) || fa.unvalidated.any (·.1 == p.name) ||
           coveredLeaves.contains p.name || (coveredSpecial.lookup p.name).isSome ||
-          coveredFma.contains p.name || coveredReduce.contains p.name ||
+          coveredFma.contains p.name || (coveredNative.lookup p.name).isSome ||
           (spPatches.lookup p.name).isSome || rs0.any (·.1 == p.name) then none
       else
         let rec? := allocRecord p.name
@@ -829,9 +837,9 @@ def runCore (input output : String) (o : Opts) (src : String)
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson "E2E.FmaLeaf.backend_correct_fma_leaf"),
           ("source_semantics", Lean.toJson "Clif.RunLoopFma")]
-      else if coveredReduce.contains name then
+      else if let some thm := coveredNative.lookup name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
-          ("theorem", Lean.toJson reduceTheorem)]
+          ("theorem", Lean.toJson thm)]
       else if (spPatches.lookup name).isSome then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson "Backend.IncomingArgSp.backend_correct_incoming_arg_sp")]
