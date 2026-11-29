@@ -458,6 +458,16 @@ class StockIntegrationTests(unittest.TestCase):
                          for f in v["functions_compared"]}
             self.assertTrue(functions["%stack_addr_big"]["honest"], functions["%stack_addr_big"])
 
+    def test_proved_settings_native_i128_counts_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate((("isa/aarch64/bitops.clif", (9, 19)),
+                                                    ("runtests/i128-bitops-count.clif", (0, 1)))):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
