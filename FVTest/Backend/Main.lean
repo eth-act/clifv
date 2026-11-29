@@ -576,29 +576,57 @@ def runCore (input output : String) (o : Opts) (src : String)
   -- call: `bl`/`blr` write x30, and so do the TLS descriptor call and `try_call`'s call) and every
   -- argument is in a register (`E2E.regArgsB`). A function without calls is unwound through by
   -- no exception, so the theorem's normal-return form covers it. Only with dead cleanup (the
-  -- theorem's pipeline), and not for an `i128`-legalised function (`backend_correct_legal_wide`
-  -- has no frameless form). (`--opt` is refused in this mode.) A function
+  -- theorem's pipeline). Checked i128 legalization can use the same frameless backend
+  -- theorem when its artifact is reproduced by the cleanup pipeline. A function
   -- constant-phi removal changed is covered by the theorem composed with the pass (`E2E.pass_lift`).
   -- With the spill fallback allocation (`AllocChecked` in place of `checkAlloc`), the theorem's
   -- `CompiledCleanupAL` form `E2E.backend_correct_final_cleanup_exL` covers it.
   let nf ← noFrame.get
+  let recs ← records.get
+  let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
+  let leafTheorem (name : String) :=
+    if lg.accepted.contains name then "E2E.backend_correct_legal_wide_cleanup_exL"
+    else "backend_correct_final_cleanup_leaf"
+  let legalLeafMiss? (name : String) (rf : RFunc) (a : FnAsm) : Option String := do
+    let some f := ((lg.file.funcs.find? (·.name == name)).bind (·.func.toOption))
+      | return "missing legalized function"
+    if !Backend.verifiable f then return "legalized function outside InSubset"
+    if Opt.ConstPhi.keeps header f then return "legalized function changed by constant-phi removal"
+    let .ok vc := lowerFunction f | return "lowerFunction failed on the legalized function"
+    if !Proof.Driver.lowerCheck f vc then return "lowerCheck rejected the legalized function"
+    let .ok vcp := prepareChecked (cleanupStage f vc) | return "prepareChecked failed"
+    if !(checkAlloc vcp rf).isOk then return "checkAlloc rejected the legalization's allocation"
+    let .ok af := lowerRFunc vcp rf | return "lowerRFunc failed on the legalized function"
+    let af := frameless false vcp af
+    let .ok a' := emitFunc a.k af | return "emitFunc failed on the legalized function"
+    if !(decide (a'.name = a.name ∧ a'.k = a.k ∧ a'.lines = a.lines ∧
+        a'.size = a.size ∧ a'.traps = a.traps ∧ a'.alias = a.alias)) then
+      return "the checked legalization pipeline does not reproduce the emitted function"
+    if !Proof.formsCoveredB ⟨a.k, af.slotBase⟩ vcp then return "FormsCovered"
+    none
   let leafMiss? (name : String) : Option String :=
     if !o.deadCleanup then some "no dead cleanup (backend_correct_final_cleanup_leaf's pipeline)"
-    else if lg.accepted.contains name then some "i128-legalised"
     else if !(fa.funcs.find? (·.name == name)).any (·.leafChk) then
       some "FnAsm.leafChk: a line other than ret names x29/x30"
     else if !((pf.funcs.find? (·.name == name)).bind (·.func.toOption)).any (E2E.regArgsB ·.sig) then
       some "E2E.regArgsB: an argument on the stack"
-    else none
+    else
+      match allocRecord name, fa.funcs.find? (·.name == name) with
+      | some (vcp, rf, af, chk), some a =>
+        if !(chk || (checkAlloc vcp rf).isOk) then some "allocation check"
+        else if !Proof.formsCoveredB ⟨a.k, af.slotBase⟩ vcp then some "FormsCovered"
+        else if lg.accepted.contains name then legalLeafMiss? name rf a
+        else none
+      | _, _ => some "missing compilation record"
   let rs0 ← rejected.get
   let leaves := nf.toList.filter fun p => fa.funcs.any (·.name == p.1) &&
     !fa.unverified.any (·.1 == p.1) && !fa.unvalidated.any (·.1 == p.1) && !rs0.any (·.1 == p.1)
   let outside := leaves.filterMap fun (n, why) => (leafMiss? n).map fun m =>
-    (n, s!"{why} outside backend_correct_final_cleanup_leaf: {m}")
+    (n, s!"{why} outside {leafTheorem n}: {m}")
   let fa := { fa with unverified := fa.unverified ++ outside }
   let coveredLeaves := (leaves.filter fun p => (leafMiss? p.1).isNone).map (·.1)
   for n in coveredLeaves do
-    say (s!"lean-backend: {input}: %{n}: frameless leaf, backend_correct_final_cleanup_leaf " ++
+    say (s!"lean-backend: {input}: %{n}: frameless leaf, {leafTheorem n} " ++
       "(normal-return form: FnAsm.leafChk admits no call, so no exception unwinds through it)")
   -- The per-function verdict (#1096): a compiled function inside the theorems' scope is reported
   -- verified only by the theorem whose checkable premises `lean-backend` decided on the objects it
@@ -615,7 +643,6 @@ def runCore (input output : String) (o : Opts) (src : String)
   let provenOpt : Bool := match o.opt with
     | some c => c.rules == .cranelift && c.ruleAllow == .proven
     | none => false
-  let recs ← records.get
   let stockOn := !pipelineT && !o.opt.isSome && stock.isNone &&
     !(pfc.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry))
   let facts : List (String × FVTest.Backend.FnVerdict.Facts) := pf.funcs.filterMap fun p =>
@@ -624,7 +651,7 @@ def runCore (input output : String) (o : Opts) (src : String)
       if fa.unverified.any (·.1 == p.name) || fa.unvalidated.any (·.1 == p.name) ||
           coveredLeaves.contains p.name || rs0.any (·.1 == p.name) then none
       else
-        let rec? := (recs.find? (·.1 == p.name)).bind (·.2)
+        let rec? := allocRecord p.name
         let scope : FVTest.Backend.FnVerdict.Scope :=
           if Compile.functionE f then .integer else if Compile.functionET f then .typedT
           else if Compile.functionETC f then .typedTC else .typedTCF
@@ -684,7 +711,7 @@ def runCore (input output : String) (o : Opts) (src : String)
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unvalidated", Lean.toJson r)]
       else if coveredLeaves.contains name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
-          ("theorem", Lean.toJson "backend_correct_final_cleanup_leaf"),
+          ("theorem", Lean.toJson (leafTheorem name)),
           ("frameless_leaf", Lean.toJson "no call (FnAsm.leafChk): the normal-return form covers it")]
       else if fa.funcs.any (·.name == name) then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true)]

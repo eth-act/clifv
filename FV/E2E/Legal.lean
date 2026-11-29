@@ -91,6 +91,45 @@ theorem memBounded_of_holds {Γ : Rel} {f : Clif.Function} {sl : List (Clif.Slot
     {cm : Clif.Mem} {w : Arm.ArmState} (h : Γ.holds f sl cm w) : Opt.Legal.MemBounded cm :=
   fun a n hv => (h.1.valid a n hv).1
 
+/-- Lift any machine refinement of the validated legalization through the `i128` ABI split.
+The machine compiler can choose its frame layout independently of this argument. -/
+theorem legal_wide_lift {f g : Clif.Function} {cert : Opt.Legalize128.Cert}
+    {env : Clif.Env} {p p' : Clif.Program} {args args' : List Clif.Val} {cs cs' : Clif.State}
+    {fb : FnBin} {base ra : BitVec 64} {step : Arm.ArmState → Arm.ArmState} {s : Arm.ArmState}
+    (hchk : Opt.Legal.checkW f g cert = true)
+    (hE : Opt.Legal.EnvOk env ⟨f, g, cert⟩ p p')
+    (hexp : Opt.Legal.ExpRel ((Opt.Legal.groups f.sig.params).getD []) args args')
+    (hcs : ClifEntry f args cs) (hcs' : ClifEntry g args' cs')
+    (hsl : cs'.frame.slots = cs.frame.slots) (hmem : cs'.mem = cs.mem)
+    (hM : Opt.Legal.MemBounded cs.mem) (htrS : TrapsExplicit env p cs)
+    (hB : ∀ k, ArmRefines fb base ra step s (Clif.runLoop env p' k cs')) (fuel : Nat) :
+    ArmRefinesLegal ((Opt.Legal.groups f.sig.returns).getD []) fb base ra step s
+      (Clif.runLoop env p fuel cs) := by
+  obtain ⟨b, hb, h2, h3, h4, h5⟩ := hcs.entry
+  obtain ⟨b', hb', h2', h3', -, h5'⟩ := hcs'.entry
+  have hT := noMemTrap_of_trapsExplicit htrS hcs.callers
+  have hI := noIndInternal_of_trapsExplicit htrS hcs.callers
+  rw [hcs.func] at hI
+  obtain ⟨hr1, hr2⟩ := Opt.Legal.checkW_refines (C := ⟨f, g, cert⟩) hchk hE hb hb'
+    hcs.func h2 h3 h4 h5 hcs'.func h2' h3' h5' hsl hexp hM hT hI fuel
+  have hst : (⟨cs.frame, [], cs.mem⟩ : Clif.State) = cs := by rw [← hcs.callers]
+  have hst' : (⟨cs'.frame, [], cs.mem⟩ : Clif.State) = cs' := by rw [← hcs'.callers, ← hmem]
+  rw [hst] at hr1 hr2
+  rw [hst'] at hr1 hr2
+  cases hrun : Clif.runLoop env p fuel cs with
+  | returned vals m1 =>
+    obtain ⟨vals', hv, k, hk⟩ := hr1 vals m1 hrun
+    have := hB k
+    rw [hk] at this
+    exact ⟨vals', hv, this⟩
+  | trapped c =>
+    obtain ⟨k, hk⟩ := hr2 c hrun
+    have := hB k
+    rw [hk] at this
+    exact this
+  | stuck _ => trivial
+  | outOfFuel => trivial
+
 /-- **End-to-end theorem for a legalised function, any environment with the contracts of
 `checkW_refines`** (indirect calls at `i128` signatures and `try_call_indirect` included). -/
 theorem backend_correct_legal_env_wide {f g : Clif.Function} {cert : Opt.Legalize128.Cert}
@@ -139,35 +178,10 @@ theorem backend_correct_legal_env_wide {f g : Clif.Function} {cert : Opt.Legaliz
     (htrS : TrapsExplicit env p cs) (htr : TrapsExplicit env p' cs') (fuel : Nat) :
     ArmRefinesLegal ((Opt.Legal.groups f.sig.returns).getD []) fb base ra (ArmStepX X H fa) s
       (Clif.runLoop env p fuel cs) := by
-  let C : Opt.Legal.Ctx := ⟨f, g, cert⟩
-  have hE : Opt.Legal.EnvOk env C p p' := ⟨hext, hext', hH, hXL, hK, hind, hsigs⟩
-  obtain ⟨b, hb, h2, h3, h4, h5⟩ := hcs.entry
-  obtain ⟨b', hb', h2', h3', -, h5'⟩ := hcs'.entry
-  have hM : Opt.Legal.MemBounded cs.mem := hmem ▸ memBounded_of_holds hrel
-  have hT := noMemTrap_of_trapsExplicit htrS hcs.callers
-  have hI := noIndInternal_of_trapsExplicit htrS hcs.callers
-  rw [hcs.func] at hI
-  obtain ⟨hr1, hr2⟩ := Opt.Legal.checkW_refines (C := C) hchk hE hb hb' hcs.func h2 h3 h4 h5
-    hcs'.func h2' h3' h5' hsl hexp hM hT hI fuel
-  have hst : (⟨cs.frame, [], cs.mem⟩ : Clif.State) = cs := by rw [← hcs.callers]
-  have hst' : (⟨cs'.frame, [], cs.mem⟩ : Clif.State) = cs' := by rw [← hcs'.callers, ← hmem]
-  rw [hst] at hr1 hr2
-  rw [hst'] at hr1 hr2
-  have hB := fun k => backend_correct_final hsub hc hcov hC hCT hTls hX hXI hsym hslot hent hres
-    hbe hargs hcs' hrel htr k
-  cases hrun : Clif.runLoop env p fuel cs with
-  | returned vals m1 =>
-    obtain ⟨vals', hv, k, hk⟩ := hr1 vals m1 hrun
-    have := hB k
-    rw [hk] at this
-    exact ⟨vals', hv, this⟩
-  | trapped c =>
-    obtain ⟨k, hk⟩ := hr2 c hrun
-    have := hB k
-    rw [hk] at this
-    exact this
-  | stuck _ => trivial
-  | outOfFuel => trivial
+  exact legal_wide_lift hchk ⟨hext, hext', hH, hXL, hK, hind, hsigs⟩ hexp hcs hcs' hsl hmem
+    (hmem ▸ memBounded_of_holds hrel) htrS
+    (backend_correct_final hsub hc hcov hC hCT hTls hX hXI hsym hslot hent hres hbe hargs hcs' hrel htr)
+    fuel
 
 /-- **End-to-end theorem for a legalised function, any environment with the contracts of
 `check_refines`** (`backend_correct_legal_env_wide` on the domain of `check`: no
