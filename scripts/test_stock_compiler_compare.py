@@ -518,6 +518,17 @@ class StockIntegrationTests(unittest.TestCase):
                     f = row["variants"][0]["functions_compared"][position]
                     self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_native_i128_arithmetic_matches_stock(self):
+        cases = {"isa/aarch64/arithmetic.clif": range(30, 33),
+                 "runtests/i128-arithmetic.clif": range(10)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
