@@ -878,12 +878,16 @@ def midvalDecide (src srcOpt : String) :
   -- #1119 layer 2: the pair `link-check` decides for the binary theorem (`…_mid`)
   let fi0 : E2E.LinkCheck.FnInput := { clif := src, ra := "" }
   let fi1 : E2E.LinkCheck.FnInput := { clif := srcOpt, ra := "", k }
+  let a := fi0.cp.func
+  let b := fi1.cp.func
+  -- every path below decides `midPairB` on link-check's pair: once
+  let midCp := Link.midPairB a b
   let reg : Except String Unit := match Opt.MidVal.emitC f' g with
     | .error e => .error s!"Opt.MidVal.check rejects: {e}"
     | .ok (cert, hints) =>
       if !Opt.MidVal.checkCertC f' g cert hints then
         .error "Opt.MidVal.checkCertC rejects the emitted certificate"
-      else if !Link.midPairB fi0.cp.func fi1.cp.func then
+      else if !midCp then
         .error "Link.midPairB rejects the pair after constant-phi removal and the i128 legalisation (link-check's pair)"
       else .ok ()
   -- the hoisting mode (`Link.hoistCopy`; `…_midS`, `…MidS` at link level) on both pairs the tools
@@ -894,7 +898,7 @@ def midvalDecide (src srcOpt : String) :
   let hoisted ← match reg with
     | .ok () => pure false
     | .error why =>
-      if pairOk fi0.cp.func fi1.cp.func && pairOk f g then pure true
+      if (midCp || (Link.hoistCopy a b).isSome) && pairOk f g then pure true
       else throw (some p.name, why)
   -- link-check's `outFits` input condition: never trade a function in the region for one out
   -- of it (#1152: a fold can drop `g`'s only call of a stack-argument extern it still declares)

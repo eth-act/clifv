@@ -206,6 +206,55 @@ def keysOk (dmap : Std.HashMap ValueId (Nat × Nat)) (idom : Array (Option Nat))
       | some (bp, 0), some (dv, _) => bp != 0 && dv != bp && ancB idom idom.size dv bp
       | _, _ => false
 
+/-! ### `keysOk`, evaluated in linear time (MidvalSlow1)
+
+Compiled as written, `keysOk` re-decided `(sol.map (·.1)).Nodup` (every pair of parameters) for
+each element of `sol` inside its `List.all` loop: cubic, 66 s for the 2,112 solved parameters of
+one 13,639-block function (num-bigint's `bigint_scalar` `test_scalar_div_rem#1::check_sub`), and
+`ConstPhi.run` and every copy of the mid-end validator's `phiPre` evaluate it. `keysOkFast`
+decides the same Boolean (`keysOk_eq_fast`) with a hash set for the distinct parameters and the
+per-pair test `keyOk` as its own function; compiled code evaluates it in `keysOk`'s place
+(`@[csimp]`). -/
+
+/-- No value of `l` is in `s` or twice in `l`. -/
+def valsNodupGo : List ValueId → Std.HashSet ValueId → Bool
+  | [], _ => true
+  | x :: xs, s => !s.contains x && valsNodupGo xs (s.insert x)
+
+theorem valsNodupGo_eq : ∀ (l : List ValueId) (s : Std.HashSet ValueId),
+    valsNodupGo l s = (decide l.Nodup && l.all fun x => !s.contains x)
+  | [], s => by simp [valsNodupGo]
+  | x :: xs, s => by
+    rw [valsNodupGo, valsNodupGo_eq xs (s.insert x)]
+    apply Bool.eq_iff_iff.2
+    simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq, List.all_eq_true,
+      Std.HashSet.contains_insert, Bool.or_eq_false_iff, beq_eq_false_iff_ne, List.nodup_cons,
+      List.mem_cons, forall_eq_or_imp, ne_eq]
+    constructor
+    · rintro ⟨hx, hn, ha⟩
+      exact ⟨⟨fun hm => (ha x hm).1 rfl, hn⟩, hx, fun y hy => (ha y hy).2⟩
+    · rintro ⟨⟨hm, hn⟩, hx, ha⟩
+      exact ⟨hx, hn, fun y hy => ⟨fun e => hm (e ▸ hy), ha y hy⟩⟩
+
+/-- `keysOk`'s test of one solved pair `(p, v)`. -/
+def keyOk (dmap : Std.HashMap ValueId (Nat × Nat)) (idom : Array (Option Nat))
+    (m : Std.HashMap ValueId ValueId) : ValueId × ValueId → Bool := fun (p, v) =>
+  !m.contains v && match dmap[p]?, dmap[v]? with
+    | some (bp, 0), some (dv, _) => bp != 0 && dv != bp && ancB idom idom.size dv bp
+    | _, _ => false
+
+/-- `keysOk` with the distinct parameters decided by a hash set (`keysOk_eq_fast`). -/
+def keysOkFast (dmap : Std.HashMap ValueId (Nat × Nat)) (idom : Array (Option Nat))
+    (m : Std.HashMap ValueId ValueId) (sol : List (ValueId × ValueId)) : Bool :=
+  valsNodupGo (sol.map (·.1)) {} && sol.all (keyOk dmap idom m)
+
+@[csimp] theorem keysOk_eq_fast : @keysOk = @keysOkFast := by
+  funext dmap idom m sol
+  have h : ∀ l : List ValueId, (l.all fun x => !({} : Std.HashSet ValueId).contains x) = true := by
+    intro l; simp
+  rw [keysOkFast, valsNodupGo_eq, h, Bool.and_true]
+  rfl
+
 /-- Every edge has the arity of its destination and passes, at each solved position, a value
 (not a `try_call` result or payload) renaming to the solution. -/
 def edgesOk (index : Std.HashMap BlockId Nat) (m : Std.HashMap ValueId ValueId) (f : Function) :

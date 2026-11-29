@@ -185,6 +185,64 @@ def unreachableOk (f g : Function) : Bool :=
     g.blocks.all (fun b => f.blocks.contains b &&
       (termSuccs b.term).all fun id => (g.block? id).isSome && g.block? id == f.block? id)
 
+/-! ### `unreachableOk` with hash maps (MidvalSlow1)
+
+`unreachableOk` scans `f`'s and `g`'s block lists for every kept block and every branch target:
+quadratic, 3.9 s on one 13,639-block function, and `ConstPhi.run` and the mid-end validator's
+copies (`foldPreK`, `freshOkB`) evaluate it many times per function. `unreachableOkFast` looks
+the blocks up in hash maps of each id's first block (`blockMap`, `blockMap_getElem?`) and
+decides the same Boolean (`unreachableOk_eq_fast`); compiled code evaluates it in
+`unreachableOk`'s place (`@[csimp]`). -/
+
+/-- One step of `blockMap`: the first block with each id is kept. -/
+def blockMapStep (m : Std.HashMap BlockId Block) (b : Block) : Std.HashMap BlockId Block :=
+  if m.contains b.id then m else m.insert b.id b
+
+/-- Each block id of `f` mapped to its first block. -/
+def blockMap (f : Function) : Std.HashMap BlockId Block := f.blocks.foldl blockMapStep {}
+
+theorem foldl_blockMapStep (l : List Block) (m : Std.HashMap BlockId Block) (id : BlockId) :
+    (l.foldl blockMapStep m)[id]? = m[id]?.or (l.find? (·.id == id)) := by
+  induction l generalizing m with
+  | nil => simp
+  | cons b l ih =>
+    rw [List.foldl_cons, ih, List.find?_cons]
+    unfold blockMapStep
+    by_cases hid : b.id = id
+    · subst hid
+      by_cases hc : m.contains b.id
+      · have hs : m[b.id]?.isSome = true := by
+          rw [← Std.HashMap.contains_eq_isSome_getElem?]; exact hc
+        obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp hs
+        simp [hc, hx]
+      · have hn : m[b.id]? = none := by
+          rw [← Option.not_isSome_iff_eq_none, ← Std.HashMap.contains_eq_isSome_getElem?]; exact hc
+        simp [hc, hn]
+    · have hb : (b.id == id) = false := by simpa using hid
+      split <;> simp [Std.HashMap.getElem?_insert, hb]
+
+theorem blockMap_getElem? (f : Function) (id : BlockId) : (blockMap f)[id]? = f.block? id := by
+  simp [blockMap, foldl_blockMapStep, Function.block?]
+
+/-- `unreachableOk` with the blocks looked up in `blockMap`s (`unreachableOk_eq_fast`). -/
+def unreachableOkFast (f g : Function) : Bool :=
+  sameHeader f g && g.blocks.head? == f.blocks.head? &&
+    let fm := blockMap f
+    let gm := blockMap g
+    g.blocks.all (fun b => (fm[b.id]? == some b || f.blocks.contains b) &&
+      (termSuccs b.term).all fun id => gm[id]?.isSome && gm[id]? == fm[id]?)
+
+theorem block?_contains (f : Function) (b : Block) :
+    (f.block? b.id == some b || f.blocks.contains b) = f.blocks.contains b := by
+  by_cases h : f.block? b.id = some b
+  · have hm : b ∈ f.blocks := List.mem_of_find?_eq_some h
+    simp [h, hm]
+  · simp [h]
+
+@[csimp] theorem unreachableOk_eq_fast : @unreachableOk = @unreachableOkFast := by
+  funext f g
+  simp only [unreachableOk, unreachableOkFast, blockMap_getElem?, block?_contains]
+
 /-- Delete the blocks that are unreachable from the entry block. They are never executed by
 `Clif.run` (blocks are looked up by id, only when branched to), so this preserves the
 semantics exactly. The result is validated (`unreachableOk`); if validation fails, `f` is

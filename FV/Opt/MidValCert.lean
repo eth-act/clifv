@@ -298,22 +298,28 @@ def emit (f g : Function) (norm : Norm := Norm.stdD f) (hoist : Bool := false) :
   -- facts recorded in a strict dominator `d` of `b`, at `b`'s entry version (memory), used
   let sdom := fun d b => d != b && c.dom d b
   let hoisted : List Fact := st.usedHoist.toList.map .defd
+  -- the used entries of the three tables, each in its table's order, computed once (not once
+  -- per block: 93 s on a 13,639-block function, MidvalSlow1)
+  let memL := st.facts.toList.filterMap fun (key, xs) =>
+    let ys := xs.filter fun (v, _) => st.usedMem.contains (key, v)
+    if ys.isEmpty then none else some (key, ys)
+  let mergeL := st.merges.toList.filter fun (nt, _) => st.usedMerge.contains nt
+  let partL := st.partials.toList.filter fun (t, _) => st.usedPart.contains t
   let mut facts : Array (List Fact) := Array.replicate nb hoisted
   for b in [1:nb] do
     let vb := c.ver[b]!
     let mut S : List Fact := hoisted
-    for (key, xs) in st.facts.toList do
+    for (key, xs) in memL do
       if key.ver == vb then
         for (v, d) in xs do
-          if sdom d b && st.usedMem.contains (key, v) then
-            S := .mem key.addr key.off key.ty key.kind key.endian v :: S
-    for (nt, xs) in st.merges.toList do
-      if st.usedMerge.contains nt then
-        for (r, d) in xs do
           if sdom d b then
-            S := .eqn (st.tms[nt]!.inst) r :: S
-    for (t, xs) in st.partials.toList do
-      if st.usedPart.contains t && xs.any (fun (d, _) => sdom d b) then
+            S := .mem key.addr key.off key.ty key.kind key.endian v :: S
+    for (nt, xs) in mergeL do
+      for (r, d) in xs do
+        if sdom d b then
+          S := .eqn (st.tms[nt]!.inst) r :: S
+    for (t, xs) in partL do
+      if xs.any (fun (d, _) => sdom d b) then
         S := .defd t :: S
     facts := facts.set! b S.eraseDups
   pure { tms := st.tms, site, envF := arr st.envF, envG := arr st.envG, facts }

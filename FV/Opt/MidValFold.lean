@@ -275,6 +275,11 @@ def refsOk (g : Function) : Bool :=
     (b.body.all fun st => (operands st.inst).all (· < g.freshValue)) &&
       (termOperands b.term).all (· < g.freshValue)
 
+/-- `refsOk` as the compiler runs it: `Opt.closedBFast`, which computes `g.freshValue` (a pass
+over every block) once. Compiled as written, `refsOk` recomputes it for each operand it compares:
+quadratic, 246 s of `magicPre` on one 13,639-block function (MidvalSlow1). -/
+@[csimp] theorem refsOk_eq_fast : @refsOk = @Opt.closedBFast := rfl
+
 /-- The unsigned quotient by the magic numbers `M`, `add`, `s` (`Isle.Opt.Rust.magicU`, the port
 of Cranelift's `magic_u32`/`magic_u64` the ISLE interpreter runs) of `x` (type `ty`) into `dst`,
 the temporaries numbered from `n` on (Cranelift's `apply_div_const_magic_u*`; its shift by 0, which
