@@ -41,6 +41,7 @@ import FV.E2E.I128CmpImm
 import FV.E2E.I128CmpExtend
 import FV.E2E.I128ConcatSplit
 import FV.E2E.I128WideUnaryLeaf
+import FV.E2E.I128StackTrap
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
@@ -617,6 +618,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let concatTheorem := "E2E.I128SplitLeaf.Concat.backend_correct_i128_concat_split"
   let wideUnaryTheorem := "E2E.I128WideUnary.backend_correct_i128_wide_unary"
   let stackTheorem := "E2E.I128Stack.backend_correct_i128_stack"
+  let stackPairTheorem := "E2E.I128StackTrap.backend_correct_i128_stack_trap"
   let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
     source.funcs.filterMap fun p => do
@@ -652,6 +654,8 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if (E2E.I128WideUnary.checkSource f).isSome then some wideUnaryTheorem
       else if proved.any (fun c => !c.probestack && !c.unwind) &&
           (E2E.I128Stack.checkSource f).isSome then some stackTheorem
+      else if proved.any (fun c => !c.probestack && !c.unwind) &&
+          (E2E.I128StackTrap.checkSource f).isSome then some stackPairTheorem
       else none
       let g ← (pfc.funcs.find? (·.name == p.name)).bind (·.func.toOption)
       guard (I128Native.abiAgrees f g)
@@ -727,15 +731,20 @@ def runCore (input output : String) (o : Opts) (src : String)
         fa.funcs.filterMap fun a => do
           let n := a.name
           let nativeStack := special.any fun (name, thm) => name == n && thm == stackTheorem
-          guard (nativeStack || (rs0.any (·.1 == n) && !special.any (·.1 == n)))
+          let stackPair := special.any fun (name, thm) => name == n && thm == stackPairTheorem
+          guard (nativeStack || stackPair || (rs0.any (·.1 == n) && !special.any (·.1 == n)))
           guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
           let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
           let (vcp, rf, original, _) ← allocRecord n
-          let (af, asm, thm) ← if nativeStack then do
+          let (af, asm, thm) ← if nativeStack || stackPair then do
             let af := { original with probes := false }
             let asm ← (emitFunc a.k af).toOption
-            let _ ← E2E.I128Stack.check f af.frameSize asm
-            pure (af, asm, stackTheorem)
+            if stackPair then
+              let _ ← E2E.I128StackTrap.check f af.frameSize asm
+              pure (af, asm, stackPairTheorem)
+            else
+              let _ ← E2E.I128Stack.check f af.frameSize asm
+              pure (af, asm, stackTheorem)
           else do
             let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
             guard (f == g)
