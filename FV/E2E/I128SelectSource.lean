@@ -11,7 +11,7 @@ def Predicate.supported (p : Predicate) (w : Width) : Prop :=
   match p with
   | .argument => w = .w8 ∨ w = .w128
   | .immediate cc imm => imm < 4096 ∧ imm < 2^w.ty.width ∧
-      ((w = .w8 ∨ w = .w16) → signedCC cc = false)
+      (w = .w16 → signedCC cc = false)
 
 instance (p : Predicate) (w : Width) : Decidable (p.supported w) := by
   cases p <;> unfold Predicate.supported <;> infer_instance

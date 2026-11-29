@@ -32,15 +32,39 @@ private theorem label_sizes (xs : List Lbl) : (xs.map (Line.size ∘ Line.label)
   | nil => rfl
   | cons _ _ ih => simpa [Line.size] using ih
 
+/-- The prefix may write caller-saved registers and flags. Only these parts of its
+state are needed to prove the ABI return; program/PC/error are handled by `StepsOk`. -/
+structure KeepsAbi (s t : Arm.ArmState) : Prop where
+  mem : t.mem = s.mem
+  lr : xreg 30 t = xreg 30 s
+  sp : spv t = spv s
+  savedX : ∀ n ∈ calleeSavedX, xreg n t = xreg n s
+  savedV : ∀ n, 8 ≤ n → n < 16 →
+    (Arm.r (.SFP (BitVec.ofNat 5 n)) t).setWidth 64 = (Arm.r (.SFP (BitVec.ofNat 5 n)) s).setWidth 64
+
+theorem KeepsAbi.trans {s t u : Arm.ArmState} (h : KeepsAbi s t) (g : KeepsAbi t u) : KeepsAbi s u :=
+  ⟨g.mem.trans h.mem, g.lr.trans h.lr, g.sp.trans h.sp, fun n hn => (g.savedX n hn).trans (h.savedX n hn),
+    fun n lo hi => (g.savedV n lo hi).trans (h.savedV n lo hi)⟩
+
+theorem Keeps.abi {s t : Arm.ArmState} (h : Keeps s t) : KeepsAbi s t := by
+  refine ⟨h.1, h.2 _ (by decide) (by simp) (caller_ne (by decide) (by decide)),
+    h.2 _ (by decide) (by simp) (caller_ne (by decide) (by decide)), ?_, ?_⟩
+  · intro n hn
+    simp only [calleeSavedX, List.mem_map, List.mem_range] at hn
+    obtain ⟨q, hq, rfl⟩ := hn
+    exact h.2 _ (by simp) (by simp) (caller_ne (by omega) (by omega))
+  · intro n _ _
+    exact congrArg (BitVec.setWidth 64) (h.2 (.SFP n) (by simp) (by simp) (by rintro ⟨_, he⟩; cases he))
+
 /-- Execute a checked instruction prefix and its encoded `ret`. Labels at the return
 address have no runtime cost; there may be no intervening instruction or data. -/
-theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
+theorem leaf_run_abi {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
     {base ra : BitVec 64} {s : Arm.ArmState} {l : Lbl} {body : List Line} {labels : List Lbl}
     {good : Arm.ArmState → Prop} (hl : fa.layout = .ok fb)
     (hshape : fa.lines.toList = .label l :: (body ++ labels.map .label ++ [.ins .ret]))
     (hent : AbiEntry fb base ra s)
     (hBodyLines : ∀ ln ∈ body, ∃ i tr, ln = .ins i tr ∧ i.hooked = false)
-    (hBody : ∀ env, ∃ t, StepsOk env body s t ∧ Keeps s t ∧ good t)
+    (hBody : ∀ env, ∃ t, StepsOk env body s t ∧ KeepsAbi s t ∧ good t)
     (post : ∀ t, good t → good (Arm.w .PC (xreg 30 t) t)) :
     let final := runX (ArmStepX X H fa) (body.length + 1) s
     ArmRet ra s final ∧ final.mem = s.mem ∧ final.program = s.program ∧ good final := by
@@ -94,21 +118,32 @@ theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
   rw [final]
   refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, ?_, ?_, post _ hg⟩
   · rw [Arm.r_of_w_same]
-    exact (keep.2 _ (by decide) (by simp) (caller_ne (by decide) (by decide))).trans hent.lr
+    exact keep.lr.trans hent.lr
   · simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC)] using steps.err.1.trans hent.err
   · change Arm.r (.GPR 31#5) (Arm.w .PC (xreg 30 t) t) = Arm.r (.GPR 31#5) s
     rw [Arm.r_of_w_different (by decide : Arm.StateField.GPR 31#5 ≠ .PC)]
-    exact keep.2 _ (by decide) (by simp) (caller_ne (by decide) (by decide))
+    exact keep.sp
   · intro n hn
-    simp only [calleeSavedX, List.mem_map, List.mem_range] at hn
-    obtain ⟨q, hq, rfl⟩ := hn
-    simp only [xreg, Arm.r_of_w_different (by simp : Arm.StateField.GPR (BitVec.ofNat 5 (19 + q)) ≠ .PC)]
-    exact keep.2 _ (by simp) (by simp) (caller_ne (by omega) (by omega))
-  · intro n _ _
-    exact congrArg (BitVec.setWidth 64) ((Arm.r_of_w_different (by simp)).trans
-      (keep.2 (.SFP n) (by simp) (by simp) (by rintro ⟨_, h⟩; cases h)))
-  · simpa only [Arm.ArmState.mem_w_eq_mem] using keep.1
+    simpa only [xreg, Arm.r_of_w_different (by simp : Arm.StateField.GPR (BitVec.ofNat 5 n) ≠ .PC)] using
+      keep.savedX n hn
+  · intro n lo hi
+    simpa only [Arm.r_of_w_different (by simp : Arm.StateField.SFP (BitVec.ofNat 5 n) ≠ .PC)] using keep.savedV n lo hi
+  · simpa only [Arm.ArmState.mem_w_eq_mem] using keep.mem
   · simpa only [Arm.w_program] using steps.err.2
+
+/-- Integer-only specialization of the checked leaf runner. -/
+theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
+    {base ra : BitVec 64} {s : Arm.ArmState} {l : Lbl} {body : List Line} {labels : List Lbl}
+    {good : Arm.ArmState → Prop} (hl : fa.layout = .ok fb)
+    (hshape : fa.lines.toList = .label l :: (body ++ labels.map .label ++ [.ins .ret]))
+    (hent : AbiEntry fb base ra s)
+    (hBodyLines : ∀ ln ∈ body, ∃ i tr, ln = .ins i tr ∧ i.hooked = false)
+    (hBody : ∀ env, ∃ t, StepsOk env body s t ∧ Keeps s t ∧ good t)
+    (post : ∀ t, good t → good (Arm.w .PC (xreg 30 t) t)) :
+    let final := runX (ArmStepX X H fa) (body.length + 1) s
+    ArmRet ra s final ∧ final.mem = s.mem ∧ final.program = s.program ∧ good final :=
+  leaf_run_abi hl hshape hent hBodyLines
+    (fun env => let ⟨t, st, keep, h⟩ := hBody env; ⟨t, st, keep.abi, h⟩) post
 
 /-- The only admitted comparison bodies are the exact native SUBS/CCMP or SUBS/SBCS
 sequence for these argument registers, with the appropriate CSET condition. -/

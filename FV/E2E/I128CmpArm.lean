@@ -35,7 +35,7 @@ private theorem flags_keep {f : Arm.StateField} (h : ∀ b, f ≠ .FLAG b) (p : 
 private theorem cflag (p : Arm.PState) (s : Arm.ArmState) : Arm.read_flag .C (withFlags s p) = p.c := by
   simp [withFlags, Arm.write_pstate, Arm.read_flag, Arm.r_of_w_same, Arm.r_of_w_different]
 
-private theorem flags_pc (s : Arm.ArmState) (p : Arm.PState) :
+theorem flags_pc (s : Arm.ArmState) (p : Arm.PState) :
     nextPC s (Arm.write_pstate p s) = withFlags s p := by
   unfold withFlags nextPC Arm.write_pstate
   rw [Arm.w_of_w_commute (fld1 := .PC) (fld2 := .FLAG _) (by simp),

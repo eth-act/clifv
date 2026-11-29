@@ -1,15 +1,8 @@
 import FV.E2E.I128SelectSource
+import FV.E2E.I128SelectByte
 
 namespace E2E.I128Select
 open Backend Backend.Proof E2E.I128Cmp E2E.I128Cond
-
-private theorem put_cond (r : Gpr) (v : BitVec 64) (s : Arm.ArmState) (c : Cond) :
-    Arm.ConditionHolds c.bits (put r v s) = Arm.ConditionHolds c.bits s := by
-  have hr (f : Arm.PFlag) : Arm.read_flag f (put r v s) = Arm.read_flag f s := by
-    simp only [Arm.read_flag, put, nextPC]
-    rw [Arm.r_of_w_different (by simp), Arm.r_of_w_different (by simp)]
-  unfold Arm.ConditionHolds
-  simp only [hr]
 
 private theorem put_ge {r q : Gpr} (h : r.val ≠ q.val) (v : BitVec 64) (s : Arm.ArmState) :
     xreg q.val (put r v s) = xreg q.val s := by
@@ -28,9 +21,9 @@ private theorem movZ_steps (e : Env) (s : Arm.ArmState) (d : Gpr) (k : Nat) (hk 
   apply ins_put (a := a) enc
   rw [exec, put, nextPC, rn, Arm.w_of_w_commute (by simp)]
 
-private def subZero (r : Gpr) : Insn := .aluRRR .subS true .xzr (g r) .xzr
+def subZero (r : Gpr) : Insn := .aluRRR .subS true .xzr (g r) .xzr
 
-private theorem subZero_steps (e : Env) (s : Arm.ArmState) (r : Gpr) :
+theorem subZero_steps (e : Env) (s : Arm.ArmState) (r : Gpr) :
     StepsOk e [.ins (subZero r)] s (withFlags s (cmpPS true (xreg r.val s) 0)) := by
   let a : Arm.ArmInst := .DPR (.Add_sub_shifted_reg
     { sf := 1, op := 1, S := 1, shift := 0, Rm := 31, imm6 := 0, Rn := rn r, Rd := 31 })
@@ -82,7 +75,8 @@ def Predicate.code (p : Predicate) (i o : Width) : List Line :=
   | .immediate _ k, .w64 => [.ins (cmpImm true 0 k)]
   | .immediate _ k, .w32 => [.ins (cmpImm false 0 k)]
   | .immediate _ k, .w16 => [.ins (narrowZext .half), .ins (cmpImm false 6 k)]
-  | .immediate _ k, .w8 => [.ins (narrowZext .byte), .ins (cmpImm false 6 k)]
+  | .immediate cc k, .w8 =>
+    if signedCC cc then signedByteCode k else [.ins (narrowZext .byte), .ins (cmpImm false 6 k)]
 
 private def SameArgs (s t : Arm.ArmState) : Prop :=
   ∀ r : Gpr, 2 ≤ r.val → r.val ≤ 5 → xreg r.val t = xreg r.val s
@@ -175,6 +169,12 @@ private theorem wide_cmp (e : Env) (s : Arm.ArmState) (o : Width) (cc : Clif.Int
   rw [hc, rx0, rx1, vx0, vx1, vy, vz, ← hLit]
   rfl
 
+theorem wide_cmp_keep (e : Env) (s : Arm.ArmState) (o : Width) (cc : Clif.IntCC) (k : Nat) (hk : k < 4096) :
+    ∃ t, StepsOk e ((Predicate.immediate cc k).code .w128 o) s t ∧ Keeps s t ∧
+      Arm.ConditionHolds (cond cc).bits t = (Predicate.immediate cc k).eval .w128 s := by
+  obtain ⟨t, ht, hk, _, hc⟩ := wide_cmp e s o cc k hk
+  exact ⟨t, ht, hk, hc⟩
+
 private theorem predicate_steps (e : Env) (s : Arm.ArmState) (p : Predicate) (i o : Width) (ok : p.supported i) :
     ∃ t, StepsOk e (p.code i o) s t ∧ Keeps s t ∧ SameArgs s t ∧
       Arm.ConditionHolds (p.armCond i).bits t = p.eval i s := by
@@ -194,8 +194,15 @@ private theorem predicate_steps (e : Env) (s : Arm.ArmState) (p : Predicate) (i 
   | immediate cc imm =>
     obtain ⟨hk, hsz, hu⟩ := ok
     cases i with
-    | w8 => exact narrow_cmp e s .byte cc imm hk hsz (hu (Or.inl rfl))
-    | w16 => exact narrow_cmp e s .half cc imm hk hsz (hu (Or.inr rfl))
+    | w8 =>
+      cases hs : signedCC cc with
+      | true =>
+        obtain ⟨t, ht, hk', ha, hc⟩ := signedByte_steps e s cc imm hk hs
+        exact ⟨t, by simpa only [Predicate.code, hs, ite_true] using ht, hk', ha, hc⟩
+      | false =>
+        obtain ⟨t, ht, hk', ha, hc⟩ := narrow_cmp e s .byte cc imm hk hsz hs
+        exact ⟨t, by simpa only [Predicate.code, hs, Bool.false_eq_true, ite_false] using ht, hk', ha, hc⟩
+    | w16 => exact narrow_cmp e s .half cc imm hk hsz (hu rfl)
     | w32 => exact ⟨_, cmpImm_steps e s false 0 imm hk, keeps_flags .., flag_args s _, flag_cond s false _ imm cc⟩
     | w64 => exact ⟨_, cmpImm_steps e s true 0 imm hk, keeps_flags .., flag_args s _, flag_cond s true _ imm cc⟩
     | w128 => exact wide_cmp e s o cc imm hk
@@ -254,7 +261,7 @@ theorem codeSteps (e : Env) (s : Arm.ArmState) (p : Predicate) (i o : Width) (ok
   rw [hc] at hr
   exact ⟨t, StepsOk.append hu ht, hku.trans hkt, hr⟩
 
-private theorem predicate_lines (p : Predicate) (i o : Width) :
+theorem predicate_lines (p : Predicate) (i o : Width) :
     ∀ ln ∈ p.code i o, ∃ ins tr, ln = .ins ins tr ∧ ins.hooked = false := by
   intro ln h
   cases p with
@@ -268,7 +275,12 @@ private theorem predicate_lines (p : Predicate) (i o : Width) :
       · simp only [List.mem_cons, List.not_mem_nil, or_false] at hp
         rcases hp with rfl | rfl <;> exact ⟨_, _, rfl, rfl⟩
       · exact bodyLines cc (immRegs o) ln (List.mem_append_left _ hq)
-    | w8 | w16 | w32 | w64 =>
+    | w8 =>
+      cases hs : signedCC cc
+      · simp only [Predicate.code, hs, Bool.false_eq_true, ite_false, List.mem_cons, List.not_mem_nil, or_false] at h
+        rcases h with rfl | rfl <;> exact ⟨_, _, rfl, rfl⟩
+      · exact signedByte_lines k ln (by simpa only [Predicate.code, hs, ite_true] using h)
+    | w16 | w32 | w64 =>
       all_goals simp only [Predicate.code, List.mem_cons, List.not_mem_nil, or_false] at h
       all_goals first | (rcases h with rfl | rfl <;> exact ⟨_, _, rfl, rfl⟩) | (subst ln; exact ⟨_, _, rfl, rfl⟩)
 

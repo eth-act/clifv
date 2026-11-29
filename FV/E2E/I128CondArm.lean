@@ -23,6 +23,14 @@ theorem put_other {r q : Gpr} (h : rn q ≠ rn r) (v : BitVec 64) (s : Arm.ArmSt
   simp [xreg, put, nextPC, Arm.r_of_w_different, rn] at h ⊢
   exact fun he => False.elim (h he)
 
+theorem put_cond (r : Gpr) (v : BitVec 64) (s : Arm.ArmState) (c : Cond) :
+    Arm.ConditionHolds c.bits (put r v s) = Arm.ConditionHolds c.bits s := by
+  have hr (f : Arm.PFlag) : Arm.read_flag f (put r v s) = Arm.read_flag f s := by
+    simp only [Arm.read_flag, put, nextPC]
+    rw [Arm.r_of_w_different (by simp), Arm.r_of_w_different (by simp)]
+  unfold Arm.ConditionHolds
+  simp only [hr]
+
 theorem ins_put {env : Env} {i : Insn} {a : Arm.ArmInst} {s : Arm.ArmState} {r : Gpr} {v : BitVec 64}
     (enc : i.toArmInst env = .ok a) (exec : Arm.exec_inst a s = put r v s) :
     StepsOk env [.ins i] s (put r v s) :=

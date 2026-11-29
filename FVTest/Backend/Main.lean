@@ -28,6 +28,10 @@ import FV.E2E.I128Cmp
 import FV.E2E.I128CmpBranch
 import FV.E2E.I128Bmask
 import FV.E2E.I128Select
+import FV.E2E.I128Extrema
+import FV.E2E.I128FloatSelect
+import FV.E2E.I128SelectMulti
+import FV.E2E.I128SelectConst
 import FV.E2E.I128CmpImm
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
@@ -589,6 +593,10 @@ def runCore (input output : String) (o : Opts) (src : String)
   let overflowTheorem := "E2E.I128Arith.backend_correct_i128_overflow_leaf"
   let maskTheorem := "E2E.I128Bmask.backend_correct_i128_bmask"
   let selectTheorem := "E2E.I128Select.backend_correct_i128_select"
+  let extremaTheorem := "E2E.I128Extrema.backend_correct_i128_extrema"
+  let floatSelectTheorem := "E2E.I128FloatSelect.backend_correct_i128_float_select"
+  let multiSelectTheorem := "E2E.I128SelectMulti.backend_correct_i128_select_multi"
+  let constSelectTheorem := "E2E.I128SelectConst.backend_correct_i128_select_const"
   let cmpTheorem := "E2E.I128Cmp.backend_correct_i128_cmp"
   let cmpBranchTheorem := "E2E.I128CmpBranch.backend_correct_i128_cmp_branch"
   let cmpImmTheorem := "E2E.I128CmpImm.backend_correct_i128_cmp_imm"
@@ -610,6 +618,10 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if (E2E.I128Arith.checkOverflowSource f).isSome then some overflowTheorem
       else if (E2E.I128Bmask.checkSource f).isSome then some maskTheorem
       else if proved.any (fun c => (E2E.I128Select.checkSource c.csdb f).isSome) then some selectTheorem
+      else if (E2E.I128Extrema.checkSource f).isSome then some extremaTheorem
+      else if (E2E.I128FloatSelect.checkSource f).isSome then some floatSelectTheorem
+      else if (E2E.I128SelectMulti.checkSource f).isSome then some multiSelectTheorem
+      else if (E2E.I128SelectConst.checkSource f).isSome then some constSelectTheorem
       else if (E2E.I128Cmp.checkSource f).isSome then some cmpTheorem
       else if (E2E.I128CmpBranch.checkSource f).isSome then some cmpBranchTheorem
       else if (E2E.I128CmpImm.checkSource f).isSome then some cmpImmTheorem
@@ -763,6 +775,14 @@ def runCore (input output : String) (o : Opts) (src : String)
         else if (nativeLeaves.lookup p.name).any (·.2 == selectTheorem) &&
             proved.any (fun c => (E2E.I128Select.check c.csdb f a).isSome) then
           pure (p.name, selectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == extremaTheorem) &&
+            (E2E.I128Extrema.check f a).isSome then pure (p.name, extremaTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == floatSelectTheorem) &&
+            (E2E.I128FloatSelect.check f a).isSome then pure (p.name, floatSelectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == multiSelectTheorem) &&
+            (E2E.I128SelectMulti.check f a).isSome then pure (p.name, multiSelectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == constSelectTheorem) &&
+            (E2E.I128SelectConst.check f a).isSome then pure (p.name, constSelectTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == cmpTheorem) &&
             (E2E.I128Cmp.check f a).isSome then pure (p.name, cmpTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == cmpBranchTheorem) &&
