@@ -20,6 +20,7 @@ import FV.E2E.FmaLeafFinal
 import FV.E2E.IreduceLeaf
 import FV.E2E.I128LogicLeaf
 import FV.E2E.I128CountLeaf
+import FV.E2E.I128ShiftLeaf
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
@@ -575,6 +576,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let reduceTheorem := "E2E.IreduceLeaf.backend_correct_ireduce_leaf"
   let logicTheorem := "E2E.I128Logic.backend_correct_i128_logic_leaf"
   let countTheorem := "E2E.I128Count.backend_correct_i128_count_leaf"
+  let shiftTheorem := "E2E.I128Shift.backend_correct_i128_shift_leaf"
   let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
     source.funcs.filterMap fun p => do
@@ -587,6 +589,7 @@ def runCore (input output : String) (o : Opts) (src : String)
           s.inst matches .unary .bitrev .i128 _) && (E2E.I128Logic.checkSource f).isSome then
         some logicTheorem
       else if (E2E.I128Count.checkSource f).isSome then some countTheorem
+      else if (E2E.I128Shift.checkSource f).isSome then some shiftTheorem
       else none
       let g ← (pfc.funcs.find? (·.name == p.name)).bind (·.func.toOption)
       guard (I128Native.abiAgrees f g)
@@ -717,6 +720,8 @@ def runCore (input output : String) (o : Opts) (src : String)
             (E2E.I128Logic.check f a).isSome then pure (p.name, logicTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == countTheorem) &&
             (E2E.I128Count.check f a).isSome then pure (p.name, countTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == shiftTheorem) &&
+            (E2E.I128Shift.check f a).isSome then pure (p.name, shiftTheorem)
         else none
   let fa := { fa with unverified := fa.unverified.filter fun (n, _) =>
     !coveredFma.contains n && (coveredNative.lookup n).isNone }
