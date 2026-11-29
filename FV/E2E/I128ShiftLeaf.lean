@@ -58,11 +58,11 @@ private theorem narrowOut_eval (w : Width) (op : Op) (s : Arm.ArmState) (a : Exp
       Clif.Ty.width, Sz, Op.eval, BitVec.setWidth_setWidth_of_le] <;> cases op <;> rfl
   | b8 =>
     cases op <;> simpa [a3, narrowOut, prepAmount, prepData, Expr.eval, shiftWord,
-      Width.bits, Width.ty, Clif.Ty.width, Sz, Ext.eval, Ext.signed, Ext.bits, Op.eval,
+      Width.bits, Width.ty, Clif.Ty.width, Sz, Ext.eval, Ext.signed, Ext.bits, Ext.wide, Op.eval,
       mask_amount, Mask.bits, BitVec.setWidth_setWidth_of_le] using e3
   | b16 =>
     cases op <;> simpa [a4, narrowOut, prepAmount, prepData, Expr.eval, shiftWord,
-      Width.bits, Width.ty, Clif.Ty.width, Sz, Ext.eval, Ext.signed, Ext.bits, Op.eval,
+      Width.bits, Width.ty, Clif.Ty.width, Sz, Ext.eval, Ext.signed, Ext.bits, Ext.wide, Op.eval,
       mask_amount, Mask.bits, BitVec.setWidth_setWidth_of_le] using e4
 
 private theorem mod_pair (hi lo : BitVec 64) (w : Nat) (hw : w ∣ 2 ^ 64) :
@@ -76,14 +76,19 @@ private theorem mod_pair (hi lo : BitVec 64) (w : Nat) (hw : w ∣ 2 ^ 64) :
 private def Form.wordAmount : Form → Expr
   | .wideDup .. => .extend .u8 (.input 2)
   | .narrowConcat .. => .input 1
+  | .wideSwapped _ => .input 0
   | _ => .input 2
 
 private theorem Form.wordAmount_mod (form : Form) (s : Arm.ArmState) :
-    (form.wordAmount.eval s).toNat % form.retTy.width =
-      (form.amount s).bits.toNat % form.retTy.width := by
+    (form.wordAmount.eval s).toNat % form.inputTy.width =
+      (form.amount s).bits.toNat % form.inputTy.width := by
   cases form with
   | wide w =>
     change (xreg 2 s).toNat % 128 = ((xreg 2 s).setWidth w.bits).toNat % 128
+    rw [BitVec.toNat_setWidth]
+    cases w <;> exact (Nat.mod_mod_of_dvd _ (by decide : 128 ∣ 2 ^ _)).symm
+  | wideSwapped w =>
+    change (xreg 0 s).toNat % 128 = ((xreg 0 s).setWidth w.bits).toNat % 128
     rw [BitVec.toNat_setWidth]
     cases w <;> exact (Nat.mod_mod_of_dvd _ (by decide : 128 ∣ 2 ^ _)).symm
   | wideDup _ _ =>
@@ -96,8 +101,10 @@ private theorem Form.wordAmount_mod (form : Form) (s : Arm.ArmState) :
     exact (mod_pair (xreg 3 s) (xreg 2 s) w.bits (by cases w <;> decide)).symm
   | narrowConcat w _ _ =>
     exact (mod_pair (xreg 2 s) (xreg 1 s) w.bits (by cases w <;> decide)).symm
+  | narrowSext32 _ =>
+    exact (mod_pair (xreg 3 s) (xreg 2 s) 32 (by decide)).symm
 
-private def wideExpected : SourceOp → Expr → Outputs
+private def wideExpected : SourceOp → Expr → Expr → Expr → Outputs
   | .shift op => wideOut op
   | .rotate left => wideRotateOut left
 
@@ -105,12 +112,12 @@ private def narrowExpected (w : Width) : SourceOp → Expr → Expr
   | .shift op => narrowOut w op
   | .rotate left => narrowRotateOut w left
 
-private theorem wideExpected_eval (op : SourceOp) (s : Arm.ArmState) (a : Expr) :
-    (wideExpected op a).hi.eval s ++ (wideExpected op a).lo.eval s =
-      op.eval (xreg 1 s ++ xreg 0 s) (a.eval s) := by
+private theorem wideExpected_eval (op : SourceOp) (s : Arm.ArmState) (lo hi a : Expr) :
+    (wideExpected op lo hi a).hi.eval s ++ (wideExpected op lo hi a).lo.eval s =
+      op.eval (hi.eval s ++ lo.eval s) (a.eval s) := by
   cases op with
-  | shift op => exact wideOut_eval op s a
-  | rotate left => exact wideRotateOut_eval left s a
+  | shift op => exact wideOut_eval op s lo hi a
+  | rotate left => exact wideRotateOut_eval left s lo hi a
 
 private theorem narrowExpected_eval (w : Width) (op : SourceOp) (s : Arm.ArmState) (a : Expr) :
     ((narrowExpected w op a).eval s).setWidth w.bits =
@@ -122,16 +129,19 @@ private theorem narrowExpected_eval (w : Width) (op : SourceOp) (s : Arm.ArmStat
 def Form.accept (form : Form) (op : SourceOp) (r : Outputs) : Prop :=
   let a := form.wordAmount
   match form with
-  | .wide _ | .wideDup .. | .widePair => r = wideExpected op a
+  | .wide _ | .wideDup .. | .widePair => r = wideExpected op (.input 0) (.input 1) a
+  | .wideSwapped _ => r = wideExpected op (.input 2) (.input 3) a
   | .narrow w | .narrowConcat w .. => r.lo = narrowExpected w op a
+  | .narrowSext32 _ => r.lo = .extend .s32 (narrowExpected .b32 op a)
 
 instance Form.acceptDec (f : Form) (op : SourceOp) (r : Outputs) : Decidable (f.accept op r) := by
   cases f <;> unfold Form.accept <;> infer_instance
 
 def Form.returned (s : Arm.ArmState) (form : Form) : Clif.Val :=
   match form with
-  | .wide _ | .wideDup .. | .widePair => pairVal (xreg 1 s) (xreg 0 s)
+  | .wide _ | .wideSwapped _ | .wideDup .. | .widePair => pairVal (xreg 1 s) (xreg 0 s)
   | .narrow w | .narrowConcat w .. => gprVal w.ty 0 s
+  | .narrowSext32 _ => gprVal .i64 0 s
 
 private theorem result_sound (form : Form) (op : SourceOp) (r : Outputs) {s t : Arm.ArmState}
     (h : form.accept op r) (hi : xreg 1 t = r.hi.eval s) (lo : xreg 0 t = r.lo.eval s) :
@@ -143,13 +153,28 @@ private theorem result_sound (form : Form) (op : SourceOp) (r : Outputs) {s t : 
     simp only [Form.accept] at h
     rw [h] at pair
     apply congrArg (fun b : BitVec 128 => (⟨.i128, b⟩ : Clif.Val))
-    exact pair.trans ((wideExpected_eval op s _).trans (congrArg (op.apply (xreg 1 s ++ xreg 0 s)) amt))
+    exact pair.trans ((wideExpected_eval op s _ _ _).trans (congrArg (op.apply (xreg 1 s ++ xreg 0 s)) amt))
+  | wideSwapped w =>
+    simp only [Form.accept] at h
+    rw [h] at pair
+    apply congrArg (fun b : BitVec 128 => (⟨.i128, b⟩ : Clif.Val))
+    exact pair.trans ((wideExpected_eval op s _ _ _).trans (congrArg (op.apply (xreg 3 s ++ xreg 2 s)) amt))
   | narrow w | narrowConcat w _ _ =>
     simp only [Form.accept] at h
     rw [h] at lo
     have he := (congrArg (BitVec.setWidth w.bits) lo).trans (narrowExpected_eval w op s _)
     apply congrArg (fun b : BitVec w.bits => (⟨w.ty, b⟩ : Clif.Val))
     exact he.trans (congrArg (op.apply ((xreg 0 s).setWidth w.bits)) amt)
+  | narrowSext32 id =>
+    simp only [Form.accept] at h
+    rw [h] at lo
+    have he := (narrowExpected_eval .b32 op s (.input 2)).trans
+      (congrArg (op.apply ((xreg 0 s).setWidth 32)) amt)
+    apply congrArg (fun b : BitVec 64 => (⟨.i64, b⟩ : Clif.Val))
+    change (xreg 0 t).setWidth 64 = _
+    rw [BitVec.setWidth_eq, lo]
+    change Clif.Sem.sextend 64 (((narrowExpected .b32 op (.input 2)).eval s).setWidth 32) = _
+    exact congrArg (Clif.Sem.sextend 64) he
 
 structure Checked (f : Clif.Function) (fa : FnAsm) where
   source : Source f

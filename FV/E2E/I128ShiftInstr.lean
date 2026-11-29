@@ -168,27 +168,39 @@ private theorem exec_mask (m : Mask) (d n : Gpr) (env : Env) (s : Arm.ArmState) 
       Arm.DPI.exec_logical_imm_op, Arm.read_pc, Arm.write_pc, Arm.write_gpr, Gpr.read, pc_comm,
       Ins.effect, Effect.step, -BitVec.setWidth_and, mask_eq]
 
-private theorem ext_eq (op : Ext) (a : BitVec 64) :
+private theorem ext_eq (op : Ext) (a : BitVec 64) (hw : op.wide = false) :
     (bfmVal op.bfm (a.setWidth 32) 0 (op.bits - 1)).setWidth 64 = op.eval a := by
   cases op <;>
-    simp [bfmVal, Ext.bfm, Ext.bits, Ext.signed, Ext.eval, BitVec.setWidth_setWidth_of_le]
-
+    simp [bfmVal, Ext.bfm, Ext.bits, Ext.signed, Ext.eval, Sz, Ext.wide,
+      BitVec.setWidth_setWidth_of_le] at hw ⊢
 private theorem exec_ext (op : Ext) (d n : Gpr) (env : Env) (s : Arm.ArmState) :
     ∃ a, (Ins.extend op d n).asm.toArmInst env = .ok a ∧
       Arm.exec_inst a s = ((Ins.extend op d n).effect s).step s := by
-  let opc : BitVec 2 := if op.signed then 0 else 2
-  let b := op.bits - 1
-  let j : Arm.Bitfield_cls :=
-    { sf := 0, opc, N := 0, immr := 0, imms := BitVec.ofNat 6 b, Rn := n.bits, Rd := d.bits }
-  refine ⟨.DPI (.Bitfield j), ?_, ?_⟩
-  · cases op <;> simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, j, b, opc,
-      Ext.bfm, Ext.signed, Ext.bits, bind, Except.bind, pure, Except.pure] <;> rfl
-  · refine (exec_bfm32 opc (by cases op <;> decide) 0 b (by decide)
-      (by cases op <;> decide) n.bits d.bits s).trans ?_
-    have h : (if opc = 0#2 then BfmOp.sBfm else .uBfm) = op.bfm := by cases op <;> rfl
-    rw [h]
-    simp [Arm.write_gpr_zr, Arm.write_gpr, Arm.write_pc, Arm.read_pc, d.neZr,
-      Gpr.read, Ins.effect, Effect.step, b, ext_eq]
+  by_cases hw : op.wide = true
+  · have e : op = .s32 := by cases op <;> simp_all [Ext.wide]
+    subst op
+    let j : Arm.Bitfield_cls :=
+      { sf := 1, opc := 0, N := 1, immr := 0, imms := 31, Rn := n.bits, Rd := d.bits }
+    refine ⟨.DPI (.Bitfield j), ?_, ?_⟩
+    · simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, j, Ext.bfm,
+        Ext.signed, Ext.wide, Ext.bits, bind, Except.bind, pure, Except.pure] <;> rfl
+    · refine (exec_bfm64 0#2 (.inl rfl) 0 31 (by decide) (by decide) n.bits d.bits s).trans ?_
+      simp [Arm.write_gpr_zr, Arm.write_gpr, Arm.write_pc, Arm.read_pc, d.neZr,
+        Gpr.read, Ins.effect, Effect.step, Ext.eval, Ext.signed, Ext.bits, Sz, Ext.wide, bfmVal]
+  · have hw' : op.wide = false := Bool.eq_false_iff.mpr hw
+    let opc : BitVec 2 := if op.signed then 0 else 2
+    let b := op.bits - 1
+    let j : Arm.Bitfield_cls :=
+      { sf := 0, opc, N := 0, immr := 0, imms := BitVec.ofNat 6 b, Rn := n.bits, Rd := d.bits }
+    refine ⟨.DPI (.Bitfield j), ?_, ?_⟩
+    · cases op <;> simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, j, b, opc,
+        Ext.bfm, Ext.signed, Ext.bits, Ext.wide, bind, Except.bind, pure, Except.pure] at hw' ⊢ <;> rfl
+    · refine (exec_bfm32 opc (by cases op <;> decide) 0 b (by decide)
+        (by cases op <;> simp_all [b, Ext.wide, Ext.bits]) n.bits d.bits s).trans ?_
+      have h : (if opc = 0#2 then BfmOp.sBfm else .uBfm) = op.bfm := by cases op <;> rfl
+      rw [h]
+      simp [Arm.write_gpr_zr, Arm.write_gpr, Arm.write_pc, Arm.read_pc, d.neZr,
+        Gpr.read, Ins.effect, Effect.step, b, ext_eq op _ hw']
 
 private theorem fixed_eq (op : Fixed) (a : BitVec 64) :
     (match op with

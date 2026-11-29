@@ -86,6 +86,16 @@ theorem Source.run {f : Clif.Function} (a : Source f)
       (Option.some.inj (by simpa [he, Form.params, Form.arguments, Clif.Regs.setMany] using hregs)).symm
     exact run_shift env p fuel (x := a.lhs) (y := a.rhs) (d := a.dst) (a := v) (b := n)
       (by simp [r, Clif.Regs.set, neq]) (by simp [r, Clif.Regs.set]) h ht hr hs entered.callers
+  | wideSwapped w =>
+    rw [he] at h hr
+    have hd' : [a.lhs, a.rhs, a.dst].Nodup := by simpa [he, Form.ids] using hd
+    have neq : a.rhs ≠ a.lhs := fun eq => (List.nodup_cons.mp hd').1 (by simp [eq])
+    let v := pairVal (xreg 3 s) (xreg 2 s)
+    let n := gprVal w.ty 0 s
+    have r : cs.frame.regs = (Clif.Regs.empty.set a.rhs n).set a.lhs v :=
+      (Option.some.inj (by simpa [he, Form.params, Form.arguments, Clif.Regs.setMany] using hregs)).symm
+    exact run_shift env p fuel (x := a.lhs) (y := a.rhs) (d := a.dst) (a := v) (b := n)
+      (by simp [r, Clif.Regs.set]) (by simp [r, Clif.Regs.set, neq]) h ht hr hs entered.callers
   | widePair =>
     rw [he] at h hr
     have hd' : [a.lhs, a.rhs, a.dst].Nodup := by simpa [he, Form.ids] using hd
@@ -151,5 +161,32 @@ theorem Source.run {f : Clif.Function} (a : Source f)
       (b := pairVal (xreg 2 s) (xreg 1 s))
       (by simp [nextState, r, Clif.Regs.set, hd'.1.1, hd'.1.2.2.1, hd'.1.2.2.2])
       (by simp [nextState, Clif.Regs.set]) rfl ht hr hs entered.callers
+  | narrowSext32 shifted =>
+    rw [he] at h hr
+    have hd' : [a.lhs, a.rhs, shifted, a.dst].Nodup := by simpa [he, Form.ids] using hd
+    have neq : a.lhs ≠ a.rhs := fun eq => (List.nodup_cons.mp hd').1 (by simp [eq])
+    let v := gprVal .i32 0 s
+    let n := pairVal (xreg 3 s) (xreg 2 s)
+    let bits := a.op.eval v.bits n.bits
+    let z : Clif.Val := ⟨.i32, bits⟩
+    let result : Clif.Val := ⟨.i64, Clif.Sem.sextend 64 bits⟩
+    have r : cs.frame.regs = (Clif.Regs.empty.set a.lhs v).set a.rhs n :=
+      (Option.some.inj (by simpa [he, Form.params, Form.arguments, Clif.Regs.setMany] using hregs)).symm
+    let rest : List Clif.Stmt := [⟨[a.dst], .extend .sextend .i64 shifted⟩]
+    let t := nextState cs shifted z rest
+    have hshift : Clif.step env p cs = .next t :=
+      step_linear env p cs h (eval_shift a.op (cs := cs) (x := a.lhs) (y := a.rhs) (a := v) (b := n)
+        (by simp [r, Clif.Regs.set, neq]) (by simp [r, Clif.Regs.set]))
+    have sext : Clif.evalInst t.frame t.mem (.extend .sextend .i64 shifted) = .ok ([result], t.mem) := by
+      have reg : t.frame.regs shifted = some z := Clif.Regs.set_same ..
+      simp [Clif.evalInst, Clif.Frame.get, reg, Clif.Res.ofOption, Clif.Res.check, z,
+        Clif.Ty.width, result, bind, Clif.Res.bind, pure] <;> rfl
+    let u := nextState t a.dst result []
+    change Clif.runLoop env p (fuel + 3) cs = .returned [result] cs.mem.leave
+    rw [show fuel + 3 = (fuel + 2) + 1 by rfl, Clif.runLoop_succ, hshift]
+    dsimp only
+    rw [show fuel + 2 = (fuel + 1) + 1 by rfl, Clif.runLoop_succ, step_linear env p t rfl sext]
+    exact (Clif.runLoop_succ env p fuel u).trans
+      (by rw [step_return env p (cs := u) (Clif.Regs.set_same ..) rfl ht hr hs entered.callers]; rfl)
 
 end E2E.I128Shift

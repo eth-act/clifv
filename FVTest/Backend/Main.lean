@@ -38,6 +38,7 @@ import FV.E2E.I128IncomingPair
 import FV.E2E.I128LiteralBits
 import FV.E2E.I128AmodesLeaf
 import FV.E2E.I128CmpImm
+import FV.E2E.I128CmpExtend
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
@@ -610,6 +611,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let cmpTheorem := "E2E.I128Cmp.backend_correct_i128_cmp"
   let cmpBranchTheorem := "E2E.I128CmpBranch.backend_correct_i128_cmp_branch"
   let cmpImmTheorem := "E2E.I128CmpImm.backend_correct_i128_cmp_imm"
+  let cmpExtendTheorem := "E2E.I128CmpExtend.backend_correct_i128_cmp_extend"
   let stackTheorem := "E2E.I128Stack.backend_correct_i128_stack"
   let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
@@ -641,6 +643,7 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if (E2E.I128Cmp.checkSource f).isSome then some cmpTheorem
       else if (E2E.I128CmpBranch.checkSource f).isSome then some cmpBranchTheorem
       else if (E2E.I128CmpImm.checkSource f).isSome then some cmpImmTheorem
+      else if (E2E.I128CmpExtend.checkSource f).isSome then some cmpExtendTheorem
       else if proved.any (fun c => !c.probestack && !c.unwind) &&
           (E2E.I128Stack.checkSource f).isSome then some stackTheorem
       else none
@@ -829,6 +832,8 @@ def runCore (input output : String) (o : Opts) (src : String)
             (E2E.I128CmpBranch.check f a).isSome then pure (p.name, cmpBranchTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == cmpImmTheorem) &&
             (E2E.I128CmpImm.check f a).isSome then pure (p.name, cmpImmTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpExtendTheorem) &&
+            (E2E.I128CmpExtend.check f a).isSome then pure (p.name, cmpExtendTheorem)
         else none
   let fa := { fa with unverified := fa.unverified.filter fun (n, _) =>
     !coveredFma.contains n && (coveredNative.lookup n).isNone }

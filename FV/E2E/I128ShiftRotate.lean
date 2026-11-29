@@ -4,9 +4,7 @@ import FV.E2E.I128ShiftSource
 namespace E2E.I128Shift
 
 /-- The stock cross-word shift, expressed in terms of the incoming register expressions. -/
-def wideOut (op : Op) (a : Expr) : Outputs :=
-  let hi := Expr.input 1
-  let lo := Expr.input 0
+def wideOut (op : Op) (lo hi a : Expr) : Outputs :=
   let inv := Expr.compl a
   match op with
   | .left =>
@@ -18,17 +16,17 @@ def wideOut (op : Op) (a : Expr) : Outputs :=
     let h := Expr.shift op true hi a
     ⟨.select a (if op = .signed then .fixed .sign hi else .zero) h, .select a h l⟩
 
-theorem wideOut_eval (op : Op) (s : Arm.ArmState) (a : Expr) :
-    ((wideOut op a).hi.eval s ++ (wideOut op a).lo.eval s) =
-      op.eval (xreg 1 s ++ xreg 0 s) (a.eval s) := by
+theorem wideOut_eval (op : Op) (s : Arm.ArmState) (lo hi a : Expr) :
+    ((wideOut op lo hi a).hi.eval s ++ (wideOut op lo hi a).lo.eval s) =
+      op.eval (hi.eval s ++ lo.eval s) (a.eval s) := by
   rw [← widePair_eq]
   cases op <;> simp [wideOut, Expr.eval, shiftWord, Sz, complWord, orWord, Fixed.eval, widePair] <;> rfl
 
 /-- A wide rotate combines opposite 128-bit shifts at complementary effective amounts. -/
-def wideRotateOut (left : Bool) (a : Expr) : Outputs :=
+def wideRotateOut (left : Bool) (lo hi a : Expr) : Outputs :=
   let (o₁, o₂) := if left then (Op.left, Op.right) else (Op.right, Op.left)
-  let first := wideOut o₁ a
-  let second := wideOut o₂ (.sub true .c128 a)
+  let first := wideOut o₁ lo hi a
+  let second := wideOut o₂ lo hi (.sub true .c128 a)
   ⟨.bor true first.hi second.hi, .bor true first.lo second.lo⟩
 
 private theorem mod_complement128 (a : BitVec 64) :
@@ -53,23 +51,23 @@ private theorem wide_rotate_words (left : Bool) (x : BitVec 128) (a : BitVec 64)
     · have hk : 128 - a.toNat % 128 < 128 := by omega
       simp [BitVec.rotateLeft_def, BitVec.rotateRight_def, Nat.mod_eq_of_lt hk]
 
-theorem wideRotateOut_eval (left : Bool) (s : Arm.ArmState) (a : Expr) :
-    ((wideRotateOut left a).hi.eval s ++ (wideRotateOut left a).lo.eval s) =
-      (SourceOp.rotate left).eval (xreg 1 s ++ xreg 0 s) (a.eval s) := by
+theorem wideRotateOut_eval (left : Bool) (s : Arm.ArmState) (lo hi a : Expr) :
+    ((wideRotateOut left lo hi a).hi.eval s ++ (wideRotateOut left lo hi a).lo.eval s) =
+      (SourceOp.rotate left).eval (hi.eval s ++ lo.eval s) (a.eval s) := by
   let b := Expr.sub true .c128 a
   have eq : b.eval s = 128#64 - a.eval s := by
     simp [b, Expr.eval, subWord, Sz] <;> rfl
-  have pair (o : Op) (p : Expr) := wideOut_eval o s p
+  have pair (o : Op) (p : Expr) := wideOut_eval o s lo hi p
   have combine (first second : Outputs) :
       (Expr.bor true first.hi second.hi).eval s ++ (Expr.bor true first.lo second.lo).eval s =
         (first.hi.eval s ++ first.lo.eval s) ||| (second.hi.eval s ++ second.lo.eval s) := by
     rw [BitVec.or_append]
     simp [Expr.eval, orWord, Sz] <;> rfl
   have proof (p q : Op) :
-      (Expr.bor true (wideOut p a).hi (wideOut q b).hi).eval s ++
-        (Expr.bor true (wideOut p a).lo (wideOut q b).lo).eval s =
-      p.eval (xreg 1 s ++ xreg 0 s) (a.eval s) |||
-        q.eval (xreg 1 s ++ xreg 0 s) (128#64 - a.eval s) := by
+      (Expr.bor true (wideOut p lo hi a).hi (wideOut q lo hi b).hi).eval s ++
+        (Expr.bor true (wideOut p lo hi a).lo (wideOut q lo hi b).lo).eval s =
+      p.eval (hi.eval s ++ lo.eval s) (a.eval s) |||
+        q.eval (hi.eval s ++ lo.eval s) (128#64 - a.eval s) := by
     rw [combine, pair, pair, eq]
   cases left
   · exact (proof .right .left).trans (wide_rotate_words false _ _)

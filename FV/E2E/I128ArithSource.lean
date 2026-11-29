@@ -6,7 +6,7 @@ namespace E2E.I128Arith
 open Backend
 
 inductive Profile where
-  | nullary | onePair | twoPairs | twoWords | fourWords
+  | nullary | onePair | twoPairs | oneWord | twoWords | fourWords
   deriving DecidableEq
 
 private def first : Pair := ⟨.input 1, .input 0⟩
@@ -16,6 +16,7 @@ def Profile.args : Profile → List Value
   | .nullary => []
   | .onePair => [.pair first]
   | .twoPairs => [.pair first, .pair second]
+  | .oneWord => [.word (.input 0)]
   | .twoWords => [.word (.input 0), .word (.input 1)]
   | .fourWords => [.word (.input 0), .word (.input 1), .word (.input 2), .word (.input 3)]
 
@@ -25,6 +26,7 @@ private def Profile.classify : List Clif.Ty → Option Profile
   | [] => some .nullary
   | [.i128] => some .onePair
   | [.i128, .i128] => some .twoPairs
+  | [.i64] => some .oneWord
   | [.i64, .i64] => some .twoWords
   | [.i64, .i64, .i64, .i64] => some .fourWords
   | _ => none
@@ -33,6 +35,7 @@ def Profile.argLocs : Profile → List (List (ArgLoc × Nat))
   | .nullary => []
   | .onePair => [[(.reg (.x 0), 8), (.reg (.x 1), 8)]]
   | .twoPairs => [[(.reg (.x 0), 8), (.reg (.x 1), 8)], [(.reg (.x 2), 8), (.reg (.x 3), 8)]]
+  | .oneWord => [[(.reg (.x 0), 8)]]
   | .twoWords => [[(.reg (.x 0), 8)], [(.reg (.x 1), 8)]]
   | .fourWords => [[(.reg (.x 0), 8)], [(.reg (.x 1), 8)], [(.reg (.x 2), 8)], [(.reg (.x 3), 8)]]
 

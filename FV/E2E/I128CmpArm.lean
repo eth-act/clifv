@@ -85,7 +85,7 @@ private theorem sub_run (env : Env) (x y : Gpr) (s : Arm.ArmState) :
     StepsOk env [.ins (sub x y)] s (withFlags s (cmpFlags (xreg x.val s) (xreg y.val s))) := by
   apply stepsOne (a := subsI x y)
   · simp [sub, rg, rn, subsI, Insn.toArmInst, Insn.armFields, Reg.encZR, ALUOp.addSub?, Arm.ArmInst.norm,
-      nr_le, b1, uField]
+      nr_le, b1]
   · simp [subsI, Arm.exec_inst, Arm.DPR.exec_add_sub_shifted_reg, Arm.write_gpr_zr, Arm.read_gpr_zr,
       Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.decode_shift, Arm.shift_reg, cmpFlags, withFlags,
       nextPC, nr_ne, rn, xreg]
@@ -146,28 +146,51 @@ theorem flags_steps (env : Env) (eq : Bool) (r : Registers) (s : Arm.ArmState) :
   obtain ⟨t, steps, keep, _, conds⟩ := flags_steps_preserve env eq r s
   exact ⟨t, steps, keep, conds⟩
 
-private def aCset (c : Cond) : Arm.ArmInst := .DPR (.Conditional_select {
-  sf := 1, op := 0, S := 0, Rm := 31, cond := c.invert.bits, op2 := 1, Rn := 31, Rd := 0 })
+private def aCset (c : Cond) (d : Gpr) : Arm.ArmInst := .DPR (.Conditional_select {
+  sf := 1, op := 0, S := 0, Rm := 31, cond := c.invert.bits, op2 := 1, Rn := 31, Rd := rn d })
 
-theorem cset_steps (env : Env) (cc : Clif.IntCC) (s : Arm.ArmState) :
-    ∃ t, StepsOk env [.ins (.cset (.x 0) (cond cc))] s t ∧ Keeps s t ∧
-      xreg 0 t = if Arm.ConditionHolds (cond cc).bits s then 1#64 else 0#64 := by
+theorem cset_steps_into (env : Env) (cc : Clif.IntCC) (s : Arm.ArmState) (d : Gpr) :
+    ∃ t, StepsOk env [.ins (.cset (.x d) (cond cc))] s t ∧ Keeps s t ∧
+      xreg d t = if Arm.ConditionHolds (cond cc).bits s then 1#64 else 0#64 := by
   let c := cond cc
   let v := if Arm.ConditionHolds c.invert.bits s then 0#64 else 1#64
-  let t := Arm.w (.GPR 0#5) v (nextPC s s)
-  have exec : Arm.exec_inst (aCset c) s = t := by
+  let t := Arm.w (.GPR (rn d)) v (nextPC s s)
+  have exec : Arm.exec_inst (aCset c d) s = t := by
     simp [t, v, aCset, Arm.exec_inst, Arm.DPR.exec_conditional_select, Arm.read_gpr_zr,
-      Arm.write_gpr_zr, Arm.write_gpr, Arm.read_pc, Arm.write_pc, nextPC, Arm.BitVec.lsb]
-  have enc : Insn.toArmInst env (.cset (.x 0) c) = .ok (aCset c) := by cases cc <;> rfl
+      Arm.write_gpr_zr, Arm.write_gpr, Arm.read_pc, Arm.write_pc, nextPC, Arm.BitVec.lsb, rn, nr_ne d]
+  have enc : Insn.toArmInst env (.cset (.x d) c) = .ok (aCset c d) := by
+    cases cc <;> simp [c, aCset, cond, Insn.toArmInst, Insn.armFields, Reg.encZR, nr_le d, rn,
+      bind, Except.bind, pure, Except.pure] <;> rfl
   refine ⟨t, stepsOne enc exec ?_ ?_, ⟨?_, ?_⟩, ?_⟩
   · simp [t, nextPC, Arm.r_of_w_same, Arm.r_of_w_different]
   · simp [t, nextPC, Arm.r_of_w_different]
   · simp [t, nextPC, Arm.ArmState.mem_w_eq_mem]
   · intro f hp _ hn
-    have hd : f ≠ .GPR 0#5 := fun e => hn ⟨0, e⟩
+    have hd : f ≠ .GPR (rn d) := fun e => hn ⟨d, e⟩
     simp [t, nextPC, Arm.r_of_w_different hp, Arm.r_of_w_different hd]
-  · have h : xreg 0 t = v := Arm.r_of_w_same
+  · have h : xreg d t = v := Arm.r_of_w_same
     rw [h]
     cases cc <;> simp [v, c, cond, Cond.invert, Cond.bits, Arm.ConditionHolds, Arm.BitVec.lsb]
+
+theorem cset_steps (env : Env) (cc : Clif.IntCC) (s : Arm.ArmState) :
+    ∃ t, StepsOk env [.ins (.cset (.x 0) (cond cc))] s t ∧ Keeps s t ∧
+      xreg 0 t = if Arm.ConditionHolds (cond cc).bits s then 1#64 else 0#64 :=
+  cset_steps_into env cc s 0
+
+def sub32 (x y : Gpr) : Insn := .aluRRR .subS false .xzr (rg x) (rg y)
+
+theorem sub32_steps (env : Env) (x y : Gpr) (s : Arm.ArmState) :
+    let flags := cmpFlags ((xreg x s).setWidth 32) ((xreg y s).setWidth 32)
+    StepsOk env [.ins (sub32 x y)] s (withFlags s flags) := by
+  let a : Arm.ArmInst := .DPR (.Add_sub_shifted_reg
+    { sf := 0, op := 1, S := 1, shift := 0, Rm := rn y, imm6 := 0, Rn := rn x, Rd := 31 })
+  apply stepsOne (a := a)
+  · simp [sub32, rg, rn, a, Insn.toArmInst, Insn.armFields, Reg.encZR, ALUOp.addSub?,
+      nr_le, b1, Arm.ArmInst.norm]
+  · simp [a, Arm.exec_inst, Arm.DPR.exec_add_sub_shifted_reg, Arm.write_gpr_zr, Arm.read_gpr_zr,
+      Arm.read_gpr, Arm.shift_reg, Arm.decode_shift, cmpFlags, Arm.read_pc, Arm.write_pc,
+      withFlags, nextPC, nr_ne, rn, xreg]
+  · simp [withFlags, nextPC, flags_keep (by simp : ∀ b, Arm.StateField.PC ≠ .FLAG b), Arm.r_of_w_same]
+  · simp [withFlags, nextPC, flags_keep (by simp : ∀ b, Arm.StateField.ERR ≠ .FLAG b), Arm.r_of_w_different]
 
 end E2E.I128Cmp

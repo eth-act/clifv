@@ -31,20 +31,23 @@ def Op.ofAlu : ALUOp → Option Op
   | .lsl => some .left | .lsr => some .right | .asr => some .signed | _ => none
 
 inductive Ext where
-  | u8 | u16 | s8 | s16
+  | u8 | u16 | s8 | s16 | s32
   deriving DecidableEq
 
 def Ext.signed : Ext → Bool
-  | .s8 | .s16 => true | _ => false
+  | .s8 | .s16 | .s32 => true | _ => false
 
 def Ext.bits : Ext → Nat
-  | .u8 | .s8 => 8 | .u16 | .s16 => 16
+  | .u8 | .s8 => 8 | .u16 | .s16 => 16 | .s32 => 32
+
+def Ext.wide : Ext → Bool
+  | .s32 => true | _ => false
 
 def Ext.bfm (e : Ext) : BfmOp := if e.signed then .sBfm else .uBfm
 
 def Ext.eval (e : Ext) (x : BitVec 64) : BitVec 64 :=
   let a := x.setWidth e.bits
-  if e.signed then (a.signExtend 32).setWidth 64 else a.setWidth 64
+  if e.signed then (a.signExtend (Sz e.wide)).setWidth 64 else a.setWidth 64
 
 inductive Fixed where
   | shl1 | shr1 | sign
@@ -141,7 +144,7 @@ def Ins.asm : Ins → Insn
   | .shift op w d n m => .aluRRR op.alu w (.x d) (.x n) (.x m)
   | .fixed op d n => .shiftImm op.kind true (.x d) (.x n) op.count
   | .mask op d n => .logicImm .and false (.x d) (.x n) op.value
-  | .extend op d n => .bfm op.bfm false (.x d) (.x n) 0 (op.bits - 1)
+  | .extend op d n => .bfm op.bfm op.wide (.x d) (.x n) 0 (op.bits - 1)
   | .compl d n => .aluRRR .orrNot false (.x d) .xzr (.x n)
   | .bor w d n m => .aluRRR .orr w (.x d) (.x n) (.x m)
   | .ror w d n m => .aluRRR .extr w (.x d) (.x n) (.x m)
@@ -170,6 +173,7 @@ private def recognize (i : Insn) : Option Ins := do
   | .bfm .uBfm false (.x d) (.x n) 0 15 => return .extend .u16 (← gpr d) (← gpr n)
   | .bfm .sBfm false (.x d) (.x n) 0 7 => return .extend .s8 (← gpr d) (← gpr n)
   | .bfm .sBfm false (.x d) (.x n) 0 15 => return .extend .s16 (← gpr d) (← gpr n)
+  | .bfm .sBfm true (.x d) (.x n) 0 31 => return .extend .s32 (← gpr d) (← gpr n)
   | .logicImm .and false (.x d) (.x n) 7 => return .mask .low3 (← gpr d) (← gpr n)
   | .logicImm .and false (.x d) (.x n) 15 => return .mask .low4 (← gpr d) (← gpr n)
   | .logicImm .andS true .xzr (.x n) 64 => return .test6 (← gpr n)

@@ -156,10 +156,10 @@ theorem bodyLines (cc : Clif.IntCC) (rs : Registers) : ∀ ln ∈ body cc rs, �
     List.mem_cons, List.not_mem_nil, or_false] at h <;>
     rcases h with h | h | h <;> subst ln <;> exact ⟨_, _, rfl, rfl⟩
 
-theorem bodySteps (env : Env) (s : Arm.ArmState) (cc : Clif.IntCC) (rs : Registers) :
+theorem bodyStepsWord (env : Env) (s : Arm.ArmState) (cc : Clif.IntCC) (rs : Registers) :
     ∃ t, StepsOk env (body cc rs) s t ∧ Keeps s t ∧
-      (xreg 0 t).setWidth 8 = Clif.Sem.bool8 (Clif.Sem.intcc cc
-        (xreg rs.xh.val s ++ xreg rs.xl.val s) (xreg rs.yh.val s ++ xreg rs.yl.val s)) := by
+      xreg 0 t = if Clif.Sem.intcc cc
+        (xreg rs.xh.val s ++ xreg rs.xl.val s) (xreg rs.yh.val s ++ xreg rs.yl.val s) then 1#64 else 0#64 := by
   let r := if swapped cc then rs.swap else rs
   obtain ⟨u, hu, huKeep, huFlags⟩ := flags_steps env (eqChain cc) r s
   obtain ⟨t, ht, htKeep, htResult⟩ := cset_steps { env with pc := env.pc + 4 * (flagsCode (eqChain cc) r).length } cc u
@@ -172,8 +172,16 @@ theorem bodySteps (env : Env) (s : Arm.ArmState) (cc : Clif.IntCC) (rs : Registe
     cases hs : swapped cc <;> simpa only [r, hs, Bool.false_eq_true, ite_false, ite_true,
       Registers.swap, xl, xh, yl, yh] using he
   rw [htResult, hc]
-  change (if Clif.Sem.intcc cc (xh ++ xl) (yh ++ yl) then 1#64 else 0#64).setWidth 8 = _
-  cases Clif.Sem.intcc cc (xh ++ xl) (yh ++ yl) <;> rfl
+
+theorem bodySteps (env : Env) (s : Arm.ArmState) (cc : Clif.IntCC) (rs : Registers) :
+    ∃ t, StepsOk env (body cc rs) s t ∧ Keeps s t ∧
+      (xreg 0 t).setWidth 8 = Clif.Sem.bool8 (Clif.Sem.intcc cc
+        (xreg rs.xh.val s ++ xreg rs.xl.val s) (xreg rs.yh.val s ++ xreg rs.yl.val s)) := by
+  obtain ⟨t, steps, keep, h⟩ := bodyStepsWord env s cc rs
+  refine ⟨t, steps, keep, ?_⟩
+  rw [h]
+  cases Clif.Sem.intcc cc (xreg rs.xh.val s ++ xreg rs.xl.val s)
+    (xreg rs.yh.val s ++ xreg rs.yl.val s) <;> rfl
 
 structure Machine (fa : FnAsm) (cc : Clif.IntCC) where
   entry : Lbl

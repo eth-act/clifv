@@ -64,6 +64,15 @@ private def extWords (src machine : Bool) : Option (Array (BitVec 32)) := do
 #guard (extWords true false).isNone
 #guard (extWords false true).isNone
 
+private def extendOne (op : String) (ins : MInst) : Option (Array (BitVec 32)) := do
+  let [p] := (Clif.parseFile ("function %ext_one(i64) -> i128 fast {\n" ++
+    s!"block0(v11: i64):\n  v51 = {op}.i128 v11\n  return v51\n" ++ "}\n")).funcs | none
+  checkedWords (← p.func.toOption) [ins]
+
+#guard extendOne "uextend" (.movWide .movZ (.x 1) ⟨0, 0⟩ .size64) == some #[0xd2800001, 0xd65f03c0]
+#guard extendOne "sextend" (.aluRRImmShift .asr .size64 (.x 1) (.x 0) 63) == some #[0x937ffc01, 0xd65f03c0]
+#guard (extendOne "sextend" (.movWide .movZ (.x 1) ⟨0, 0⟩ .size64)).isNone
+
 private def unaryWords (body : String) (ops : List MInst) : Option (Array (BitVec 32)) := do
   let [p] := (Clif.parseFile ("function %unary_demo(i128) -> i128 {\n" ++
     "block0(v1: i128):\n" ++ body ++ "\n  return v9\n}\n")).funcs | none

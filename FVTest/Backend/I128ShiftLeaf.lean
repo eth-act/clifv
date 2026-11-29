@@ -90,4 +90,36 @@ private def rol8 : List MInst :=
   (rol128.take 1 ++ [.aluRRR .sub .size64 (.x 6) (.x 4) (.x 1)] ++ rol128.drop 2)).isNone
 #guard (words smallRotate rol8.tail).isNone
 
+private def shiftedExtension : Option Clif.Function := source "i64" "i32, i128"
+  "block0(v23: i32, v12: i128):\n  v28 = sshr v23, v12\n  v31 = sextend.i64 v28"
+
+private def asrExtend (signed : Bool) : List MInst :=
+  [.aluRRR .asr .size32 (.x 5) (.x 0) (.x 2), .extend (.x 0) (.x 5) signed 32 64]
+
+#guard words shiftedExtension (asrExtend true) == some #[0x1ac22805, 0x93407ca0, 0xd65f03c0]
+#guard (words shiftedExtension (asrExtend false)).isNone
+
+private def swappedRotate : Option Clif.Function := source "i128" "i16, i128"
+  "block0(v23: i16, v12: i128):\n  v31 = rotl v12, v23"
+
+private def swappedRol128 : List MInst :=
+  [.movWide .movZ (.x 4) ⟨128, 0⟩ .size64, .aluRRR .sub .size64 (.x 6) (.x 4) (.x 0),
+   .aluRRR .lsl .size64 (.x 8) (.x 2) (.x 0), .aluRRR .lsl .size64 (.x 10) (.x 3) (.x 0),
+   .aluRRR .orrNot .size32 (.x 12) .xzr (.x 0), .aluRRImmShift .lsr .size64 (.x 14) (.x 2) 1,
+   .aluRRR .lsr .size64 (.x 1) (.x 14) (.x 12), .aluRRR .orr .size64 (.x 4) (.x 10) (.x 1),
+   .aluRRImmLogic .andS .size64 .xzr (.x 0) ⟨64, .size64⟩,
+   .csel (.x 1) .xzr (.x 8) .ne, .csel (.x 5) (.x 8) (.x 4) .ne,
+   .aluRRR .lsr .size64 (.x 4) (.x 2) (.x 6), .aluRRR .lsr .size64 (.x 2) (.x 3) (.x 6),
+   .aluRRR .orrNot .size32 (.x 0) .xzr (.x 6), .aluRRImmShift .lsl .size64 (.x 3) (.x 3) 1,
+   .aluRRR .lsl .size64 (.x 0) (.x 3) (.x 0), .aluRRR .orr .size64 (.x 0) (.x 4) (.x 0),
+   .aluRRImmLogic .andS .size64 .xzr (.x 6) ⟨64, .size64⟩,
+   .csel (.x 0) (.x 2) (.x 0) .ne, .csel (.x 2) .xzr (.x 2) .ne,
+   .aluRRR .orr .size64 (.x 0) (.x 1) (.x 0), .aluRRR .orr .size64 (.x 1) (.x 5) (.x 2)]
+
+#guard words swappedRotate swappedRol128 == some #[0xd2801004, 0xcb000086, 0x9ac02048, 0x9ac0206a,
+  0x2a2003ec, 0xd341fc4e, 0x9acc25c1, 0xaa010144, 0xf27a001f, 0x9a8813e1, 0x9a841105,
+  0x9ac62444, 0x9ac62462, 0x2a2603e0, 0xd37ff863, 0x9ac02060, 0xaa000080, 0xf27a00df,
+  0x9a801040, 0x9a8213e2, 0xaa000020, 0xaa0200a1, 0xd65f03c0]
+#guard (words swappedRotate rol128).isNone
+
 end E2E.I128Shift
