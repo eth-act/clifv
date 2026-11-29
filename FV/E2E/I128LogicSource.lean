@@ -25,6 +25,8 @@ private inductive Op where
   | compl (x : Nat)
   | rev (x : Nat)
   | binary (op : Bin) (x y : Nat)
+  | cast (flags : Clif.MemFlags) (x : Nat)
+  | select (mask x y : Nat)
 
 private def Bin.clif : Bin → Clif.BinaryOp
   | .and => .band
@@ -35,6 +37,8 @@ private def Op.inst : Op → Clif.Inst
   | .compl x => .unary .bnot .i128 x
   | .rev x => .unary .bitrev .i128 x
   | .binary op x y => .binary op.clif .i128 x y
+  | .cast flags x => .bitcast .i128 flags x
+  | .select m x y => .bitselect .i128 m x y
 
 private def readStmt (st : Clif.Stmt) : Option { p : Nat × Op // st = ⟨[p.1], p.2.inst⟩ } :=
   match st with
@@ -43,12 +47,16 @@ private def readStmt (st : Clif.Stmt) : Option { p : Nat × Op // st = ⟨[p.1],
   | ⟨[d], .binary .band .i128 x y⟩ => some ⟨(d, .binary .and x y), rfl⟩
   | ⟨[d], .binary .bor .i128 x y⟩ => some ⟨(d, .binary .or x y), rfl⟩
   | ⟨[d], .binary .bxor .i128 x y⟩ => some ⟨(d, .binary .xor x y), rfl⟩
+  | ⟨[d], .bitcast .i128 flags x⟩ => some ⟨(d, .cast flags x), rfl⟩
+  | ⟨[d], .bitselect .i128 m x y⟩ => some ⟨(d, .select m x y), rfl⟩
   | _ => none
 
 private def Op.eval (regs : SymRegs) : Op → Option Pair
   | .compl x => Pair.compl <$> regs[x]?
   | .rev x => Pair.reverse <$> regs[x]?
   | .binary op x y => do Pair.bin op (← regs[x]?) (← regs[y]?)
+  | .cast _ x => regs[x]?
+  | .select m x y => do Pair.select (← regs[m]?) (← regs[x]?) (← regs[y]?)
 
 private def symbolise (dest : Nat) (regs : SymRegs) : List Clif.Stmt → Option Pair
   | [] => regs[dest]?
@@ -72,7 +80,7 @@ structure Source (f : Clif.Function) where
     let regs ← bindArgs {} (block.params.map (·.1)) (argPairs count)
     symbolise dest regs block.body) = some result
 
-/-- Symbolically evaluate the original, unary/binary bitwise i128 CLIF block. -/
+/-- Symbolically evaluate the original i128 bitwise block; same-type casts are identities. -/
 def checkSource (f : Clif.Function) : Option (Source f) := do
   let [b] := f.blocks | none
   let .ret [dst] := b.term | none
@@ -183,6 +191,20 @@ private theorem evalOp {s : Arm.ArmState} {regs : SymRegs} {fr : Clif.Frame} {me
           hreg, hrg, Clif.Res.ofOption, Clif.Val.as?, Clif.BinaryOp.isShift,
           Clif.Sem.binary, Clif.Sem.band, Clif.Sem.bor, Clif.Sem.bxor, Bin.eval,
           bind, Clif.Res.bind, pure]
+  | cast flags x =>
+    have hx : regs[x]? = some t := he
+    obtain ⟨_, hr, v, rfl, hv⟩ := hs x t hx
+    refine ⟨⟨.i128, v⟩, ⟨v, rfl, hv⟩, ?_⟩
+    simp [Op.inst, Clif.evalInst, Clif.Frame.get, hr, Clif.Res.ofOption, bind, Clif.Res.bind, pure]
+  | select m x y =>
+    simp only [Op.eval, bind, Option.bind_eq_some_iff] at he
+    obtain ⟨pm, hm, px, hx, py, hy, ho⟩ := he
+    obtain ⟨_, hregm, vm, rfl, hvm⟩ := hs m pm hm
+    obtain ⟨_, hregx, vx, rfl, hvx⟩ := hs x px hx
+    obtain ⟨_, hregy, vy, rfl, hvy⟩ := hs y py hy
+    refine ⟨⟨.i128, Clif.Sem.bitselect vm vx vy⟩, ⟨_, rfl, hvm.select hvx hvy ho⟩, ?_⟩
+    simp [Op.inst, Clif.evalInst, Clif.Frame.getAs, Clif.Frame.get, hregm, hregx, hregy,
+      Clif.Res.ofOption, Clif.Val.as?, bind, Clif.Res.bind, pure] <;> rfl
 
 private theorem sourceSteps {f : Clif.Function} (a : Source f) {s : Arm.ArmState}
     (env : Clif.Env) (p : Clif.Program) (fuel : Nat) (body : List Clif.Stmt) {cs : Clif.State}

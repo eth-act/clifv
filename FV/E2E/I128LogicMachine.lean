@@ -231,6 +231,14 @@ private theorem exec_unary (op : Unary) (env : Env) {d : Nat} (hd : d < 18) {src
         Arm.DPR.exec_data_processing_rbit, Arm.write_gpr_zr, Arm.write_gpr, nd,
         Arm.read_pc, Arm.write_pc, Unary.eval]
 
+/-- The emitted 64-bit RBIT reverses exactly the bits read from its register operand. -/
+theorem exec_rbit_word (env : Env) {d : Nat} (hd : d < 18) {src : Reg}
+    {n : BitVec 5} (hn : src.encZR = .ok n) (s : Arm.ArmState) :
+    ∃ i, (Insn.bitRR .rbit true (.x d) src).toArmInst env = .ok i ∧
+      Arm.exec_inst i s = Arm.w .PC (Arm.r .PC s + 4)
+        (Arm.w (.GPR (BitVec.ofNat 5 d)) (Arm.read_gpr_zr 64 n s).reverse s) :=
+  exec_unary .reverse env hd hn s
+
 private def stepUpdate (d : BitVec 5) (v : BitVec 64) (s : Arm.ArmState) : Arm.ArmState :=
   Arm.w .PC (Arm.r .PC s + 4) (Arm.w (.GPR d) v s)
 

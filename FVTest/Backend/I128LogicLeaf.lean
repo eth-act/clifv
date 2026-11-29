@@ -86,4 +86,22 @@ private def reversePair : List MInst :=
   .aluRRR .and .size64 (.x 1) (.x 1) (.x 3)]
 #guard rejects (binary "iadd") (paired .and)
 
+private def identityCast : Option Clif.Function :=
+  source "i128" "block0(v17: i128):\n  v29 = bitcast.i128 v17\n  return v29\n"
+
+#guard accepts identityCast [] #[0xd65f03c0]
+#guard rejects identityCast reversePair
+
+private def selectBody : Option Clif.Function := source "i128, i128, i128"
+  "block0(v13: i128, v17: i128, v25: i128):\n  v31 = bitselect v13, v17, v25\n  return v31\n"
+
+private def selectRegs (offMask : ALUOp) : List MInst :=
+  [.aluRRR .and .size64 (.x 7) (.x 2) (.x 0), .aluRRR .and .size64 (.x 9) (.x 3) (.x 1),
+   .aluRRR offMask .size64 (.x 11) (.x 4) (.x 0), .aluRRR offMask .size64 (.x 13) (.x 5) (.x 1),
+   .aluRRR .orr .size64 (.x 0) (.x 7) (.x 11), .aluRRR .orr .size64 (.x 1) (.x 9) (.x 13)]
+
+#guard accepts selectBody (selectRegs .andNot)
+  #[0x8a000047, 0x8a010069, 0x8a20008b, 0x8a2100ad, 0xaa0b00e0, 0xaa0d0121, 0xd65f03c0]
+#guard rejects selectBody (selectRegs .and)
+
 end E2E.I128Logic

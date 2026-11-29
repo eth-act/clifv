@@ -135,6 +135,11 @@ def Pair.reverse (a : Pair) : Pair := ⟨a.hi.reverse, a.lo.reverse⟩
 def Pair.bin (op : Bin) (a b : Pair) : Option Pair := do
   pure ⟨← Word.bin op a.lo b.lo, ← Word.bin op a.hi b.hi⟩
 
+def Pair.select (mask x y : Pair) : Option Pair := do
+  let on ← mask.bin .and x
+  let off ← mask.compl.bin .and y
+  on.bin .or off
+
 def Pair.Holds (s : Arm.ArmState) (a : Pair) (b : BitVec 128) : Prop :=
   ∃ lo hi : BitVec 64, b = hi ++ lo ∧ I128Logic.Holds s a.lo lo ∧ I128Logic.Holds s a.hi hi
 
@@ -170,6 +175,13 @@ theorem Pair.Holds.bin {s : Arm.ArmState} {p q r : Pair} {a b : BitVec 128}
     exact holds_append low high
   · rw [show Bin.eval .xor _ _ = _ ^^^ _ from rfl, BitVec.xor_append]
     exact holds_append low high
+
+theorem Pair.Holds.select {s : Arm.ArmState} {pm px py out : Pair} {m x y : BitVec 128}
+    (hm : pm.Holds s m) (hx : px.Holds s x) (hy : py.Holds s y) (he : pm.select px py = some out) :
+    out.Holds s (Clif.Sem.bitselect m x y) := by
+  simp only [Pair.select, bind, Option.bind_eq_some_iff] at he
+  obtain ⟨a, ha, b, hb, hout⟩ := he
+  exact (hm.bin hx ha).bin (hm.compl.bin hy hb) hout
 
 theorem Pair.Holds.unique {s : Arm.ArmState} {p : Pair} {a b : BitVec 128}
     (ha : p.Holds s a) (hb : p.Holds s b) : a = b := by

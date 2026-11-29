@@ -575,6 +575,20 @@ class StockIntegrationTests(unittest.TestCase):
                 f = row["variants"][0]["functions_compared"][position]
                 self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_native_i128_branches_and_bits_match_stock(self):
+        cases = {"isa/aarch64/call.clif": (10, 12, 16),
+                 "isa/aarch64/bitselect-i128.clif": (0,),
+                 "runtests/i128-br.clif": (0, 1), "runtests/i128-bitselect.clif": (0, 1),
+                 "runtests/i128-bitrev.clif": (0, 1, 2), "runtests/i128-bitcast.clif": (0,),
+                 "runtests/bitcast-same-type.clif": (4,)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
