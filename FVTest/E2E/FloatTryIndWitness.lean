@@ -2,6 +2,7 @@ import FV.E2E.VerifiableT
 import FVTest.E2E.FloatFinalT
 import FVTest.Backend.FloatArithCtxT
 import FV.E2E.FinalTCF
+import FV.Front.Raw
 
 /-!
 Witnesses of #419 slice A: a `try_call_indirect` whose signature takes or returns `f32`/`f64`.
@@ -20,7 +21,9 @@ Witnesses of #419 slice A: a `try_call_indirect` whose signature takes or return
 * `premises_ti`, `premises_crit`: `backend_correct_finalTCF`'s decided premises (the subset, the
   compiled code, the covered forms) for `fTI` and for a real survey function, criterion's
   `iteration_times_figure` (`floattryind/criterion_iteration_times_figure.opt.clif`: itertools
-  debug, a `dyn ValueFormatter` call through `try_call_indirect`, left out before #419 slice A);
+  debug, a `dyn ValueFormatter` call through `try_call_indirect`, left out before #419 slice A;
+  the dump with the comment lines that `Front.readDump` does not read removed, decoded as
+  `lean-backend` decodes a dump);
   `backend_correct_finalTCF_crit` applies the final theorem to it.
 
 Checks by `native_decide` (witness only). `lake build FVTest.E2E.FloatTryIndWitness`.
@@ -35,12 +38,22 @@ open FloatFinalT
 /-- A `try_call_indirect` with an `f64` argument (`dyn ValueFormatter`'s shape), in a function
 with an `f64` extern. -/
 def fTI : Clif.Function := fnOfTextA
-  "function %ti(i64, i64, f64) -> i64 system_v {\n    sig0 = (i64, f64, i64, i64) -> i64, i64 system_v\n    sig1 = (f64) -> f64 system_v\n    fn0 = %g sig1\n\nblock0(v0: i64, v1: i64, v2: f64):\n    try_call_indirect v0(v1, v2, v1, v1), sig0, block1(ret0, ret1), [ tag0: block2(exn0) ]\n\nblock1(v3: i64, v4: i64):\n    return v3\n\nblock2(v5: i64):\n    return v5\n}\n"
+  "function %ti(i64, i64, f64) -> i64 system_v {\n    sig0 = (i64, f64, i64, i64) -> i64, i64 system_v\n    fn0 = %g(f64) -> f64\n\nblock0(v0: i64, v1: i64, v2: f64):\n    try_call_indirect v0(v1, v2, v1, v1), sig0, block1(ret0, ret1), [ tag0: block2(exn0) ]\n\nblock1(v3: i64, v4: i64):\n    return v3\n\nblock2(v5: i64):\n    return v5\n}\n"
+
+/-- Decode the function of a dump text (`Front.readDump`, `Front.unitTable`, `Front.decodeFn`);
+the default function if it fails. -/
+def decodeDump (s : String) : Clif.Function :=
+  match (do
+      let d ← Front.readDump s
+      let ρ ← Front.unitTable [d]
+      Front.decodeFn ρ d : Except String Clif.Function) with
+  | .ok f => f
+  | .error _ => default
 
 /-- criterion's `plot::gnuplot_backend::iteration_times::iteration_times_figure` (itertools,
-debug). -/
+debug; `_RNxC9criterion12HlUu8Ybc0PcA`). -/
 def fCrit : Clif.Function :=
-  fnOfTextA (include_str "floattryind/criterion_iteration_times_figure.opt.clif")
+  decodeDump (include_str "floattryind/criterion_iteration_times_figure.opt.clif")
 
 /-- A block of `f` ends in a `try_call_indirect` that the integer data `tryCallDataC` rejects. -/
 def badTryIndB (f : Clif.Function) : Bool :=
@@ -56,7 +69,8 @@ def floatTryArgsB (f : Clif.Function) : Bool :=
   | .error _ => false
 
 #guard Compile.functionETCF fTI && !Compile.functionETC fTI && badTryIndB fTI && floatTryArgsB fTI
-#guard Compile.functionETCF fCrit && !Compile.functionETC fCrit && badTryIndB fCrit
+#guard fCrit.name == "_RNxC9criterion12HlUu8Ybc0PcA" && Compile.functionETCF fCrit &&
+  !Compile.functionETC fCrit && badTryIndB fCrit && floatTryArgsB fCrit
 #guard (unverifiedReason? fTI).isNone && (unverifiedReason? fCrit).isNone
 
 /-- The validator accepts `fTI`'s lowering. -/

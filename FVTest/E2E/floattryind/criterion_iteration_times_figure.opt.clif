@@ -1,6 +1,3 @@
-; criterion::plot::gnuplot_backend::iteration_times::iteration_times_figure (_RNxC9criterion12HlUu8Ybc0PcA),
-; itertools-0.15.0 debug `cargo fv test --no-run --keep-temps` (CrateSurvey6, main e1b081c7e), .opt.clif;
-; full-line comments removed (#419 slice A, FloatTryIndWitness.lean).
 set regalloc_algorithm=backtracking
 set opt_level=none
 set tls_model=elf_gd
@@ -30,7 +27,9 @@ set enable_incremental_compilation_cache_checks=0
 set enable_compact_unwind_abi=0
 target aarch64 has_lse=0 has_pauth=0 has_fp16=0 has_dotprod=0 has_i8mm=0 sign_return_address_all=0 sign_return_address=0 sign_return_address_with_bkey=0 use_bti=0 use_csdb=0
 
+; symbol _RNxC9criterion12HlUu8Ybc0PcA
 function u0:8080(i64 sret, i64, i64, i64, i64) system_v {
+; symbol _RNxC9criterion12HlUu8Ybc0PcA
 
 
 
@@ -484,3 +483,59 @@ function u0:8080(i64 sret, i64, i64, i64, i64) system_v {
 @0018                               trap user1
 }
 
+; clifv-extnames 1
+; userextname0 = u0:3272
+; userextname1 = u0:2522
+; userextname2 = u0:7131
+; userextname3 = u0:4550
+; userextname4 = u0:2244
+; userextname5 = u0:5484
+; userextname6 = u0:8381
+; userextname7 = u0:3579
+; userextname8 = u0:8458
+; userextname9 = u1:1006
+; userextname10 = u0:7113
+; userextname11 = u0:8459
+; userextname12 = u1:1007
+; userextname13 = u0:6949
+; userextname14 = u0:8460
+; userextname15 = u0:4033
+; userextname16 = u0:7688
+; userextname17 = u0:2432
+; userextname18 = u1:8637
+; userextname19 = u0:8266
+; userextname20 = u0:3933
+; userextname21 = u0:6307
+; userextname22 = u0:8371
+; userextname23 = u0:5115
+; userextname24 = u0:8253
+; userextname25 = u0:8242
+; decl u0:2244 func export "_RNxC9criterion12H5iNMNjU2XGF"
+; decl u0:2432 func export "_RNxC9criterion12H6Dx4XBOYbKY"
+; decl u0:2522 func export "_RNxC9criterion12H6VQSmVmzYYK"
+; decl u0:3272 func export "_RNxC9criterion12H8UQHqpc4IoG"
+; decl u0:3579 func export "_RNxC9criterion12H9EcIvAfx3K4"
+; decl u0:3933 func local "_RNxC9criterion12HaByZGewfdI7"
+; decl u0:4033 func export "_RNxC9criterion12HaQMGPiOXNvs"
+; decl u0:4550 func export "_RNxC9criterion12HbrOWt5YNuSm"
+; decl u0:5115 func export "_RNxC9criterion12HdKbuyFhOnQV"
+; decl u0:5484 func export "_RNxC9criterion12HeKOqnDfD4W8"
+; decl u0:6307 func export "_RNxC9criterion12Hgi3EHJiqwBB"
+; decl u0:6949 func export "_RNxC9criterion12HiVpBfLmB9jh"
+; decl u0:7113 func local "_RNxC9criterion12HiylpbQlC0Qc"
+; decl u0:7131 func export "_RNxC9criterion12Hj1z7GS9MuPA"
+; decl u0:7688 func export "_RNxC9criterion12HkVbo6yhXV7n"
+; decl u0:8080 func local "_RNxC9criterion12HlUu8Ybc0PcA"
+; decl u0:8242 func import "_Unwind_Resume"
+; decl u0:8253 func import "_RNvNtCsazjiGSRkgVH_4core9panicking16panic_in_cleanup"
+; decl u0:8266 func import "_RNvNtNtCsazjiGSRkgVH_4core9panicking11panic_const24panic_const_add_overflow"
+; decl u0:8371 func import "_RNxC8textwrap12H5e7jzzzcB7B"
+; decl u0:8381 func import "_RNxC8textwrap12Hh2WeZNh3c82"
+; decl u0:8458 func import "_RNxC14criterion_plot12H5kkpCZRiTMP"
+; decl u0:8459 func import "_RNxC14criterion_plot11HlaBO3KYnJg"
+; decl u0:8460 func import "_RNxC14criterion_plot12H5vZzVFFS9Tv"
+; decl u1:1006 data hidden ro notls "_RNxC9criterion12HaGAAZfo6DyG"
+; decl u1:1007 data hidden ro notls "_RNxC9criterion12Ha4KFkgD5mZf"
+; decl u1:8637 data local ro notls ".Ldata21bd"
+; libcall %Memcpy "memcpy"
+; end clifv-extnames
