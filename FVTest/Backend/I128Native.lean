@@ -101,12 +101,39 @@ theorem pairHolds_of_halves {v a b : Clif.Val} {lo hi : Proof.CV}
   change hi.setWidth 64 = u at hh
   simp [pairHolds, hl, hh]
 
+/-- The allocation request writes distinct consecutive registers to the low and high tables. -/
+theorem allocate128Step_pair (tys : Array (Option CTy)) (q : Stock.Allocation × Stock.HiRegs)
+    (x : Nat) (ht : (tys[x]?).join = some (.int 128))
+    (hl : x < q.1.valReg.size) (hh : x < q.2.size) :
+    let out := Stock.allocate128Step tys q (.value x)
+    out.1.valReg[x]? = some (some (.vreg q.1.base.nextVreg .int)) ∧
+      out.2[x]? = some (some (.vreg (q.1.base.nextVreg + 1) .int)) ∧
+      out.1.base.nextVreg = q.1.base.nextVreg + 2 := by
+  have he : (CTy.int 128 == CTy.int 128) = true := rfl
+  simp [Stock.allocate128Step, ht, he, LState.fresh, Array.set!_eq_setIfInBounds,
+    Array.getElem?_setIfInBounds_self_of_lt, hl, hh]
+
 /-- The VCode that the allocator gets for the native lowering of `f`: the edge split of
 `lower128`'s code, then the dead cleanup of the stock routes (`cleanup`). -/
 def code (cleanup : Bool) (f : Clif.Function) : Except String VCode := do
   let r ← Stock.lower128 f
   let split ← splitEdgesChecked r.code r.edgeArgs
   pure (Stock.Arithmetic.stage cleanup split.code)
+
+/-- Identify the actual lowering and edge split behind a native VCode accepted by the driver. -/
+theorem code_provenance {cleanup : Bool} {f : Clif.Function} {vc : VCode}
+    (h : code cleanup f = .ok vc) :
+    ∃ r split, Stock.lower128 f = .ok r ∧
+      splitEdgesChecked r.code r.edgeArgs = .ok split ∧
+      Stock.Arithmetic.stage cleanup split.code = vc := by
+  unfold code at h
+  cases hr : Stock.lower128 f with
+  | error e => simp [hr, bind, Except.bind] at h
+  | ok r =>
+    cases hs : splitEdgesChecked r.code r.edgeArgs with
+    | error e => simp [hr, hs, bind, Except.bind] at h
+    | ok split =>
+      exact ⟨r, split, rfl, hs, by simpa [hr, hs] using h⟩
 
 /-- The native VCodes of a file, by function name. `source` is the parsed file before
 `Opt.Legalize128`, `legalized` the file the driver compiles. A function is native when it is
