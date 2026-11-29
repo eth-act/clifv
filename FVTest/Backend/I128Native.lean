@@ -101,6 +101,27 @@ theorem pairHolds_of_halves {v a b : Clif.Val} {lo hi : Proof.CV}
   change hi.setWidth 64 = u at hh
   simp [pairHolds, hl, hh]
 
+/-- Stock `ireduce` returns the low register, without reading the high register. -/
+theorem pairHolds_ireduce {v : Clif.Val} {lo hi : Proof.CV} (h : pairHolds v lo hi)
+    {ty : Clif.Ty} (hw : ty.width ≤ 64) :
+    Proof.VHolds ⟨ty, Clif.Sem.ireduce ty.width v.bits⟩ lo := by
+  unfold pairHolds at h
+  subst v
+  change lo.setWidth ty.width = (hi.setWidth 64 ++ lo.setWidth 64).setWidth ty.width
+  have he : (hi.setWidth 64 ++ lo.setWidth 64).setWidth 64 = lo.setWidth 64 :=
+    BitVec.setWidth_append_eq_right
+  simpa only [BitVec.setWidth_setWidth_of_le _ hw] using
+    congrArg (fun b : BitVec 64 => b.setWidth ty.width) he.symm
+
+/-- The native constructor demands both halves in low-to-high order and marks the value live. -/
+theorem put_in_regs_pair (ctx : Ctx) (hi : Stock.HiRegs) (t : Isle.Term)
+    (st : Stock.State) (v : Nat) (lo high : Reg)
+    (ht : t.id = Isle.Aarch64.TId.put_in_regs)
+    (hl : ctx.valueReg? v = some lo) (hh : Stock.hiReg? hi v = some high)
+    (hs : (ctx.defInst? v).any (fun i => st.sunk[i]!) = false) :
+    Stock.externCtor128 ctx hi t [.value v] st = .ok (.regs [lo, high], st.mark v) := by
+  simp [Stock.externCtor128, ht, Stock.valueRegs128?, hl, hh, hs]
+
 /-- The allocation request writes distinct consecutive registers to the low and high tables. -/
 theorem allocate128Step_pair (tys : Array (Option CTy)) (q : Stock.Allocation × Stock.HiRegs)
     (x : Nat) (ht : (tys[x]?).join = some (.int 128))
@@ -110,8 +131,15 @@ theorem allocate128Step_pair (tys : Array (Option CTy)) (q : Stock.Allocation ×
       out.2[x]? = some (some (.vreg (q.1.base.nextVreg + 1) .int)) ∧
       out.1.base.nextVreg = q.1.base.nextVreg + 2 := by
   have he : (CTy.int 128 == CTy.int 128) = true := rfl
-  simp [Stock.allocate128Step, ht, he, LState.fresh, Array.set!_eq_setIfInBounds,
-    Array.getElem?_setIfInBounds_self_of_lt, hl, hh]
+  simp [Stock.allocate128Step, ht, he, LState.fresh, Array.set!_eq_setIfInBounds, hl, hh]
+
+/-- Allocating a pair preserves all previously allocated entries except its own value. -/
+theorem allocate128Step_pair_other (tys : Array (Option CTy)) (q : Stock.Allocation × Stock.HiRegs)
+    (x y : Nat) (ht : (tys[x]?).join = some (.int 128)) (hxy : x ≠ y) :
+    let out := Stock.allocate128Step tys q (.value x)
+    out.1.valReg[y]? = q.1.valReg[y]? ∧ out.2[y]? = q.2[y]? := by
+  have he : (CTy.int 128 == CTy.int 128) = true := rfl
+  simp [Stock.allocate128Step, ht, he, LState.fresh, Array.set!_eq_setIfInBounds, hxy]
 
 /-- The VCode that the allocator gets for the native lowering of `f`: the edge split of
 `lower128`'s code, then the dead cleanup of the stock routes (`cleanup`). -/

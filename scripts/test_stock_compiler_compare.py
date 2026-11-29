@@ -422,6 +422,17 @@ class StockIntegrationTests(unittest.TestCase):
                     f = functions[f"%{op}_{ty}"]
                     self.assertTrue(f["honest"], f)
 
+    def test_proved_settings_i128_reduction_leaves_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for index, path in enumerate(("isa/aarch64/reduce.clif", "runtests/i128-ireduce.clif")):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(index),
+                                  self.env, self.exporter, True)
+                functions = {f["name"]: f["proved"] for v in row["variants"]
+                             for f in v["functions_compared"]}
+                for width in (8, 16, 32, 64):
+                    f = functions[f"%ireduce_128_{width}"]
+                    self.assertTrue(f["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
