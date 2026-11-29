@@ -14,6 +14,12 @@ the contracts with registers (`RegCompatGot`, `RegCompatInd`):
   `CtxTW`/`CtxTS S` forms, `termCalls_pair_valueTWR`/`TSR`, `tryIndCalls_pair_valueTWR`/`TSR`
   (transported, `ctxWR_transport`, `scopeSR_transport`);
 * `vcode_ni_valueTCFR`.
+
+#419 slice 3: `driverHypTCFSOI_relW_valueR` (from `driverHypTCFSOI_relW_ofR`, the shape
+`LowerShapeTCSI S`) and `tryIndCalls_pair_valueTCIR` (the typed `try_call_indirect` family with
+the site's registers at `regG P valueSemGF`) give `iselSim_relW_cleanupTCFR` and
+`vcode_ni_valueTCFR` through `DriverHypTCSI InstScope.tflo`, their statements unchanged;
+`driverHypTCFSO_relW_valueR` is unchanged.
 -/
 
 namespace E2E
@@ -46,6 +52,32 @@ theorem driverHypTCFSO_relW_valueR {S : InstScope} (hS : ∀ ctx, S.P ctx → In
     DriverHypTCS S f vc ctx st0 R gn bl A (regG P (valueSem F ⟨fa.k, af.slotBase⟩ X))
       (RelW ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c) env p :=
   driverHypTCFSO_relW_ofR hS hsub hc.lowerOk (cfg_of_cleanupTCF hc)
+    (outgoing_le_intBaseCleanupATCF hc.toA) (refines_valueSem _ _ X).regG
+    (driverSem_valueSem F ⟨fa.k, af.slotBase⟩ X).regG (callsRefinePR_valueSem hX hPg)
+    (indCallsRefinePR_valueSem hXI hsym (fun _ _ _ h => h.1.1.symbols) hPi)
+    (memRefines_valueSem _ _ X hslot hsym).regG
+    (memRefinesFP_valueSem (fun _ => True) F _ X hslot).regG
+    (poolRefinesFP_valueSem F _ X).regG hshape hcert hbr
+
+/-- **`driverHypTCFSO_relW_valueR` with `lowerFunction`'s try data** (#419 slice 3:
+`driverHypTCFSOI_relW_ofR`, the shape `LowerShapeTCSI S`). -/
+theorem driverHypTCFSOI_relW_valueR {S : InstScope} (hS : ∀ ctx, S.P ctx → InstScopeTFLO ctx)
+    (hsub : InSubsetTCF p f) (hc : CompiledCleanupTCF f k vc vcp rf af fa fb)
+    (hX : XCallsOk env (f.externs.map (·.2))
+      (RelW ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c) X)
+    {P : BitVec 64 → Clif.Signature → Prop}
+    (hPg : RegCompatGot P (f.externs.map (·.2)) (fun n => X.sym n 0))
+    (hXI : XCallsIndOk env (indSigs f)
+      (RelW ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c) X)
+    (hPi : RegCompatInd P env (indSigs f) syms)
+    (hsym : ∀ n b, syms n = some b → X.sym n 0 = BitVec.ofNat 64 b)
+    (hslot : af.slotBase = slotOff) {ctx : Ctx} {st0 : LState} {R : Reg → Reg}
+    {gn : Nat → Nat} {bl : List BLow} {A : Nat → Nat → List Clif.ValueId}
+    (hshape : LowerShapeTCSI S f vc ctx st0 R gn bl) (hcert : Cert f ctx st0 gn bl A)
+    (hbr : ∀ B ∈ f.blocks, BrIdxTyped ctx B.term) :
+    DriverHypTCSI S f vc ctx st0 R gn bl A (regG P (valueSem F ⟨fa.k, af.slotBase⟩ X))
+      (RelW ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c) env p :=
+  driverHypTCFSOI_relW_ofR hS hsub hc.lowerOk (cfg_of_cleanupTCF hc)
     (outgoing_le_intBaseCleanupATCF hc.toA) (refines_valueSem _ _ X).regG
     (driverSem_valueSem F ⟨fa.k, af.slotBase⟩ X).regG (callsRefinePR_valueSem hX hPg)
     (indCallsRefinePR_valueSem hXI hsym (fun _ _ _ h => h.1.1.symbols) hPi)
@@ -90,12 +122,12 @@ theorem iselSim_relW_cleanupTCFR (hsub : InSubsetTCF p f)
     (∀ c', Clif.runLoop env p fuel cs = .trapped c' →
       VTraps vc (regG P (valueSem F ⟨fa.k, af.slotBase⟩ X)) ρ₀ w₀ c') := by
   obtain ⟨ctx, st0, R, gn, bl, A, hshape, hcert, hbr⟩ := loweringTCF_of_check hc.lowerOk
-  have H := driverHypTCFSO_relW_valueR (S := InstScope.tflo) (hPg := hPg) (hPi := hPi) (fun _ h => h) (c := c) hsub hc hX
+  have H := driverHypTCFSOI_relW_valueR (S := InstScope.tflo) (hPg := hPg) (hPi := hPi) (fun _ h => h) (c := c) hsub hc hX
     hXI hsym hslot hshape hcert hbr
   obtain ⟨B0, hent, hbody, hterm, hty, hregs⟩ := hce.entry
   have hB0 : f.blocks[0]? = some B0 := by
     simpa [Clif.Function.entry?, List.head?_eq_getElem?] using hent
-  have hrun := driver_correctTCS _ H (driverSem_valueSem F ⟨fa.k, af.slotBase⟩ X).regG
+  have hrun := driver_correctTCI H (driverSem_valueSem F ⟨fa.k, af.slotBase⟩ X).regG
     (memRefines_valueSem _ _ X hslot hsym).regG (memRefinesFP_valueSem (fun _ => True) F _ X hslot).regG
     (mrStable_relW ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c) hB0 hce.callers
     hce.func rfl hbody hterm hregs hty.symm hce.sig
@@ -221,6 +253,53 @@ ctxWR_transport tryIndCalls_pair_valueTR => tryIndCalls_pair_valueTWR
 scopeSR_transport termCalls_pair_valueTWR => termCalls_pair_valueTSR
 scopeSR_transport tryIndCalls_pair_valueTWR => tryIndCalls_pair_valueTSR
 
+/-- **The typed `try_call_indirect` calls with `lowerFunction`'s try data on pairs of worlds,
+register-guarded value semantics** (#419 slice 3; `TryIndCallsTCI` of
+`pairSem (regG P (valueSem …))`). -/
+theorem tryIndCalls_pair_valueTCIR
+    (hIstk : IndStack (indSigs f) (RAFrame.compute vcp rf).intBase)
+    (hXI : XCallsIndOk env (indSigs f)
+      (RelW ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c) X)
+    {P : BitVec 64 → Clif.Signature → Prop}
+    (hPi : RegCompatInd P env (indSigs f) syms)
+    (hsym : ∀ n b, syms n = some b → X.sym n 0 = BitVec.ofNat 64 b)
+    (hNI : XNI F syms (f.externs.map (·.2)) (indSigs f) c
+      (CallLg env (f.externs.map (·.2)) (indSigs f)) X) (hTls : XTls F X)
+    {ctx : Ctx} (hctx : CtxInvT f ctx) :
+    TryIndCallsTCI f ctx (pairSem (regG P (valueSem F ⟨fa.k, af.slotBase⟩ X)))
+      (MRP ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩ f c D) env p (indSigs f) := by
+  intro ti callee args et data sig items targets info trs lo st1 out st' tr hd hcal he hsig
+    hph hinfo hregs hvb hrun
+  let Γ : Rel := ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩
+  have hctx' := callCtxT_tryCtx hctx hph data trs
+  have hi : (tryCtx ctx ti data trs).insts[ti]? = some ⟨data, [], [], none⟩ :=
+    termCtx_insts_self hph data
+  have hregs' : tryRegsOfC sig lo = some ((tryCtx ctx ti data trs).tryRegs, st1) := hregs
+  have hvb' : ValsBelow (tryCtx ctx ti data trs) lo := hvb
+  have hcal' : IntPos (tryCtx ctx ti data trs) callee := hcal
+  have hsd := exnTableOpndC_sig he
+  refine lowerTryOkC_pairF_valueR hNI hTls (Γ := Γ) rfl (fun fr cm hfr => ?_) fun Rd Pc => ?_
+  · have hfg : fr.func = f := hfr.trans hctx'.func
+    refine ⟨(fun _ _ _ _ _ _ _ h => by cases h), fun sg cl ar s x vals n gg rvals cm' hi' hs hc' hv
+      hsy hg hgo hty => ?_⟩
+    cases hi'
+    rw [hfg, hsd] at hs
+    cases hs
+    exact ⟨rfl, ⟨.inr ⟨hsig, hty⟩, gg, rvals, cm', hg, hgo⟩, .inr ⟨_, _, _, rfl, hfg ▸ hsd, hv⟩⟩
+  · obtain ⟨ms, hem, hok⟩ := tryIndOkPC_runTerm (isem := regG P (valueSemGF F ⟨fa.k, af.slotBase⟩
+      X Rd Γ.syms (f.externs.map (·.2)) (indSigs f) c Pc)) (Refines.regG refines_valueSemGF)
+      (mrStable_relW Γ f c)
+      (MemRefinesR.regG (memRefinesR_valueSemGF (ctx := ⟨fa.k, af.slotBase⟩) rfl hsym))
+      (MemRefinesFP.regG (memRefinesFP_valueSemGF (ctx := ⟨fa.k, af.slotBase⟩) rfl))
+      (outArgsOk_relW Γ f c) hIstk
+      (indCallsRefinePR_valueSemGF hXI hsym (fun _ _ _ h => h.1.1) (fun _ _ _ h => h.2.1) hPi)
+      hctx' hd hcal' he hsig hi hinfo hregs' hvb' (st := { st1 with emitted := #[] })
+      (Nat.le_refl _) hrun
+    have : ms = st'.emitted.toList := by
+      simp only [Array.empty_append] at hem; rw [hem, List.toList_toArray]
+    rw [← this]
+    exact hok
+
 /-- **Non-interference of a dead-cleanup VCode run, with the proven float operations**
 (`vcode_ni_value` for the scope with the proven float operations). -/
 theorem vcode_ni_valueTCFR (hsub : InSubsetTCF p f)
@@ -256,7 +335,7 @@ theorem vcode_ni_valueTCFR (hsub : InSubsetTCF p f)
   obtain ⟨ctx, st0, R, gn, bl, A, hshape, hcert, hbr⟩ := loweringTCF_of_check hc.lowerOk
   let Γ : Rel := ⟨F, syms, slotOff, (RAFrame.compute vcp rf).intBase⟩
   have hS : ∀ ctx, InstScope.tflo.P ctx → InstScopeTFLO ctx := fun _ h => h
-  have H := driverHypTCFSO_relW_valueR (S := InstScope.tflo) (hPg := hPg) (hPi := hPi) hS (c := c) hsub hc hX hXI hsym
+  have H := driverHypTCFSOI_relW_valueR (S := InstScope.tflo) (hPg := hPg) (hPi := hPi) hS (c := c) hsub hc hX hXI hsym
     hslot hshape hcert hbr
   have hctxT : CtxTS InstScope.tflo f ctx := ⟨hshape.ctxInvT, hshape.scope⟩
   have hstT : StoresTyped ctx := storesTyped_of_buildCtx hsub.storeTyped hshape.hctx.choose_spec
@@ -266,7 +345,7 @@ theorem vcode_ni_valueTCFR (hsub : InSubsetTCF p f)
     (memRefines_valueSem _ _ X hslot hsym).regG
   have houtB := outgoing_le_intBaseCleanupATCF hc.toA
   have hTS := typedRulesS_program InstScope.tflo
-  have HP : DriverHypTCS InstScope.tflo f vc ctx st0 R gn bl A
+  have HP : DriverHypTCSI InstScope.tflo f vc ctx st0 R gn bl A
       (pairSem (regG P (valueSem F ⟨fa.k, af.slotBase⟩ X))) (MRP Γ f c D) env p := {
     shape := hshape
     cert := hcert
@@ -282,9 +361,8 @@ theorem vcode_ni_valueTCFR (hsub : InSubsetTCF p f)
     tries := ⟨_, tryCalls_pair_valueTCSR _ hTS hX (hPg := hPg) hsym hslot hNI hTls hctxT,
       tryStack_mono (tryStackTCF_of_check hc.lowerOk) houtB⟩
     tryExt := H.tryExt
-    tryInd := tryIndCalls_pair_valueTSR _
-      (indStack_mono (indStackTCF_of_check hc.lowerOk) houtB)
-      hTS hXI (hPi := hPi) hsym hNI hTls hctxT
+    tryInd := tryIndCalls_pair_valueTCIR (indStack_mono (indStackTCF_of_check hc.lowerOk) houtB)
+      hXI (hPi := hPi) hsym hNI hTls hshape.ctxInvT
     tryIndSig := H.tryIndSig
     cfg := H.cfg }
   obtain ⟨B0, hent, hbody, hterm, hty, hregs⟩ := hce.entry
@@ -292,7 +370,7 @@ theorem vcode_ni_valueTCFR (hsub : InSubsetTCF p f)
     simpa [Clif.Function.entry?, List.head?_eq_getElem?] using hent
   have hP := runPrem_of_traps hce htr
   have h29 : Arm.r (.GPR 29#5) w₀' = Arm.r (.GPR 29#5) w₀ := (hsw.1 _ (by simp [Masked])).symm
-  obtain ⟨kk, ρ₁, w₁, w₁', hs1, hm1, hsw1, hs2, hm2, hsw2⟩ := entry_step2TCS _ H
+  obtain ⟨kk, ρ₁, w₁, w₁', hs1, hm1, hsw1, hs2, hm2, hsw2⟩ := entry_step2TCI H
     (driverSem_valueSem F ⟨fa.k, af.slotBase⟩ X).regG hmem
     (memRefinesFP_valueSem (fun _ => True) F _ X hslot).regG (mrStable_relW Γ f c) hB0 hce.callers
     hce.func rfl hbody hterm hregs hty.symm hce.sig (ρ₀ := ρ₀) hrel hrel' hargs hreg h29 hstk
@@ -304,7 +382,7 @@ theorem vcode_ni_valueTCFR (hsub : InSubsetTCF p f)
         (SameWorld.trans hsw (SameWorld.symm (SameWorld.mono hFD hsw2)))
     exact sameWorld_zof hm1.2.2.2.1.1.1 hm2.2.2.2.1.1.1 h01 (fun b h => h)
   intro vals cm hrun
-  have hR := sim_runTCS _ HP hP fuel cs ⟨0, kk, ρ₁, (w₁, w₁')⟩ (.refl _) hmP
+  have hR := sim_runTCI HP hP fuel cs ⟨0, kk, ρ₁, (w₁, w₁')⟩ (.refl _) hmP
   rw [hrun] at hR
   obtain ⟨us, outs, w, cm0, hret, -, -, -, hmr, -, -⟩ := hR
   obtain ⟨h1, h2⟩ := vRetFrom_pair hret

@@ -229,7 +229,9 @@ theorem loweringTCF_of_check_old_false :
   simp [instScopeOkF_complete hs.scope] at hd
 
 /-- **The statement of `Driver.lowerShapeTC_of_okF` before #1002 part 2 is false**: with it,
-`loweringTCF_of_check`'s proof gives the false statement `loweringTCF_of_check_old_false`. -/
+`fLit`'s accepted lowering (`lowerCheckTCF_lit`; `fLit` has no externs, so its recorded lowering
+is `lowBlocksC`'s, `lowBlocksCI_eq_C`) has the shape `LowerShapeTC`, whose scope `fLit`'s
+context fails. -/
 theorem lowerShapeTC_of_okF_old_false :
     ¬ ∀ (f : Clif.Function) (vc : VCode) (ctx : Ctx) (ranges : Array (Nat × Nat)) (st0 : LState)
       (bl : List BLow) (gn : Nat → Nat), buildCtx f = .ok (ctx, ranges, st0) →
@@ -238,18 +240,22 @@ theorem lowerShapeTC_of_okF_old_false :
       (∀ n, st0.nextVreg ≤ n → gn n = n) → shapeOkTF f vc ctx st0 gn bl = true →
       LowerShapeTC f vc ctx st0 (renOf gn) gn bl := by
   intro h
-  apply loweringTCF_of_check_old_false
-  intro f vc hc
+  have hc := lowerCheckTCF_lit
+  have hext : fLit.externs.all (sigIntB ·.2.sig) = true := by native_decide
+  have hd : ctxNotTF fLit = true := by native_decide
   unfold lowerCheckTCF at hc
+  unfold ctxNotTF at hd
   split at hc
   · cases hc
   · rename_i ctx ranges st0 hb
+    rw [hb] at hd
     split at hc
     · cases hc
     · rename_i bl hl
+      rw [lowBlocksCI_eq_C hext] at hl
       simp only [Bool.and_eq_true] at hc
-      have hS := h f vc ctx ranges st0 bl (gnAt (gnTable st0.nextVreg (aliasOf f bl))) hb hl
+      have hS := h fLit _ ctx ranges st0 bl (gnAt (gnTable st0.nextVreg (aliasOf fLit bl))) hb hl
         (fun n hn => gnAt_temp hn) hc.1.1.1.1
-      exact ⟨ctx, st0, _, _, bl, _, hS, cert_of_ok hS.len hc.1.1.1.2, brIdx_of_ok hc.1.1.2⟩
+      simp [instScopeOkF_complete hS.scope] at hd
 
 end PoolConstFinalTCF

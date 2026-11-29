@@ -1,4 +1,5 @@
 import FV.Backend.Proof.IselCtlTryF
+import FV.Backend.Proof.IselContractPR
 
 /-!
 # Family Ctl over float-capable contexts: `try_call_indirect` with `f32`/`f64` (#419 slice 3)
@@ -17,11 +18,14 @@ pieces, as Cranelift's aarch64 lowering does it (`gen_call_args`, `gen_try_call_
   not return registers fresh integer vregs;
 * the target is the callee value's vreg, an integer position (`IntPos`).
 
-The callee contract is the class-agnostic `IndCallsRefineP` (`ArgsAt`).
+The callee contract is the class-agnostic `IndCallsRefineP` (`ArgsAt`), or with the site's
+registers `IndCallsRefinePR` (`IselContractPR`; the emitted site has the registers of its
+signature, `siteRegsR_tryC`); the rule is proven once, under `IndCallsRefinePR`.
 
-Results: `TryIndRuleOkTFP`, `TryIndRulesCorrectTFP`, `tryIndRulesCorrectTFP_program`, and
-`TryIndUnmatchableTCI` / `tryIndUnmatchableTCI_program` (no other rule of `lower_branch` matches a
-`try_call_indirect` of the typed data).
+Results: `TryIndRuleOkTFP`, `TryIndRulesCorrectTFP`, `tryIndRulesCorrectTFP_program`,
+`TryIndRulesCorrectTFPR`, `tryIndRulesCorrectTFPR_program`, and `TryIndUnmatchableTCI` /
+`tryIndUnmatchableTCI_program` (no other rule of `lower_branch` matches a `try_call_indirect` of
+the typed data).
 -/
 
 namespace Backend.Proof
@@ -72,6 +76,17 @@ def TryIndRulesCorrectTFP (p : Program) : Prop :=
     ∀ r ∈ p.rulesOf TId.lower_branch, tryIndRootRule r = true →
       TryIndRuleOkTFP Rd Pc isem MR env cp sigs p r
 
+/-- `TryIndRulesCorrectTFP` with `IndCallsRefinePR` (the indirect clauses only at sites with the
+registers of the site's signature). -/
+def TryIndRulesCorrectTFPR (p : Program) : Prop :=
+  ∀ (Rd : BitVec 64 → Prop) (Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop)
+    (F : BitVec 64 → Prop) (isem : Sem) (MR : MemRelT) (env : Clif.Env) (cp : Clif.Program)
+    (sigs : List Clif.Signature) (sb : Nat) (syms : String → Option Nat) (outB : Nat),
+    Refines F isem → MRStable F MR → MemRefinesR Rd F sb syms isem → MemRefinesFP Rd F sb isem →
+    OutArgsOk F outB MR → IndStack sigs outB → IndCallsRefinePR Pc env sigs MR isem →
+    ∀ r ∈ p.rulesOf TId.lower_branch, tryIndRootRule r = true →
+      TryIndRuleOkTFP Rd Pc isem MR env cp sigs p r
+
 /-- A value in an integer position has the integer class. -/
 theorem valClassOf_int_of_intPos {c : Ctx} {x : Nat} (h : IntPos c x) : valClassOf c x = .int := by
   unfold valClassOf
@@ -86,7 +101,7 @@ theorem try_ind_lowerTryOkTF {Rd F : BitVec 64 → Prop}
     {env : Clif.Env} {cp : Clif.Program} {sb : Nat} {syms : String → Option Nat}
     (hMR : MRStable F MR) (hMem : MemRefinesR Rd F sb syms isem) (hFP : MemRefinesFP Rd F sb isem)
     {outB : Nat} (hout : OutArgsOk F outB MR)
-    {sigs : List Clif.Signature} (hCR : IndCallsRefineP Pc env sigs MR isem)
+    {sigs : List Clif.Signature} (hCR : IndCallsRefinePR Pc env sigs MR isem)
     {f : Clif.Function} {ctx : Ctx} (hfunc : ctx.func = f) {callee : Nat} {args : List Nat}
     {et : Clif.ExnTable} {sig : Clif.Signature} (hsd : f.sigDecls.lookup et.sig = some sig)
     (hin : sig ∈ sigs) (hso : SigStackOk sig outB) {bytes : List Nat}
@@ -94,6 +109,7 @@ theorem try_ind_lowerTryOkTF {Rd F : BitVec 64 → Prop}
     (hl : sigArgLocs sig = .ok (locs, S)) {info : TryInfo}
     (hrets : info.rets ≤ sig.returns.length) {b : Nat} {ps fp : List Reg}
     (hps : ps.length = (sig.returns.map retClass).length)
+    (hps0 : retRegsC (sig.returns.map retClass) 0 0 = some ps)
     (htr : ctx.tryRegs.1 = (sig.returns.map retClass).zipIdx.map fun q => Reg.vreg (b + q.2) q.1)
     (hdefs : ∀ d ∈ (outDefsC b (ps ++ fp) (sig.returns.map retClass ++
       List.replicate fp.length .int)).map (·.2.1), ∃ c, Reg.vreg d c ∈ tryDefRegs ctx)
@@ -141,6 +157,7 @@ theorem try_ind_lowerTryOkTF {Rd F : BitVec 64 → Prop}
           List.replicate fp.length .int))) info (ρ callee)
         ((regPairsOf ((locs.zip args).zip bytes)).map (ρ ·.1)) vals rvals cm' hg hsg hsym hlo
         (by rw [hdl]; omega) hrets (hargsAt w1 (SameWorldNF.refl F w1)) hmr1 hpc hgo hrN hty
+        (siteRegsR_tryC hl hb (args_length_of hlen hty) _ hps0 _ _)
       rw [← liftC_vals (valClassOf ctx)] at hi
       have hol' : outs.length = (outDefsC b (ps ++ fp) (sig.returns.map retClass ++
           List.replicate fp.length .int)).length := by
@@ -177,7 +194,7 @@ theorem try_ind_ruleOkTF {p : Program} (hp : Data p) (hpT : TryData p) (hpI : In
     {syms : String → Option Nat} (hMem : MemRefinesR Rd F sb syms isem)
     (hFP : MemRefinesFP Rd F sb isem) {outB : Nat} (hout : OutArgsOk F outB MR)
     {sigs : List Clif.Signature} (hIstk : IndStack sigs outB)
-    (hCR : IndCallsRefineP Pc env sigs MR isem) :
+    (hCR : IndCallsRefinePR Pc env sigs MR isem) :
     TryIndRuleOkTFP Rd Pc isem MR env cp sigs p rule_lower_2561 := by
   intro f ctx hctx ti callee args et data sig items targets info lo st1 hd hcal he hsig hi hinfo htr
     hvb cfg hc m n st tr env' s1 out st' tr' hm hn hst _ hmatch heval
@@ -230,17 +247,17 @@ theorem try_ind_ruleOkTF {p : Program} (hp : Data p) (hpT : TryData p) (hpI : In
   rw [hD] at hs2
   simp only at hs1 hs2
   refine ⟨_, ?_, try_ind_lowerTryOkTF hMR hMem hFP hout hCR hctx.func (exnTableOpndC_sig he) hsig
-    (hIstk sig hsig) hb hl (Nat.le_of_eq (tryInfoOf_rets hinfo)) hps htr1 (tryDefsC_mem hD)
-    (by rw [hs2, hs1]; simp [LState.emit])⟩
+    (hIstk sig hsig) hb hl (Nat.le_of_eq (tryInfoOf_rets hinfo)) hps (by assumption) htr1
+    (tryDefsC_mem hD) (by rw [hs2, hs1]; simp [LState.emit])⟩
   rw [hs2, hs1]; simp [LState.emit]
 
 /-! ## Assembly -/
 
-/-- **`TryIndRulesCorrectTFP`**: under the pinned indirect-call contract and the guarded integer
-and float memory forms, the `try_call_indirect` rule of `lower_branch` (1036) is correct over
-float-capable contexts, for every signature of the typed data (`f32`/`f64` arguments in v0..v7 or
-on the stack, `f32`/`f64` returns from v0..v7 into fresh float vregs). -/
-theorem tryIndRulesCorrectTFP_program : TryIndRulesCorrectTFP program := by
+/-- **`TryIndRulesCorrectTFPR`**: under the indirect-call contract with the site's registers and
+the guarded integer and float memory forms, the `try_call_indirect` rule of `lower_branch` (1036)
+is correct over float-capable contexts, for every signature of the typed data (`f32`/`f64`
+arguments in v0..v7 or on the stack, `f32`/`f64` returns from v0..v7 into fresh float vregs). -/
+theorem tryIndRulesCorrectTFPR_program : TryIndRulesCorrectTFPR program := by
   intro Rd Pc F isem MR env cp sigs sb syms outB _ hMR hMem hFP hout hIstk hCR r hr hroot
   simp only [tryIndRootRule, beq_iff_eq] at hroot
   have hnd : ((program.rulesOf TId.lower_branch).map Rule.id).Nodup := by
@@ -249,6 +266,15 @@ theorem tryIndRulesCorrectTFP_program : TryIndRulesCorrectTFP program := by
   rw [eq_of_mem_of_rid hnd hr mem_lower_branch_2561 (by rw [hroot]; rfl)]
   exact try_ind_ruleOkTF data_program tryData_program indData_program tryIndData_program hMR hMem
     hFP hout hIstk hCR
+
+/-- **`TryIndRulesCorrectTFP`**: under the pinned indirect-call contract and the guarded integer
+and float memory forms, the `try_call_indirect` rule of `lower_branch` (1036) is correct over
+float-capable contexts, for every signature of the typed data (`tryIndRulesCorrectTFPR_program`
+with `IndCallsRefineP.toPR`). -/
+theorem tryIndRulesCorrectTFP_program : TryIndRulesCorrectTFP program :=
+  fun Rd Pc F isem MR env cp sigs sb syms outB hR hMR hMem hFP hout hIstk hCR =>
+    tryIndRulesCorrectTFPR_program Rd Pc F isem MR env cp sigs sb syms outB hR hMR hMem hFP hout
+      hIstk hCR.toPR
 
 /-- No rule of `lower_branch` other than the `try_call_indirect` rule (1036) matches a
 `try_call_indirect` of the typed data, in any context. -/

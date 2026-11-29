@@ -5,24 +5,29 @@ import FV.Backend.Proof.IselCtlTryIndF
 # The driver's typed `try_call_indirect` calls (#419 slice 3)
 
 `LowerContractTC.lean`'s bridge from the rule family to the driver's calls, for the typed
-`try_call_indirect` (`TryIndRulesCorrectTFP`, `IselCtlTryIndF.lean`):
+`try_call_indirect` (`TryIndRulesCorrectTFPR`, `IselCtlTryIndF.lean`):
 
-* `tryIndOkC_of_rules`, `tryIndOkC_runTerm`: the backend's `lower_branch` call on a
-  `try_call_indirect` of the typed data (`tryCallDataCI`) satisfies `LowerTryOkC`;
+* `tryIndOkPC_of_rules`, `tryIndOkPC_runTerm`: the backend's `lower_branch` call on a
+  `try_call_indirect` of the typed data (`tryCallDataCI`) satisfies `LowerTryOkPC Rd Pc` under the
+  indirect-call contract with the site's registers (`IndCallsRefinePR Pc`); `tryIndOkC_runTerm`:
+  `LowerTryOkC` under `IndCallsRefine`;
 * `TryIndCallsTCI`: every such call `lowerFunction` makes in a context of `f`;
-  `tryIndCallsTCI_of_rules` (float-capable contexts, `CtxInvT`).
+  `tryIndCallsTCI_of_rules` (float-capable contexts, `CtxInvT`, `IndCallsRefine`) and
+  `tryIndCallsTCIR_of_rules` (`IndCallsRefinePR`).
 -/
 
 namespace Backend.Proof
 
 open Backend Isle Isle.Interp Isle.Aarch64
 
-theorem tryIndOkC_of_rules {p : Program} (hp : Data p) (hrules : TryIndRulesCorrectTFP p)
-    (hun : TryIndUnmatchableTCI p) {F : BitVec 64 → Prop} {isem : Sem} {MR : MemRelT}
-    {env : Clif.Env} {cp : Clif.Program} {sigs : List Clif.Signature}
+theorem tryIndOkPC_of_rules {p : Program} (hp : Data p) (hrules : TryIndRulesCorrectTFPR p)
+    (hun : TryIndUnmatchableTCI p) {Rd : BitVec 64 → Prop}
+    {Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop} {F : BitVec 64 → Prop}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {sigs : List Clif.Signature}
     (hR : Refines F isem) (hMR : MRStable F MR) {sb : Nat} {syms : String → Option Nat}
-    (hMem : MemRefines F sb syms isem) (hFP : MemRefinesFP (fun _ => True) F sb isem) {outB : Nat}
-    (hout : OutArgsOk F outB MR) (hIstk : IndStack sigs outB) (hcr : IndCallsRefine env sigs MR isem)
+    (hMem : MemRefinesR Rd F sb syms isem) (hFP : MemRefinesFP Rd F sb isem) {outB : Nat}
+    (hout : OutArgsOk F outB MR) (hIstk : IndStack sigs outB)
+    (hcr : IndCallsRefinePR Pc env sigs MR isem)
     {f : Clif.Function} {ctx : Ctx} (hctx : CallCtxT f ctx) {ti : Nat} {callee : Nat}
     {args : List Nat} {et : Clif.ExnTable} {data : V} {sig : Clif.Signature}
     {items : List (Option Nat)} {targets : List Label} {info : TryInfo} {lo st1 : LState}
@@ -37,7 +42,7 @@ theorem tryIndOkC_of_rules {p : Program} (hp : Data p) (hrules : TryIndRulesCorr
     (h : (applyTerm p (sem ctx) cfg (n + 1) ty TId.lower_branch [.inst ti, .labels targets]).run
       (st, tr) = .ok (some out, (st', tr'))) :
     ∃ ms, st'.emitted = st.emitted ++ ms.toArray ∧
-      LowerTryOkC isem MR env cp ctx (.callIndirect et.sig callee args) info st st' ms := by
+      LowerTryOkPC Rd Pc isem MR env cp ctx (.callIndirect et.sig callee args) info st st' ms := by
   change 1002 + (p.rulesOf 687).length ≤ n at hn
   obtain ⟨r, pre0, post0, hsplit, hpre0, m, env', s1, st2, tr2, hmn, hmatch, heval, hs⟩ :=
     applyTerm_internal_some_first hco hp.t687 term_687_kind rfl h
@@ -57,21 +62,21 @@ theorem tryIndOkC_of_rules {p : Program} (hp : Data p) (hrules : TryIndRulesCorr
   cases hroot : tryIndRootRule r
   · exact absurd hmatch
       (hun r hr hroot ctx f ti callee args et data targets hd hi cfg m (st, tr) env' s1)
-  · obtain ⟨ms, h1, h2⟩ := hrules (fun _ => True) (fun _ _ _ _ => True) F isem MR env cp sigs sb
-      syms outB hR hMR (memRefinesR_of hMem) hFP hout hIstk (hcr.toP _) r hr hroot f ctx hctx ti
-      callee args et data sig items targets info lo st1 hd hcal he hsig hi hinfo htr hvb cfg hco m
-      n st tr env' s1 out st' tr2 (by omega) (by omega) hst hfirst hmatch heval
-    exact ⟨ms, h1, h2.toOk⟩
+  · exact hrules Rd Pc F isem MR env cp sigs sb syms outB hR hMR hMem hFP hout hIstk hcr r hr
+      hroot f ctx hctx ti callee args et data sig items targets info lo st1 hd hcal he hsig hi hinfo
+      htr hvb cfg hco m n st tr env' s1 out st' tr2 (by omega) (by omega) hst hfirst hmatch heval
 
 set_option maxRecDepth 20000 in
-/-- `tryIndOkC_of_rules` for the exported program and the backend's call on a typed
+/-- `tryIndOkPC_of_rules` for the exported program and the backend's call on a typed
 `try_call_indirect`. -/
-theorem tryIndOkC_runTerm
+theorem tryIndOkPC_runTerm {Rd : BitVec 64 → Prop}
+    {Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop}
     {F : BitVec 64 → Prop} {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program}
     {sigs : List Clif.Signature} (hR : Refines F isem) (hMR : MRStable F MR) {sb : Nat}
-    {syms : String → Option Nat} (hMem : MemRefines F sb syms isem)
-    (hFP : MemRefinesFP (fun _ => True) F sb isem) {outB : Nat}
-    (hout : OutArgsOk F outB MR) (hIstk : IndStack sigs outB) (hcr : IndCallsRefine env sigs MR isem)
+    {syms : String → Option Nat} (hMem : MemRefinesR Rd F sb syms isem)
+    (hFP : MemRefinesFP Rd F sb isem) {outB : Nat}
+    (hout : OutArgsOk F outB MR) (hIstk : IndStack sigs outB)
+    (hcr : IndCallsRefinePR Pc env sigs MR isem)
     {f : Clif.Function} {ctx : Ctx} (hctx : CallCtxT f ctx) {ti : Nat} {callee : Nat}
     {args : List Nat} {et : Clif.ExnTable} {data : V} {sig : Clif.Signature}
     {items : List (Option Nat)} {targets : List Label} {info : TryInfo} {lo st1 : LState}
@@ -82,7 +87,7 @@ theorem tryIndOkC_runTerm
     {st : LState} {out : V} {st' : LState} {tr : List RuleId} (hst : st1.nextVreg ≤ st.nextVreg)
     (h : runTerm ctx "lower_branch" [.inst ti, .labels targets] st = .ok (some out, st', tr)) :
     ∃ ms, st'.emitted = st.emitted ++ ms.toArray ∧
-      LowerTryOkC isem MR env cp ctx (.callIndirect et.sig callee args) info st st' ms := by
+      LowerTryOkPC Rd Pc isem MR env cp ctx (.callIndirect et.sig callee args) info st st' ms := by
   unfold runTerm Interp.run at h
   rw [program_termByName_lower_branch] at h
   dsimp only at h
@@ -100,10 +105,33 @@ theorem tryIndOkC_runTerm
     subst h2
     have hlen : (program.rulesOf TId.lower_branch).length ≤ 1000 := by
       rw [show TId.lower_branch = 687 from rfl, data_program.r687]; decide
-    obtain ⟨ms, h1, h2⟩ := tryIndOkC_of_rules data_program tryIndRulesCorrectTFP_program
+    obtain ⟨ms, h1, h2⟩ := tryIndOkPC_of_rules data_program tryIndRulesCorrectTFPR_program
       tryIndUnmatchableTCI_program hR hMR hMem hFP hout hIstk hcr hctx hd hcal he hsig hi hinfo
       htr hvb rfl (by omega) hst ha
     exact ⟨ms, by simpa using h1, h2⟩
+
+/-- `tryIndOkPC_runTerm` under the unpinned indirect-call contract (`LowerTryOkC`). -/
+theorem tryIndOkC_runTerm
+    {F : BitVec 64 → Prop} {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program}
+    {sigs : List Clif.Signature} (hR : Refines F isem) (hMR : MRStable F MR) {sb : Nat}
+    {syms : String → Option Nat} (hMem : MemRefines F sb syms isem)
+    (hFP : MemRefinesFP (fun _ => True) F sb isem) {outB : Nat}
+    (hout : OutArgsOk F outB MR) (hIstk : IndStack sigs outB) (hcr : IndCallsRefine env sigs MR isem)
+    {f : Clif.Function} {ctx : Ctx} (hctx : CallCtxT f ctx) {ti : Nat} {callee : Nat}
+    {args : List Nat} {et : Clif.ExnTable} {data : V} {sig : Clif.Signature}
+    {items : List (Option Nat)} {targets : List Label} {info : TryInfo} {lo st1 : LState}
+    (hd : tryCallDataCI f (.tryCallIndirect callee args et) = .ok data) (hcal : IntPos ctx callee)
+    (he : exnTableOpndC f et = .ok (sig, items)) (hsig : sig ∈ sigs)
+    (hi : ctx.insts[ti]? = some ⟨data, [], [], none⟩) (hinfo : tryInfoOf sig items targets = some info)
+    (htr : tryRegsOfC sig lo = some (ctx.tryRegs, st1)) (hvb : ValsBelow ctx lo)
+    {st : LState} {out : V} {st' : LState} {tr : List RuleId} (hst : st1.nextVreg ≤ st.nextVreg)
+    (h : runTerm ctx "lower_branch" [.inst ti, .labels targets] st = .ok (some out, st', tr)) :
+    ∃ ms, st'.emitted = st.emitted ++ ms.toArray ∧
+      LowerTryOkC isem MR env cp ctx (.callIndirect et.sig callee args) info st st' ms := by
+  obtain ⟨ms, h1, h2⟩ := tryIndOkPC_runTerm (Rd := fun _ => True) (Pc := fun _ _ _ _ => True)
+    hR hMR (memRefinesR_of hMem) hFP hout hIstk (hcr.toP _).toPR hctx hd hcal he hsig hi hinfo
+    htr hvb hst h
+  exact ⟨ms, h1, h2.toOk⟩
 
 end Backend.Proof
 
@@ -152,5 +180,30 @@ theorem tryIndCallsTCI_of_rules {F : BitVec 64 → Prop} {sem : Sem}
   have : ms = st'.emitted.toList := by
     simp only [Array.empty_append] at hem; rw [hem, List.toList_toArray]
   rw [← this]; exact hok
+
+/-- **`tryIndCallsTCI_of_rules` under the indirect-call contract with the site's registers**
+(`IndCallsRefinePR`, #753's register-guarded semantics). -/
+theorem tryIndCallsTCIR_of_rules {F : BitVec 64 → Prop} {sem : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {ctx : Ctx}
+    {sigs : List Clif.Signature} (hR : Refines F sem)
+    (hMR : MRStable F MR) {sb : Nat} {syms : String → Option Nat} (hMem : MemRefines F sb syms sem)
+    (hFP : MemRefinesFP (fun _ => True) F sb sem)
+    {outB : Nat} (hout : OutArgsOk F outB MR) (hIstk : IndStack sigs outB)
+    (hcr : IndCallsRefinePR (fun _ _ _ _ => True) env sigs MR sem)
+    (hctx : CtxInvT f ctx) : TryIndCallsTCI f ctx sem MR env p sigs := by
+  intro ti callee args et data sig items targets info trs lo st1 out st' tr hd hcal he hsig hph
+    hinfo hregs hvb hrun
+  have hctx' := callCtxT_tryCtx hctx hph data trs
+  have hi : (tryCtx ctx ti data trs).insts[ti]? = some ⟨data, [], [], none⟩ :=
+    termCtx_insts_self hph data
+  have hregs' : tryRegsOfC sig lo = some ((tryCtx ctx ti data trs).tryRegs, st1) := hregs
+  have hvb' : ValsBelow (tryCtx ctx ti data trs) lo := hvb
+  have hcal' : IntPos (tryCtx ctx ti data trs) callee := hcal
+  obtain ⟨ms, hem, hok⟩ := tryIndOkPC_runTerm (Rd := fun _ => True) (Pc := fun _ _ _ _ => True)
+    hR hMR (memRefinesR_of hMem) hFP hout hIstk hcr hctx' hd hcal' he hsig hi hinfo hregs' hvb'
+    (st := { st1 with emitted := #[] }) (Nat.le_refl _) hrun
+  have : ms = st'.emitted.toList := by
+    simp only [Array.empty_append] at hem; rw [hem, List.toList_toArray]
+  rw [← this]; exact hok.toOk
 
 end Backend.Proof.Driver

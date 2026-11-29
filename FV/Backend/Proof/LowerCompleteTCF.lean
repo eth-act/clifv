@@ -108,7 +108,7 @@ theorem lowerCheckTCF_complete {f : Clif.Function} {vc : VCode} (hd : Dominated 
     (sc := instScopeOkFLO) fun _ _ _ hb =>
       instScopeOkFLO_complete ((ctxSpec_of hb).instScopeTF hs.subsetTF).toTFL.toTFLO
   unfold lowerCheckTCF
-  rw [hb]; simp only; rw [lowBlocksC_of_lowBlocks hl]
+  rw [hb]; simp only; rw [lowBlocksCI_of_C (lowBlocksC_of_lowBlocks hl)]
   exact hok
 
 end Backend.Proof.Driver

@@ -9,7 +9,8 @@ Since #419 slice 3 `lowerFunction` gives a `try_call`/`try_call_indirect` the da
 a float argument in a function with a non-integer extern). `lowTermCI`/`lowBlocksCI` are
 `lowTermC`/`lowBlocksC` (`DriverCheckC.lean`) with it; the validator with the float operations
 `lowerCheckTCF` runs them (`DriverCheckCF.lean`). Whenever `lowTermC` succeeds, `lowTermCI` gives
-the same result (`lowTermCI_of_C`, `lowBlocksCI_of_C`). `lowTermC`, `lowBlocksC` and
+the same result (`lowTermCI_of_C`, `lowBlocksCI_of_C`); in a function whose externs have integer
+signatures they are equal (`lowTermCI_eq_C`, `lowBlocksCI_eq_C`). `lowTermC`, `lowBlocksC` and
 `lowerCheckTC` are unchanged.
 -/
 
@@ -156,5 +157,29 @@ theorem lowBlocksCI_of_C {f : Clif.Function} {ctx : Ctx} {call : StmtCall} {tcal
           rw [hr] at h
           rw [lowBlocksCI_of_C hr]
           exact h
+
+/-- In a function whose externs have integer signatures, `lowerFunction`'s try data is
+`tryCallDataC`. -/
+theorem tryCallDataL_of_intExterns {f : Clif.Function}
+    (h : f.externs.all (sigIntB ·.2.sig) = true) (ctx : Ctx) (t : Clif.Terminator) :
+    tryCallDataL f ctx t = tryCallDataC f t := by
+  simp [tryCallDataL, h]
+
+/-- **`lowTermCI` is `lowTermC` in a function with integer externs.** -/
+theorem lowTermCI_eq_C {f : Clif.Function} (h : f.externs.all (sigIntB ·.2.sig) = true)
+    (ctx : Ctx) (tcall : TermCallF) (ycall : TryCallF) (ti : Nat) (t : Clif.Terminator)
+    (tst : LState) (nl : Nat) :
+    lowTermCI f ctx tcall ycall ti t tst nl = lowTermC f tcall ycall ti t tst nl := by
+  cases t <;> simp only [lowTermCI, lowTermC, tryCallDataL_of_intExterns h]
+
+/-- **`lowBlocksCI` is `lowBlocksC` in a function with integer externs.** -/
+theorem lowBlocksCI_eq_C {f : Clif.Function} (h : f.externs.all (sigIntB ·.2.sig) = true)
+    (ctx : Ctx) (call : StmtCall) (tcall : TermCallF) (ycall : TryCallF) :
+    ∀ (start : Nat) (Bs : List Clif.Block) (st : LState) (nl : Nat),
+    lowBlocksCI f ctx call tcall ycall start Bs st nl = lowBlocksC f call tcall ycall start Bs st nl
+  | _, [], _, _ => rfl
+  | start, B :: Bs, st, nl => by
+    simp only [lowBlocksCI, lowBlocksC, lowTermCI_eq_C h,
+      lowBlocksCI_eq_C h ctx call tcall ycall _ Bs]
 
 end Backend.Proof.Driver
