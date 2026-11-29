@@ -207,7 +207,7 @@ def bodyPart (f : Clif.Function) (ctx : Ctx) (b : Clif.Block) (bi start stop : N
     let data ← tryCallDataC f b.term
     termPart f ctx b bi stop s.2 s.1 data
   | .tryCallIndirect .. => do
-    let data ← tryCallDataC f b.term
+    let data ← tryCallDataL f ctx b.term
     termPart f ctx b bi stop s.2 s.1 data
   | _ => do
     let data ← termData (abiTerm f b.term)
@@ -254,5 +254,37 @@ def lowerFunction' (f : Clif.Function) : Except String VCode :=
 set_option maxRecDepth 100000 in
 /-- `lowerFunction` is `lowerFunction'` (definitionally). -/
 theorem lowerFunction_eq (f : Clif.Function) : lowerFunction f = lowerFunction' f := rfl
+
+/-- `floatTryArgs` is false when every value has an integer class (`valClassOf`, unfolded). -/
+theorem floatTryArgs_eq_false {ctx : Ctx}
+    (h : ∀ x, ((ctx.valueType? x).map CTy.valClass).getD .int = .int) (t : Clif.Terminator) :
+    floatTryArgs ctx t = false := by
+  cases t <;> simp [floatTryArgs, h]
+
+/-- `floatTryArgs` is false when every argument of a `try_call_indirect` has an integer class. -/
+theorem floatTryArgs_eq_false_of_args {ctx : Ctx} {c : Clif.ValueId} {args : List Clif.ValueId}
+    {et : Clif.ExnTable}
+    (h : ∀ x ∈ args, ((ctx.valueType? x).map CTy.valClass).getD .int = .int) :
+    floatTryArgs ctx (.tryCallIndirect c args et) = false := by
+  simp only [floatTryArgs, List.any_eq_false, beq_iff_eq]
+  intro x hx
+  rw [h x hx]
+  decide
+
+/-- Without a float argument, `lowerFunction`'s data is `tryCallDataC`'s. -/
+theorem tryCallDataL_eq_C {f : Clif.Function} {ctx : Ctx} {t : Clif.Terminator}
+    (h : floatTryArgs ctx t = false) : tryCallDataL f ctx t = tryCallDataC f t := by
+  simp [tryCallDataL, h]
+
+/-- With integer externs, `lowerFunction`'s data is `tryCallDataC`'s. -/
+theorem tryCallDataL_eq_C_of_externs {f : Clif.Function} {ctx : Ctx} {t : Clif.Terminator}
+    (h : f.externs.all (sigIntB ·.2.sig) = true) : tryCallDataL f ctx t = tryCallDataC f t := by
+  simp [tryCallDataL, h]
+
+/-- On a direct `try_call`, `lowerFunction`'s data is `tryCallDataC`'s. -/
+theorem tryCallDataL_tryCall (f : Clif.Function) (ctx : Ctx) (fn : Clif.FnRef)
+    (args : List Clif.ValueId) (et : Clif.ExnTable) :
+    tryCallDataL f ctx (.tryCall fn args et) = tryCallDataC f (.tryCall fn args et) :=
+  tryCallDataL_eq_C (by simp [floatTryArgs])
 
 end Backend.Proof.Driver

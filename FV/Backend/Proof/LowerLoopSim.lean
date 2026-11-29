@@ -112,6 +112,7 @@ theorem bodyPart_ok {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Nat)
     split at h
     · cases h
     rename_i data hd
+    rw [tryCallDataL_eq_C (floatTryArgs_eq_false (valClassOf_int hE)) ] at hd
     exact ⟨data, hS, by simp only [DataOk, ht]; rw [← ht]; exact tryCallData_of_C hx hd, h⟩
   · rename_i hn1 hn2
     split at h

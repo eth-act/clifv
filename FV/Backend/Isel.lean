@@ -737,6 +737,19 @@ def tryCallDataC (f : Clif.Function) : Clif.Terminator → Except String V
       [opcodeV "TryCall", .values args, .op (.funcRef fn), .op (.exnTable sig items)])
   | t => tryCallData f t
 
+/-- **The `InstructionData` of a typed `try_call`/`try_call_indirect`** (#419 slice 3):
+`tryCallDataC`, and a `try_call_indirect`'s signature may take and return `f32`/`f64` too
+(`exnTableOpndC`; the arguments are passed in their values' classes, the returns in
+`tryRegsOfC`'s vregs: Cranelift's rule for `try_call_indirect` with the typed
+`gen_call_args`/`gen_try_call_rets`). `lowerFunction` uses it through `tryCallDataL`;
+`tryCallDataC` is unchanged (the validators `lowerCheckTC`/`lowerCheckTCF` keep it). -/
+def tryCallDataCI (f : Clif.Function) : Clif.Terminator → Except String V
+  | .tryCallIndirect callee args et => do
+    let (sig, items) ← exnTableOpndC f et
+    pure (instDataV "TryCallIndirect"
+      [opcodeV "TryCallIndirect", .values (callee :: args), .op (.exnTable sig items)])
+  | t => tryCallDataC f t
+
 /-- **The vregs of a typed `try_call`** (S11e6; `lower.rs` `try_call_rets`/`try_call_payloads`):
 one fresh vreg per declared return of the return's class (`retClass`, `vregs.alloc(ty)`; an
 `sret` callee's struct pointer has none, as in `Lower::new`, #587), in the return registers of
@@ -812,6 +825,23 @@ def Ctx.defClif? (v : Nat) : Option Clif.Inst := do
 def Ctx.valueReg? (v : Nat) : Option Reg := (ctx.valReg[v]?).join
 
 end Helpers
+
+/-- A `try_call_indirect` one of whose arguments has a float class in `ctx` (`valClassOf`). -/
+def floatTryArgs (ctx : Ctx) : Clif.Terminator → Bool
+  | .tryCallIndirect _ args _ =>
+    args.any fun x => ((ctx.valueType? x).map CTy.valClass).getD .int == .float
+  | _ => false
+
+/-- **The data `lowerFunction` gives a `try_call`/`try_call_indirect`** (#419 slice 3): the typed
+data `tryCallDataCI` for a `try_call_indirect` with a float argument (`floatTryArgs`) in a
+function with an extern of a non-integer signature, else `tryCallDataC`. The guard keeps
+`lowerFunction` unchanged where the earlier theorems describe it: on the functions whose
+`try_call_indirect` arguments are integer positions (`Compile.functionE`, `functionET`,
+`functionETC`, `functionETCF`, an integer context) and on the functions with integer externs
+(`LowerLoopSimT.loop_runT`'s domain, whose recorded lowering is integer). -/
+def tryCallDataL (f : Clif.Function) (ctx : Ctx) (t : Clif.Terminator) : Except String V :=
+  if floatTryArgs ctx t && !(f.externs.all (sigIntB ·.2.sig)) then tryCallDataCI f t
+  else tryCallDataC f t
 
 /-- Keep an ISLE integer literal in the range of its ISLE type. -/
 def normInt (ty : TypeId) (i : Int) : Int :=
@@ -1617,7 +1647,7 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
     -- rewrites the terminator to, and `gen_return` returns it in x8 (`retRegsK`).
     let sretParam := sretRet f
     let data ← match b.term with
-      | .tryCall .. | .tryCallIndirect .. => tryCallDataC f b.term
+      | .tryCall .. | .tryCallIndirect .. => tryCallDataL f ctx b.term
       | _ => termData (abiTerm f b.term)
     if b.term matches .ret .. && sretParam.isEmpty && (sigRets f.sig != f.sig.returns) then
       throw "sret parameter is not an entry-block parameter"
