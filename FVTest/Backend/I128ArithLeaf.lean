@@ -91,6 +91,15 @@ private def complementAdd (rm : Reg) : List MInst :=
   some #[0xaa2003e5, 0xaa2103e7, 0xab0000a0, 0x9a0100e1, 0xd65f03c0]
 #guard (unaryWords "  v7 = bnot v1\n  v9 = iadd v7, v1" (complementAdd (.x 0))).isNone
 
+private def absCode (signReg : Reg) : List MInst :=
+  [.aluRRImmShift .asr .size64 (.x 3) signReg 63, .aluRRR .eor .size64 (.x 5) (.x 1) (.x 3),
+   .aluRRR .eor .size64 (.x 7) (.x 0) (.x 3), .aluRRR .subS .size64 (.x 0) (.x 7) (.x 3),
+   .aluRRR .sbc .size64 (.x 1) (.x 5) (.x 3)]
+
+#guard unaryWords "  v9 = iabs v1" (absCode (.x 1)) ==
+  some #[0x937ffc23, 0xca030025, 0xca030007, 0xeb0300e0, 0xda0300a1, 0xd65f03c0]
+#guard (unaryWords "  v9 = iabs v1" (absCode (.x 0))).isNone
+
 private def overflowWords (op : String) (ops : List MInst) : Option (Array (BitVec 32)) := do
   let [p] := (Clif.parseFile ("function %overflow_demo(i128, i128) -> i128, i8 system_v {\n" ++
     s!"block0(v1: i128, v8: i128):\n  v9, v11 = {op} v1, v8\n  return v9, v11\n" ++ "}\n")).funcs | none

@@ -28,6 +28,7 @@ inductive Ins where
   | madd (d n m : Gpr) (a : Option Gpr)
   | move (d n : Gpr)
   | complement (d n : Gpr)
+  | xor (d n m : Gpr)
   | cset (cond : OverflowCond) (d : Gpr)
 
 def Ins.asm : Ins → Insn
@@ -40,6 +41,7 @@ def Ins.asm : Ins → Insn
   | .madd d n m a => .aluRRRR .mAdd true (.x d) (.x n) (.x m) (a.elim .xzr (fun r => .x r))
   | .move d n => .mov true (.x d) (.x n)
   | .complement d n => .aluRRR .orrNot true (.x d) .xzr (.x n)
+  | .xor d n m => .aluRRR .eor true (.x d) (.x n) (.x m)
   | .cset cond d => .cset (.x d) cond.arm
 
 private def bounded (size n : Nat) : Option (Fin size) := if h : n < size then some ⟨n, h⟩ else none
@@ -66,6 +68,7 @@ private def recognize : Insn → Option Ins
     return .madd (← bounded 18 d) (← bounded 18 n) (← bounded 18 m) (← accumulator a)
   | .mov true (.x d) (.x n) => return .move (← bounded 18 d) (← bounded 18 n)
   | .aluRRR .orrNot true (.x d) .xzr (.x n) => return .complement (← bounded 18 d) (← bounded 18 n)
+  | .aluRRR .eor true (.x d) (.x n) (.x m) => return .xor (← bounded 18 d) (← bounded 18 n) (← bounded 18 m)
   | .cset (.x d) .hs => return .cset .carry (← bounded 18 d)
   | .cset (.x d) .lo => return .cset .borrow (← bounded 18 d)
   | .cset (.x d) .vs => return .cset .signed (← bounded 18 d)
@@ -103,6 +106,7 @@ def Ins.effect (s : Arm.ArmState) : Ins → Effect
   | .madd d n m a => ⟨d, xreg n s * xreg m s + a.elim 0 (fun r => xreg r s), none⟩
   | .move d n => ⟨d, xreg n s, none⟩
   | .complement d n => ⟨d, ~~~(xreg n s), none⟩
+  | .xor d n m => ⟨d, xreg n s ^^^ xreg m s, none⟩
   | .cset cond d => ⟨d, if cond.read s then 1 else 0, none⟩
 
 private theorem Gpr.bound (a : Gpr) : a.val ≤ 30 := by have := a.isLt; omega
@@ -229,6 +233,21 @@ private theorem exec_move_or_complement (complement : Bool) (d n : Gpr) (env : E
       hd, hn, Arm.decode_shift, Arm.shift_reg, Arm.read_pc, Arm.write_pc, Ins.effect,
       Effect.step, xreg, Gpr.bits]
 
+private theorem exec_xor (d n m : Gpr) (env : Env) (s : Arm.ArmState) :
+    ∃ i, (Ins.xor d n m).asm.toArmInst env = .ok i ∧ Arm.exec_inst i s = ((Ins.xor d n m).effect s).step s := by
+  let j : Arm.Logical_shifted_reg_cls :=
+    { sf := 1, opc := 2, shift := 0, N := 0, Rm := m.bits, imm6 := 0, Rn := n.bits, Rd := d.bits }
+  refine ⟨.DPR (.Logical_shifted_reg j), ?_, ?_⟩
+  · simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, m.enc, j, bind, Except.bind,
+      pure, Except.pure] <;> rfl
+  · have hd : BitVec.ofNat 5 d.val ≠ 31#5 := d.neZr
+    have hn : BitVec.ofNat 5 n.val ≠ 31#5 := n.neZr
+    have hm : BitVec.ofNat 5 m.val ≠ 31#5 := m.neZr
+    simp (config := {decide := true}) [Arm.exec_inst, Arm.DPR.exec_logical_shifted_reg, j,
+      Arm.DPR.decode_op, Arm.DPR.exec_logical_shifted_reg_op, Arm.write_gpr_zr,
+      Arm.write_gpr, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.decode_shift,
+      Arm.shift_reg, hd, hn, hm, xreg, Gpr.bits, Ins.effect, Effect.step]
+
 private theorem exec_cset (cond : OverflowCond) (d : Gpr) (env : Env) (s : Arm.ArmState) :
     ∃ i, (Ins.cset cond d).asm.toArmInst env = .ok i ∧ Arm.exec_inst i s = ((Ins.cset cond d).effect s).step s := by
   let j : Arm.Conditional_select_cls :=
@@ -266,6 +285,7 @@ theorem Ins.exec (i : Ins) (env : Env) (s : Arm.ArmState) :
   | madd d n m a => exact exec_madd d n m a env s
   | move d n => exact exec_move_or_complement false d n env s
   | complement d n => exact exec_move_or_complement true d n env s
+  | xor d n m => exact exec_xor d n m env s
   | cset cond d => exact exec_cset cond d env s
 
 end E2E.I128Arith

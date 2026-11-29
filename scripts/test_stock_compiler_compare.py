@@ -602,6 +602,18 @@ class StockIntegrationTests(unittest.TestCase):
                     f = row["variants"][0]["functions_compared"][position]
                     self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_native_i128_wide_unary_and_split_match_stock(self):
+        cases = {"isa/aarch64/bitops.clif": (14, 20), "isa/aarch64/iabs.clif": (11,),
+                 "runtests/cls.clif": (4,), "runtests/i128-bitops-count.clif": (2,),
+                 "runtests/i128-concat-split.clif": (0,), "runtests/i128-iabs.clif": (0,)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")

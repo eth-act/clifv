@@ -16,6 +16,7 @@ inductive Expr where
   | madd (a b acc : Expr)
   | mulHi (signed : Bool) (a b : Expr)
   | complement (value : Expr)
+  | xor (a b : Expr)
   | overflow (cond : OverflowCond) (op lowOp : AddSub) (a b lowA lowB : Expr)
   deriving DecidableEq
 
@@ -30,6 +31,7 @@ def Expr.eval (entry : Arm.ArmState) : Expr → BitVec 64
   | .madd a b acc => a.eval entry * b.eval entry + acc.eval entry
   | .mulHi signed a b => I128Arith.mulHi signed (a.eval entry) (b.eval entry)
   | .complement x => ~~~(x.eval entry)
+  | .xor a b => a.eval entry ^^^ b.eval entry
   | .overflow cond op lowOp a b x y =>
     let c := (lowOp.low (x.eval entry) (y.eval entry)).2.c
     if cond.test (op.awc (a.eval entry) (b.eval entry) c).2 then 1 else 0
@@ -59,6 +61,51 @@ def Pair.complement (x : Pair) : Pair := ⟨.complement x.hi, .complement x.lo�
 
 theorem Pair.complement_eval (x : Pair) (s : Arm.ArmState) : x.complement.eval s = ~~~(x.eval s) := by
   exact BitVec.not_append.symm
+
+/-- Wrapping absolute value via the same sign mask in both words. -/
+def Pair.abs (x : Pair) : Pair :=
+  let mask := Expr.sign x.hi
+  (Pair.mk (.xor x.hi mask) (.xor x.lo mask)).addSub .sub ⟨mask, mask⟩
+
+private theorem sign_mask (x : BitVec 64) : x.sshiftRight 63 = if x.msb then ~~~0 else 0 := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have le : ¬ 64 ≤ i := by omega
+  have hb : (x.sshiftRight 63).getLsbD i = x.msb := by
+    simp only [BitVec.getLsbD_sshiftRight, le, decide_false, Bool.not_false, Bool.true_and]
+    split
+    · have h : i = 0 := by omega
+      subst i
+      exact (BitVec.msb_eq_getLsbD_last x).symm
+    · rfl
+  rw [hb]
+  have hz : (0 : BitVec 64).getLsbD i = false := BitVec.getLsbD_zero
+  cases hx : x.msb <;> simp only [Bool.false_eq_true, ite_false, ite_true,
+    BitVec.getLsbD_not, hi, decide_true, Bool.true_and, hz] <;> rfl
+
+private theorem abs_mask (hi lo : BitVec 64) :
+    let m := hi.sshiftRight 63 ++ hi.sshiftRight 63
+    ((hi ++ lo) ^^^ m) - m = Clif.Sem.iabs (hi ++ lo) := by
+  dsimp only
+  have h : (hi ++ lo).msb = hi.msb := by
+    rw [BitVec.msb_eq_getLsbD_last, BitVec.msb_eq_getLsbD_last, BitVec.getLsbD_append]
+    rfl
+  rw [Clif.Sem.iabs, h, sign_mask hi]
+  cases hi.msb
+  · simp
+  · change ((hi ++ lo) ^^^ ((~~~0#64) ++ (~~~0#64))) -
+      ((~~~0#64) ++ (~~~0#64)) = -(hi ++ lo)
+    rw [show ((~~~0#64) ++ (~~~0#64)) = BitVec.allOnes 128 by decide, BitVec.xor_allOnes]
+    generalize hi ++ lo = v
+    apply BitVec.eq_of_toNat_eq
+    simp [BitVec.toNat_sub, BitVec.toNat_not, BitVec.toNat_neg]
+    have := v.isLt
+    omega
+
+theorem Pair.abs_eval (x : Pair) (s : Arm.ArmState) :
+    x.abs.eval s = Clif.Sem.iabs (x.eval s) := by
+  rw [Pair.abs, Pair.addSub_eval]
+  simpa only [Pair.eval, Expr.eval, AddSub.math, ← BitVec.xor_append] using abs_mask (x.hi.eval s) (x.lo.eval s)
 
 def Pair.mul (a b : Pair) : Pair :=
   let lo := Expr.madd a.lo b.lo (.imm 0#64)

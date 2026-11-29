@@ -16,14 +16,14 @@ def Kind.op : Kind → Clif.UnaryOp
 def Kind.eval (k : Kind) (v : BitVec 128) : BitVec 128 :=
   Clif.Sem.unary k.op v
 
-private theorem clz_above {w : Nat} {x : BitVec w} {i : Nat} (h : w - x.clz.toNat ≤ i) :
+theorem clz_above {w : Nat} {x : BitVec w} {i : Nat} (h : w - x.clz.toNat ≤ i) :
     x.getLsbD i = false := by
   have hv := BitVec.getLsbD_false_of_clzAuxRec (x := x) (n := w - 1)
     (by intro j hj; simp [show w ≤ j by omega]) (i - (w - x.clz.toNat))
   change x.getLsbD (w - x.clz.toNat + (i - (w - x.clz.toNat))) = false at hv
   simpa only [Nat.add_sub_of_le h] using hv
 
-private theorem clz_highest {w : Nat} {x : BitVec w} {i : Nat} (hw : 0 < w)
+theorem clz_highest {w : Nat} {x : BitVec w} {i : Nat} (hw : 0 < w)
     (one : x.getLsbD i = true) (above : ∀ j, i < j → x.getLsbD j = false) :
     x.clz.toNat = w - 1 - i := by
   have nz : x ≠ 0#w := by intro h; simp [h] at one
@@ -45,7 +45,7 @@ private theorem clz_highest {w : Nat} {x : BitVec w} {i : Nat} (hw : 0 < w)
     exact Nat.lt_of_lt_of_le h hm
   omega
 
-private theorem clz_join (hi lo : BitVec 64) : (hi ++ lo).clz.toNat =
+theorem clz_join (hi lo : BitVec 64) : (hi ++ lo).clz.toNat =
     if hi = 0 then 64 + lo.clz.toNat else hi.clz.toNat := by
   by_cases hh : hi = 0
   · subst hi

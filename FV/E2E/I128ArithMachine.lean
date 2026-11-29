@@ -60,6 +60,7 @@ private def Ins.symbolise (r : Regs) : Ins → Option Update
   | .madd d n m a => some ⟨d, .madd (r.get n) (r.get m) (a.elim (.imm 0) r.get), none⟩
   | .move d n => some ⟨d, r.get n, none⟩
   | .complement d n => some ⟨d, .complement (r.get n), none⟩
+  | .xor d n m => some ⟨d, .xor (r.get n) (r.get m), none⟩
   | .cset cond d => do
     let some (.high lo hi) := r.flags | none
     return ⟨d, .overflow cond hi.op lo.op hi.x hi.y lo.x lo.y, none⟩
@@ -96,7 +97,7 @@ private theorem symbolise_sound {entry s : Arm.ArmState} {r : Regs} (h : Agrees 
     have hd := h.1 d
     rw [hv] at hd
     simp [Ins.effect, Update.effect, hd, Expr.eval]
-  | mulHigh signed d n m | move d n | complement d n =>
+  | mulHigh signed d n m | move d n | complement d n | xor d n m =>
     cases Option.some.inj he
     simp only [Ins.effect, Update.effect, Expr.eval, Option.map_none, h.1]
   | madd d n m a =>
