@@ -40,7 +40,7 @@ private theorem awc_sum (x y : BitVec 64) (c : BitVec 1) :
   simp only [BitVec.toNat_add, BitVec.toNat_setWidth, Nat.reducePow]
   omega
 
-private theorem awc_c (x y : BitVec 64) (c : BitVec 1) :
+theorem awc_c (x y : BitVec 64) (c : BitVec 1) :
     (Arm.AddWithCarry x y c).2.c = if 2 ^ 64 ≤ x.toNat + y.toNat + c.toNat then 1 else 0 := by
   let sum : BitVec 65 := x.setWidth 65 + y.setWidth 65 + c.setWidth 65
   have nt : sum.toNat = x.toNat + y.toNat + c.toNat := awc_sum x y c

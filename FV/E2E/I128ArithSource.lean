@@ -42,6 +42,7 @@ private inductive Op where
   | extend (signed : Bool) (x : Nat)
   | addSub (op : AddSub) (x y : Nat)
   | mul (x y : Nat)
+  | unary (complement : Bool) (x : Nat)
 
 private def Op.clif : Op → Clif.Inst
   | .constant bits => .iconst .i64 bits
@@ -49,6 +50,7 @@ private def Op.clif : Op → Clif.Inst
   | .extend sg x => .extend (if sg then .sextend else .uextend) .i128 x
   | .addSub op x y => .binary op.clif .i128 x y
   | .mul x y => .binary .imul .i128 x y
+  | .unary complement x => .unary (if complement then .bnot else .ineg) .i128 x
 
 private def decode (st : Clif.Stmt) : Option { a : Nat × Op // st = ⟨[a.1], a.2.clif⟩ } :=
   match st with
@@ -59,6 +61,8 @@ private def decode (st : Clif.Stmt) : Option { a : Nat × Op // st = ⟨[a.1], a
   | ⟨[d], .binary .iadd .i128 x y⟩ => some ⟨(d, .addSub .add x y), rfl⟩
   | ⟨[d], .binary .isub .i128 x y⟩ => some ⟨(d, .addSub .sub x y), rfl⟩
   | ⟨[d], .binary .imul .i128 x y⟩ => some ⟨(d, .mul x y), rfl⟩
+  | ⟨[d], .unary .ineg .i128 x⟩ => some ⟨(d, .unary false x), rfl⟩
+  | ⟨[d], .unary .bnot .i128 x⟩ => some ⟨(d, .unary true x), rfl⟩
   | _ => none
 
 private abbrev Regs := Std.HashMap Nat Value
@@ -79,6 +83,9 @@ private def Op.eval (r : Regs) : Op → Option Value
     return .pair ⟨if sg then .sign w else .imm 0, w⟩
   | .addSub op x y => do return .pair (Pair.addSub op (← pair? r x) (← pair? r y))
   | .mul x y => do return .pair ((← pair? r x).mul (← pair? r y))
+  | .unary complement x => do
+    let p ← pair? r x
+    return .pair (if complement then p.complement else p.neg)
 
 private def bindArgs (r : Regs) : List Nat → List Value → Option Regs
   | [], [] => some r
@@ -211,6 +218,12 @@ private theorem evalOp {s : Arm.ArmState} {r : Regs} {fr : Clif.Frame} {mem : Cl
     simp [Op.clif, Clif.evalInst, Clif.Frame.getAs, Clif.Frame.get, pair_read h ha, pair_read h hb,
       Clif.BinaryOp.isShift, Clif.Res.ofOption, Clif.Val.as?, Value.eval, Pair.mul_eval,
       Clif.Sem.binary, Clif.Sem.imul, bind, Clif.Res.bind, pure] <;> rfl
+  | unary complement x =>
+    simp only [Op.eval, bind, Option.bind_eq_some_iff, pure, Option.some.injEq] at he
+    obtain ⟨p, hx, rfl⟩ := he
+    cases complement <;> simp [Op.clif, Clif.evalInst, Clif.Frame.getAs, Clif.Frame.get, pair_read h hx,
+      Clif.Res.ofOption, Clif.Val.as?, Value.eval, Pair.neg_eval, Pair.complement_eval,
+      Clif.Sem.unary, Clif.Sem.ineg, Clif.Sem.bnot, bind, Clif.Res.bind, pure] <;> rfl
 
 private theorem sourceSteps {f : Clif.Function} (a : Source f) {s : Arm.ArmState}
     (env : Clif.Env) (p : Clif.Program) (fuel : Nat) (body : List Clif.Stmt) {cs : Clif.State}

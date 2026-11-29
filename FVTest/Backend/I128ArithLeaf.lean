@@ -1,4 +1,5 @@
 import FV.E2E.I128ArithLeaf
+import FV.E2E.I128OverflowLeaf
 
 namespace E2E.I128Arith
 
@@ -62,5 +63,46 @@ private def extWords (src machine : Bool) : Option (Array (BitVec 32)) := do
 #guard extWords true true == some #[0x9b017c03, 0x9b417c01, 0xaa0303e0, 0xd65f03c0]
 #guard (extWords true false).isNone
 #guard (extWords false true).isNone
+
+private def unaryWords (body : String) (ops : List MInst) : Option (Array (BitVec 32)) := do
+  let [p] := (Clif.parseFile ("function %unary_demo(i128) -> i128 {\n" ++
+    "block0(v1: i128):\n" ++ body ++ "\n  return v9\n}\n")).funcs | none
+  checkedWords (← p.func.toOption) ops
+
+#guard unaryWords "  v9 = ineg v1"
+  [.movWide .movZ (.x 3) ⟨0, 0⟩ .size64, .movWide .movZ (.x 5) ⟨0, 0⟩ .size64,
+    .aluRRR .subS .size64 (.x 0) (.x 3) (.x 0), .aluRRR .sbc .size64 (.x 1) (.x 5) (.x 1)] ==
+  some #[0xd2800003, 0xd2800005, 0xeb000060, 0xda0100a1, 0xd65f03c0]
+
+private def complementAdd (rm : Reg) : List MInst :=
+  [.aluRRR .orrNot .size64 (.x 5) .xzr (.x 0), .aluRRR .orrNot .size64 (.x 7) .xzr rm,
+    .aluRRR .addS .size64 (.x 0) (.x 5) (.x 0), .aluRRR .adc .size64 (.x 1) (.x 7) (.x 1)]
+
+#guard unaryWords "  v7 = bnot v1\n  v9 = iadd v7, v1" (complementAdd (.x 1)) ==
+  some #[0xaa2003e5, 0xaa2103e7, 0xab0000a0, 0x9a0100e1, 0xd65f03c0]
+#guard (unaryWords "  v7 = bnot v1\n  v9 = iadd v7, v1" (complementAdd (.x 0))).isNone
+
+private def overflowWords (op : String) (ops : List MInst) : Option (Array (BitVec 32)) := do
+  let [p] := (Clif.parseFile ("function %overflow_demo(i128, i128) -> i128, i8 system_v {\n" ++
+    s!"block0(v1: i128, v8: i128):\n  v9, v11 = {op} v1, v8\n  return v9, v11\n" ++ "}\n")).funcs | none
+  let f ← p.func.toOption
+  let fa ← (emit ops).toOption
+  let c ← checkOverflow f fa
+  pure c.machine.bin.words
+
+private def adcs := MInst.aluRRR .adcS .size64 (.x 1) (.x 1) (.x 3)
+private def sbcs := MInst.aluRRR .sbcS .size64 (.x 1) (.x 1) (.x 3)
+private def setcc := MInst.cset (.x 2)
+
+#guard overflowWords "sadd_overflow" [adds, adcs, setcc .vs] == some #[0xab020000, 0xba030021, 0x9a9f77e2, 0xd65f03c0]
+#guard overflowWords "ssub_overflow" [subs, sbcs, setcc .vs] == some #[0xeb020000, 0xfa030021, 0x9a9f77e2, 0xd65f03c0]
+#guard overflowWords "uadd_overflow" [adds, adcs, setcc .hs] == some #[0xab020000, 0xba030021, 0x9a9f37e2, 0xd65f03c0]
+#guard overflowWords "usub_overflow" [subs, sbcs, setcc .lo] == some #[0xeb020000, 0xfa030021, 0x9a9f27e2, 0xd65f03c0]
+
+#guard (overflowWords "uadd_overflow" [adds, adc, setcc .hs]).isNone
+#guard (overflowWords "sadd_overflow" [adds, adcs, setcc .hs]).isNone
+#guard (overflowWords "usub_overflow" [subs, sbcs, setcc .hs]).isNone
+#guard (overflowWords "sadd_overflow" [adds, adcs, .aluRRR .addS .size64 (.x 9) (.x 9) (.x 10), setcc .vs]).isNone
+#guard (overflowWords "sadd_overflow" [adds, adcs, .mov .size64 (.x 8) (.x 9), setcc .vs]).isSome
 
 end E2E.I128Arith

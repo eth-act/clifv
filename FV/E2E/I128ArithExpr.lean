@@ -1,4 +1,4 @@
-import FV.E2E.I128ArithBits
+import FV.E2E.I128OverflowBits
 
 namespace E2E.I128Arith
 
@@ -15,6 +15,8 @@ inductive Expr where
   | hi (op flagsOp : AddSub) (a b flagsA flagsB : Expr)
   | madd (a b acc : Expr)
   | mulHi (signed : Bool) (a b : Expr)
+  | complement (value : Expr)
+  | overflow (cond : OverflowCond) (op lowOp : AddSub) (a b lowA lowB : Expr)
   deriving DecidableEq
 
 def Expr.eval (entry : Arm.ArmState) : Expr → BitVec 64
@@ -27,6 +29,10 @@ def Expr.eval (entry : Arm.ArmState) : Expr → BitVec 64
     (op.awc (a.eval entry) (b.eval entry) c).1
   | .madd a b acc => a.eval entry * b.eval entry + acc.eval entry
   | .mulHi signed a b => I128Arith.mulHi signed (a.eval entry) (b.eval entry)
+  | .complement x => ~~~(x.eval entry)
+  | .overflow cond op lowOp a b x y =>
+    let c := (lowOp.low (x.eval entry) (y.eval entry)).2.c
+    if cond.test (op.awc (a.eval entry) (b.eval entry) c).2 then 1 else 0
 
 structure Pair where
   hi : Expr
@@ -41,6 +47,18 @@ def Pair.addSub (op : AddSub) (x y : Pair) : Pair :=
 theorem Pair.addSub_eval (op : AddSub) (x y : Pair) (s : Arm.ArmState) :
     (Pair.addSub op x y).eval s = op.math (x.eval s) (y.eval s) :=
   addSub_pair op _ _ _ _
+
+def Pair.neg (x : Pair) : Pair := (Pair.mk (.imm 0#64) (.imm 0#64)).addSub .sub x
+
+theorem Pair.neg_eval (x : Pair) (s : Arm.ArmState) : x.neg.eval s = -(x.eval s) := by
+  rw [Pair.neg, Pair.addSub_eval]
+  change (0#64 ++ 0#64) - x.eval s = _
+  rw [BitVec.zero_append_zero, BitVec.zero_sub]
+
+def Pair.complement (x : Pair) : Pair := ⟨.complement x.hi, .complement x.lo⟩
+
+theorem Pair.complement_eval (x : Pair) (s : Arm.ArmState) : x.complement.eval s = ~~~(x.eval s) := by
+  exact BitVec.not_append.symm
 
 def Pair.mul (a b : Pair) : Pair :=
   let lo := Expr.madd a.lo b.lo (.imm 0#64)

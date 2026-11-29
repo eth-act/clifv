@@ -545,6 +545,16 @@ class StockIntegrationTests(unittest.TestCase):
                     f = row["variants"][0]["functions_compared"][position]
                     self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_native_i128_unary_and_overflow_match_stock(self):
+        cases = (("i128-ineg", 0), ("i128-arithmetic-extends", 1), ("sadd_overflow", 0),
+                 ("ssub_overflow", 0), ("uadd_overflow_128", 0), ("usub_overflow", 0))
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (stem, position) in enumerate(cases):
+                row = COMPARE.one(COMPARE.SUITE / f"runtests/{stem}.clif",
+                                  Path(temp) / str(i), self.env, self.exporter, True)
+                f = row["variants"][0]["functions_compared"][position]
+                self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")

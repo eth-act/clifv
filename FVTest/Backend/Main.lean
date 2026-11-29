@@ -23,6 +23,7 @@ import FV.E2E.I128CountLeaf
 import FV.E2E.I128ShiftLeaf
 import FV.E2E.I128ArithLeaf
 import FV.E2E.I128StackFinal
+import FV.E2E.I128OverflowLeaf
 import FV.E2E.I128Cmp
 import FV.E2E.I128CmpBranch
 import FV.E2E.I128Bmask
@@ -585,6 +586,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let countTheorem := "E2E.I128Count.backend_correct_i128_count_leaf"
   let shiftTheorem := "E2E.I128Shift.backend_correct_i128_shift_leaf"
   let arithTheorem := "E2E.I128Arith.backend_correct_i128_arith_leaf"
+  let overflowTheorem := "E2E.I128Arith.backend_correct_i128_overflow_leaf"
   let maskTheorem := "E2E.I128Bmask.backend_correct_i128_bmask"
   let selectTheorem := "E2E.I128Select.backend_correct_i128_select"
   let cmpTheorem := "E2E.I128Cmp.backend_correct_i128_cmp"
@@ -605,6 +607,7 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if (E2E.I128Count.checkSource f).isSome then some countTheorem
       else if (E2E.I128Shift.checkSource f).isSome then some shiftTheorem
       else if (E2E.I128Arith.checkSource f).isSome then some arithTheorem
+      else if (E2E.I128Arith.checkOverflowSource f).isSome then some overflowTheorem
       else if (E2E.I128Bmask.checkSource f).isSome then some maskTheorem
       else if proved.any (fun c => (E2E.I128Select.checkSource c.csdb f).isSome) then some selectTheorem
       else if (E2E.I128Cmp.checkSource f).isSome then some cmpTheorem
@@ -753,6 +756,8 @@ def runCore (input output : String) (o : Opts) (src : String)
             (E2E.I128Shift.check f a).isSome then pure (p.name, shiftTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == arithTheorem) &&
             (E2E.I128Arith.check f a).isSome then pure (p.name, arithTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == overflowTheorem) &&
+            (E2E.I128Arith.checkOverflow f a).isSome then pure (p.name, overflowTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == maskTheorem) &&
             (E2E.I128Bmask.check f a).isSome then pure (p.name, maskTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == selectTheorem) &&
