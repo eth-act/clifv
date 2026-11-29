@@ -390,6 +390,18 @@ class StockIntegrationTests(unittest.TestCase):
             for f in results:
                 self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_dead_notrap_loads_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/dead-notrap-load.clif", Path(temp),
+                              self.env, self.exporter, True)
+            expected = {"%dead_notrap_load", "%dead_notrap_uload8", "%dead_notrap_load_chain",
+                        "%dead_notrap_load_live_address", "%dead_trapping_load", "%dead_atomic_load"}
+            results = [f for v in row["variants"] for f in v["functions_compared"]
+                       if f["name"] in expected]
+            self.assertEqual({f["name"] for f in results}, expected)
+            for f in results:
+                self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")

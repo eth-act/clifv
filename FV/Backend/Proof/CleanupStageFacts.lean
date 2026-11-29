@@ -357,4 +357,56 @@ theorem stagePrepared_insts (f : Clif.Function) (vc raw : VCode) {P : MInst → 
     ∀ vb ∈ (stagePrepared f vc raw).blocks.toList, ∀ i ∈ vb.insts.toList, P i := by
   rw [stagePrepared_eq]; exact (stagePrepared_delMap f vc).insts raw h
 
+/-! ## The optional `notrap` skip -/
+
+/-- The same lowering obligations and deletion certificate, for either skip policy. -/
+theorem skipStageWith_spec {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : lowerCheck f vc = true) :
+    ∃ ctx st0 R gn bl A drop, LowerShape f vc ctx st0 R gn bl ∧ Cert f ctx st0 gn bl A ∧
+      (∀ B ∈ f.blocks, BrIdxTyped ctx B.term) ∧
+      (skipStageWith includeNotrap f vc = vc ∨
+        SkipHyp f vc R bl drop (skipStageWith includeNotrap f vc) includeNotrap) := by
+  cases includeNotrap
+  · obtain ⟨ctx, st0, R, gn, bl, A, hs, hc, hb, hskip⟩ := skipStage_spec h
+    exact ⟨ctx, st0, R, gn, bl, A, _, hs, hc, hb, hskip⟩
+  · obtain ⟨ctx, st0, R, gn, bl, A, drop, hs, hc, hb, hskip⟩ := skipDeadNotrap_spec h
+    refine ⟨ctx, st0, R, gn, bl, A, drop, hs, hc, hb, ?_⟩
+    by_cases he : Compile.functionE f = true
+    · simpa [skipStageWith, h, he] using hskip
+    · exact .inl (by simp [skipStageWith, he])
+
+private theorem skipStageWith_delMap {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : lowerCheck f vc = true) :
+    ∃ T, skipStageWith includeNotrap f vc = mapBlocks T vc ∧ DelMap T := by
+  obtain ⟨ctx, st0, R, gn, bl, A, drop, hs, -, -, he | hk⟩ :=
+    skipStageWith_spec (includeNotrap := includeNotrap) h
+  · exact ⟨_, he.trans (mapBlocks_skipBlock_nil vc).symm, skipBlock_delMap _⟩
+  · exact ⟨_, hk.eq.trans (deleteWith_eq_mapBlocks hs.labels (fit_of_deleteCheck hk.check)),
+      skipBlock_delMap _⟩
+
+theorem cleanupStageWith_cfg {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : lowerCheck f vc = true) : (cleanupStageWith includeNotrap f vc).cfg = vc.cfg := by
+  obtain ⟨T, he, ht⟩ := skipStageWith_delMap (includeNotrap := includeNotrap) h
+  rw [cleanupStageWith, prune_cfg, he, ht.cfg]
+
+theorem cleanupStageWith_outgoing {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : lowerCheck f vc = true) :
+    (cleanupStageWith includeNotrap f vc).outgoing = vc.outgoing := by
+  obtain ⟨T, he, _⟩ := skipStageWith_delMap (includeNotrap := includeNotrap) h
+  rw [cleanupStageWith, prune_outgoing, he, (mapBlocks_metadata T vc).2.2.2.1]
+
+theorem cleanupStageWith_noTryCall {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : lowerCheck f vc = true) (hn : vc.hasTryCall = false) :
+    (cleanupStageWith includeNotrap f vc).hasTryCall = false := by
+  obtain ⟨T, he, ht⟩ := skipStageWith_delMap (includeNotrap := includeNotrap) h
+  rw [cleanupStageWith, he]
+  exact prune_noTryCall (ht.noTryCall hn)
+
+theorem cleanupStageWith_noTls {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : lowerCheck f vc = true) (hn : vc.hasTls = false) :
+    (cleanupStageWith includeNotrap f vc).hasTls = false := by
+  obtain ⟨T, he, ht⟩ := skipStageWith_delMap (includeNotrap := includeNotrap) h
+  rw [cleanupStageWith, he]
+  exact prune_noTls (ht.noTls hn)
+
 end Backend.Proof.Driver
