@@ -170,7 +170,7 @@ theorem lowTermCI_eq_C {f : Clif.Function} (h : f.externs.all (sigIntB ·.2.sig)
     (ctx : Ctx) (tcall : TermCallF) (ycall : TryCallF) (ti : Nat) (t : Clif.Terminator)
     (tst : LState) (nl : Nat) :
     lowTermCI f ctx tcall ycall ti t tst nl = lowTermC f tcall ycall ti t tst nl := by
-  cases t <;> simp only [lowTermCI, lowTermC, tryCallDataL_of_intExterns h]
+  cases t <;> simp only [lowTermCI, lowTermC, tryCallDataL_of_intExterns h] <;> rfl
 
 /-- **`lowBlocksCI` is `lowBlocksC` in a function with integer externs.** -/
 theorem lowBlocksCI_eq_C {f : Clif.Function} (h : f.externs.all (sigIntB ·.2.sig) = true)
@@ -180,6 +180,6 @@ theorem lowBlocksCI_eq_C {f : Clif.Function} (h : f.externs.all (sigIntB ·.2.si
   | _, [], _, _ => rfl
   | start, B :: Bs, st, nl => by
     simp only [lowBlocksCI, lowBlocksC, lowTermCI_eq_C h,
-      lowBlocksCI_eq_C h ctx call tcall ycall _ Bs]
+      lowBlocksCI_eq_C h ctx call tcall ycall _ Bs] <;> rfl
 
 end Backend.Proof.Driver

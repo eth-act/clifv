@@ -55,6 +55,10 @@ import FV.Backend.Proof.IselScopeTFLO
 import FV.Backend.Proof.LowerContractTFSO
 import FVTest.Backend.FloatScopeFLOWitness
 import FVTest.E2E.FloatOpsFinalTCF
+import FVTest.E2E.FloatTryIndWitness
+import FV.E2E.LinkWorldTCR
+import FV.E2E.PairDriverTCR
+import FV.E2E.DeadCleanupPairTCR
 
 -- S11e5 Stage C (#35): the typed scope (float data movement, float parameters and returns)
 #print axioms E2E.typedRules_program
@@ -542,3 +546,55 @@ import FVTest.E2E.FloatOpsFinalTCF
 #print axioms FloatOpsFinalTCF.premises_fmaNegX -- witness: native_decide
 #print axioms FloatOpsFinalTCF.backend_correct_finalTCF_cs -- witness: native_decide
 #print axioms FloatOpsFinalTCF.backend_correct_finalTCF_fmaNegZ -- witness: native_decide
+-- #419 slice A: a `try_call_indirect` with `f32`/`f64` arguments or returns
+#print axioms Backend.Proof.tryIndRulesCorrectTFPR_program
+#print axioms Backend.Proof.tryIndRulesCorrectTFP_program
+#print axioms Backend.Proof.tryIndUnmatchableTCI_program
+#print axioms Backend.Proof.tryIndOkPC_of_rules
+#print axioms Backend.Proof.tryIndOkPC_runTerm
+#print axioms Backend.Proof.tryIndOkC_runTerm
+#print axioms Backend.Proof.Driver.tryIndCallsTCI_of_rules
+#print axioms Backend.Proof.Driver.tryIndCallsTCIR_of_rules
+#print axioms Backend.Proof.Driver.lowTermCI_of_C
+#print axioms Backend.Proof.Driver.lowBlocksCI_of_C
+#print axioms Backend.Proof.Driver.lowBlocksCI_eq_C
+#print axioms Backend.Proof.Driver.lowerShapeTCSI_of_okF
+#print axioms Backend.Proof.Driver.loweringTCF_of_check
+#print axioms Backend.Proof.Driver.lowerCheckTCF_complete
+#print axioms Backend.Proof.Driver.termIntPos_of_functionETCF
+#print axioms Backend.Proof.Driver.calleeIntPos_of_functionETCF
+#print axioms Backend.Proof.Driver.DriverHypTC.termIntPos
+#print axioms Backend.Proof.Driver.LowerShapeTCS.toI
+#print axioms Backend.Proof.Driver.term_step_tryTCI
+#print axioms Backend.Proof.Driver.entry_step2TCI
+#print axioms Backend.Proof.Driver.sim_runTCI
+#print axioms Backend.Proof.Driver.driver_correctTCI
+#print axioms Compile.functionETCF_of_functionETC
+#print axioms E2E.iselSim_of_driverTCI
+#print axioms E2E.iselSimTCF_of_rules
+#print axioms E2E.backend_correct_finalTCF
+#print axioms E2E.driverHypTCFSOI_relW_of
+#print axioms E2E.driverHypTCFSOI_relW
+#print axioms E2E.iselSim_relWTCF
+#print axioms E2E.driverHypTCFSOI_relW_ofR
+#print axioms E2E.driverHypTCFSOI_relWR
+#print axioms E2E.iselSim_relWTCFR
+#print axioms E2E.backend_correct_worldTCFR
+#print axioms E2E.tryIndCalls_pairTCI
+#print axioms E2E.vcode_niTCF
+#print axioms E2E.tryIndCalls_pairTCIR
+#print axioms E2E.vcode_niTCFR
+#print axioms E2E.driverHypTCFSOI_relW_value
+#print axioms E2E.tryIndCalls_pair_valueTCI
+#print axioms E2E.iselSim_relW_cleanupTCF
+#print axioms E2E.vcode_ni_valueTCF
+#print axioms E2E.driverHypTCFSOI_relW_valueR
+#print axioms E2E.tryIndCalls_pair_valueTCIR
+#print axioms E2E.iselSim_relW_cleanupTCFR
+#print axioms E2E.vcode_ni_valueTCFR
+#print axioms FloatTryIndWitness.lowerCheckTCF_ti -- witness: native_decide
+#print axioms FloatTryIndWitness.loweringTCF_of_check_tryInd_old_false -- witness: native_decide
+#print axioms FloatTryIndWitness.termIntPos_of_functionETCF_old_false -- witness: native_decide
+#print axioms FloatTryIndWitness.premises_ti -- witness: native_decide
+#print axioms FloatTryIndWitness.premises_crit -- witness: native_decide
+#print axioms FloatTryIndWitness.backend_correct_finalTCF_crit -- witness: native_decide
