@@ -703,7 +703,7 @@ theorem bodyPart_okT' {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Na
   · rename_i fn args et heq
     have hd' : tryCallData f B.term = .ok data := by
       unfold DataOk at hd; rw [heq] at hd ⊢; exact hd
-    simp only [tryCallDataC_of hd']
+    simp only [tryCallDataL_of_C (ctx := ctx) (tryCallDataC_of hd')]
     exact termPart_okT' hP hBm hti (by rwa [heq] at hd ⊢) hsret hdests htry hpar
   · rename_i c args et heq
     have hd' : tryCallData f B.term = .ok data := by

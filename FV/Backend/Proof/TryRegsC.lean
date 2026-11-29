@@ -159,6 +159,7 @@ theorem tryCallData_of_C {f : Clif.Function} (hx : f.externs.all (Compile.sigE �
         · simp [he, hxf, hs, bind, Except.bind] at h
   | _ => exact h
 
+set_option maxRecDepth 20000 in
 /-- **The typed indirect data** (`tryCallDataCI`, #419 slice 3): a `try_call_indirect`'s data
 from the typed operand `exnTableOpndC`. -/
 theorem tryCallDataCI_ind_eq {f : Clif.Function} {callee : Clif.ValueId} {args : List Clif.ValueId}
@@ -179,6 +180,7 @@ theorem tryCallDataCI_ind_spec {f : Clif.Function} {callee : Clif.ValueId}
   | error e => simp [he, bind, Except.bind] at h
   | ok q => exact ⟨q.1, q.2, rfl⟩
 
+set_option maxRecDepth 20000 in
 /-- **The typed data extends `tryCallDataC`.** -/
 theorem tryCallDataCI_of_C {f : Clif.Function} {t : Clif.Terminator} {d : V}
     (h : tryCallDataC f t = .ok d) : tryCallDataCI f t = .ok d := by
@@ -198,6 +200,14 @@ theorem tryCallDataL_of_C {f : Clif.Function} {ctx : Ctx} {t : Clif.Terminator} 
   split
   · exact tryCallDataCI_of_C h
   · exact h
+
+/-- **`lowerFunction`'s data is typed data.** -/
+theorem tryCallDataCI_of_L {f : Clif.Function} {ctx : Ctx} {t : Clif.Terminator} {d : V}
+    (h : tryCallDataL f ctx t = .ok d) : tryCallDataCI f t = .ok d := by
+  unfold tryCallDataL at h
+  split at h
+  · exact h
+  · exact tryCallDataCI_of_C h
 
 /-- Folds agreeing on the list's elements agree. -/
 theorem foldl_congr_mem {α γ : Type} {g h : γ → α → γ} :

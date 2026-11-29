@@ -1,6 +1,6 @@
 import FV.Backend.Proof.DriverCheckTyC
 import FV.Backend.Proof.DriverCheckCF
-import FV.Backend.Proof.ShapeS
+import FV.Backend.Proof.ShapeSI
 
 /-!
 # The typed lowering validator with the proven float operations (S11f, #35)
@@ -56,7 +56,7 @@ theorem lowerCheckTCF_of_lowerCheckTC {f : Clif.Function} {vc : VCode}
     split at h
     · cases h
     · rename_i bl hl
-      simp only [hl]
+      simp only [lowBlocksCI_of_C (ctx := ctx) hl]
       simp only [Bool.and_eq_true] at h ⊢
       exact ⟨⟨⟨⟨shapeOkTF_of_shapeOkT h.1.1.1.1, h.1.1.1.2⟩, h.1.1.2⟩, h.1.2⟩, h.2⟩
 
@@ -127,13 +127,82 @@ theorem lowerShapeTC_of_okF {f : Clif.Function} {vc : VCode} {ctx : Ctx}
       obtain ⟨h1, h2, h3, h4⟩ := stmtOk_sound this
       exact ⟨h1, h2, h3, hsj j sl hslj, h4⟩
 
+/-- **Soundness of the typed shape check over `lowerFunction`'s try data** (#419 slice 3):
+`lowerShapeTC_of_okF` for the recorded lowering `lowBlocksCI`, the shape `LowerShapeTCSI`. -/
+theorem lowerShapeTCSI_of_okF {f : Clif.Function} {vc : VCode} {ctx : Ctx}
+    {ranges : Array (Nat × Nat)} {st0 : LState} {bl : List BLow} {gn : Nat → Nat}
+    (hb : buildCtx f = .ok (ctx, ranges, st0))
+    (hl : lowBlocksCI f ctx (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
+      f.blocks.length = some bl)
+    (hgn : ∀ n, st0.nextVreg ≤ n → gn n = n) (hs : shapeOkTF f vc ctx st0 gn bl = true) :
+    LowerShapeTCSI InstScope.tflo f vc ctx st0 (renOf gn) gn bl := by
+  obtain ⟨-, hlb⟩ := lowBlocksCI_spec hl
+  simp only [shapeOkTF, Bool.and_eq_true, decide_eq_true_eq] at hs
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨hctx, hsc⟩, hvb⟩, hpar⟩, hlen⟩, hsize⟩, hlab⟩, hblk⟩, hfresh⟩ := hs
+  have hblk' : ∀ bi B L, f.blocks[bi]? = some B → bl[bi]? = some L →
+      blockOkT f vc ctx st0 (renOf gn) gn bl bi B L = true := by
+    intro bi B L hB hL
+    have := all_range hblk (lt_of_getElem? hB)
+    simpa [hB, hL] using this
+  refine ⟨⟨ranges, hb⟩, ctxOkT_sound hctx, instScopeOkFLO_sound hsc, renOf_vrenaming gn, hgn, ?_,
+    hlen, hsize, ?_, ?_, hfresh, ?_, ?_⟩
+  · intro B hB p hp
+    have := List.all_eq_true.mp (List.all_eq_true.mp hpar B hB) p hp
+    simpa using this
+  · intro x r hx
+    have : x < ctx.valReg.size := lt_valReg hx
+    omega
+  · intro l vb hvb
+    have := all_range hlab (Array.getElem?_eq_some_iff.mp hvb).1
+    simpa [hvb] using this
+  · intro bi B L hB hL
+    have h := hblk' bi B L hB hL
+    unfold blockOkT at h
+    split at h
+    · cases h
+    · simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      have h' := h.2
+      split at h'
+      · rename_i info hinfo
+        simp only [Bool.and_eq_true, beq_iff_eq, List.isEmpty_iff, Option.isNone_iff_eq_none] at h'
+        obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := h'
+        rw [hinfo]
+        cases info
+        simp_all
+      · cases h'
+  · intro bi B L hB hL
+    obtain ⟨hsl, hsj, htemp0, nl0, nl', hterm⟩ := hlb bi B L hB hL
+    obtain ⟨hnt, hty⟩ := lowTermCI_spec hterm
+    have h := hblk' bi B L hB hL
+    unfold blockOkT at h
+    split at h
+    · cases h
+    · rename_i vb hvb
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨-, hst⟩, htemp⟩, hle⟩, hcode⟩, htne⟩, hpars⟩, hbargs⟩, hsucc⟩, -⟩ := h
+      refine ⟨vb, hvb, hsl, ?_, by simpa using htemp, hle, fun hnt' => ?_, fun et ht => ?_,
+        hcode, by simpa using htne, hpars, hbargs, succOkT_sound hsucc⟩
+      rotate_left
+      · obtain ⟨h1, h2, out, tr, h3⟩ := hnt hnt'
+        exact ⟨h1, h2, out, tr, h3⟩
+      · obtain ⟨T, h1, h2, h3, -, h5, h6, out, tr, h7⟩ := hty et ht
+        exact ⟨T, h1, h2, h3, h5, h6, out, tr, h7⟩
+      intro j stm sl hj hslj
+      have := all_range hst (lt_of_getElem? hj)
+      rw [hj, hslj] at this
+      obtain ⟨h1, h2, h3, h4⟩ := stmtOk_sound this
+      exact ⟨h1, h2, h3, hsj j sl hslj, h4⟩
+
 /-- **Soundness of the validator with the float operations**: `lowerCheckTCF f vc = true` gives
-the typed structure of the VCode (`LowerShapeTCS InstScope.tflo`: an `f64const` from the literal
-pool, an `fcopysign` or an `fma` among the instructions; #35, it was `InstScope.tfl`, and before
-#1002 part 2 `LowerShapeTC`), an SSA availability certificate and the `br_table` index typing. -/
+the typed structure of the VCode (`LowerShapeTCSI InstScope.tflo`: an `f64const` from the literal
+pool, an `fcopysign` or an `fma` among the instructions, and `lowerFunction`'s try data; #419
+slice 3, it was `LowerShapeTCS InstScope.tflo`, false since the validator admits a
+`try_call_indirect` with `f32`/`f64` arguments, `FVTest/E2E/FloatTryIndWitness.lean`:
+`loweringTCF_of_check_tryInd_old_false`; #35 `InstScope.tfl`, before #1002 part 2
+`LowerShapeTC`), an SSA availability certificate and the `br_table` index typing. -/
 theorem loweringTCF_of_check {f : Clif.Function} {vc : VCode} (h : lowerCheckTCF f vc = true) :
-    ∃ ctx st0 R gn bl A, LowerShapeTCS InstScope.tflo f vc ctx st0 R gn bl ∧ Cert f ctx st0 gn bl A ∧
-      ∀ B ∈ f.blocks, BrIdxTyped ctx B.term := by
+    ∃ ctx st0 R gn bl A, LowerShapeTCSI InstScope.tflo f vc ctx st0 R gn bl ∧
+      Cert f ctx st0 gn bl A ∧ ∀ B ∈ f.blocks, BrIdxTyped ctx B.term := by
   unfold lowerCheckTCF at h
   split at h
   · cases h
@@ -142,7 +211,7 @@ theorem loweringTCF_of_check {f : Clif.Function} {vc : VCode} (h : lowerCheckTCF
     · cases h
     · rename_i bl hl
       simp only [Bool.and_eq_true] at h
-      have hS := lowerShapeTC_of_okF (gn := gnAt (gnTable st0.nextVreg (aliasOf f bl))) hb hl
+      have hS := lowerShapeTCSI_of_okF (gn := gnAt (gnTable st0.nextVreg (aliasOf f bl))) hb hl
         (fun n hn => gnAt_temp hn) h.1.1.1.1
       exact ⟨ctx, st0, _, _, bl, _, hS, cert_of_ok hS.len h.1.1.1.2, brIdx_of_ok h.1.1.2⟩
 
