@@ -450,6 +450,14 @@ class StockIntegrationTests(unittest.TestCase):
                 f = row["variants"][0]["functions_compared"][position]
                 self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_probe_off_stack_address_matches_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/stack.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            self.assertTrue(functions["%stack_addr_big"]["honest"], functions["%stack_addr_big"])
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
