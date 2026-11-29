@@ -3,7 +3,7 @@ import FV.E2E.RegLevelMachine
 import FV.E2E.RegLevelPush
 
 /-!
-# Straight-line artifact checker for variable shifts
+# Straight-line artifact checker for variable shifts and rotates
 
 Symbolic words start as the actual incoming registers. CSEL uses the latest checked TST,
 not an assumed entry flag. Only caller-saved GP registers can be written, and no memory
@@ -31,7 +31,11 @@ private def Ins.symbolise (r : Regs) : Ins → Option (Effect Expr)
   | .mask m d n => some (.write d (.mask m (r.get n)))
   | .extend op d n => some (.write d (.extend op (r.get n)))
   | .compl d n => some (.write d (.compl (r.get n)))
-  | .bor d n m => some (.write d (.bor (r.get n) (r.get m)))
+  | .bor w d n m => some (.write d (.bor w (r.get n) (r.get m)))
+  | .ror w d n m => some (.write d (.ror w (r.get n) (r.get m)))
+  | .sub w d n m => some (.write d (.sub w (r.src n) (r.get m)))
+  | .subWidth m d n => some (.write d (.subWidth m (r.get n)))
+  | .c128 d => some (.write d .c128)
   | .test6 n => some (.test6 (r.get n))
   | .select d n m => do
     let t ← r.test
@@ -69,7 +73,12 @@ private theorem symbolise_sound {entry s : Arm.ArmState} {r : Regs} (h : Agrees 
       obtain rfl : Effect.write d (.select t (r.src n) (r.src m)) = e := by
         simpa [Ins.symbolise, ht] using he
       simp [Ins.effect, Effect.value, Expr.eval, h.2 t ht, agrees_src h]
-  | shift _ _ _ _ _ | fixed _ _ _ | mask _ _ _ | extend _ _ _ | compl _ _ | bor _ _ _ | test6 _ =>
+  | sub _ _ n _ =>
+    cases Option.some.inj he
+    simp only [Ins.effect, Effect.value, Expr.eval, h.1, agrees_src h n]
+  | c128 _ => cases Option.some.inj he; rfl
+  | shift _ _ _ _ _ | fixed _ _ _ | mask _ _ _ | extend _ _ _ | compl _ _
+  | bor _ _ _ _ | ror _ _ _ _ | subWidth _ _ _ | test6 _ =>
     cases Option.some.inj he
     simp only [Ins.effect, Effect.value, Expr.eval, h.1]
 

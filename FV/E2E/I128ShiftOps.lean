@@ -80,7 +80,11 @@ inductive Expr where
   | mask (m : Mask) (val : Expr)
   | extend (op : Ext) (val : Expr)
   | compl (val : Expr)
-  | bor (a b : Expr)
+  | bor (wide : Bool) (a b : Expr)
+  | ror (wide : Bool) (val amt : Expr)
+  | sub (wide : Bool) (a b : Expr)
+  | subWidth (m : Mask) (a : Expr)
+  | c128
   | select (amt yes no : Expr)
   deriving DecidableEq
 
@@ -88,6 +92,17 @@ def shiftWord (op : Op) (wide : Bool) (x a : BitVec 64) : BitVec 64 :=
   (op.eval (x.setWidth (Sz wide)) a).setWidth 64
 
 def complWord (x : BitVec 64) : BitVec 64 := ((~~~(x.setWidth 32)).setWidth 64)
+
+def rorWord (wide : Bool) (x a : BitVec 64) : BitVec 64 :=
+  ((x.setWidth (Sz wide)).rotateRight (a.toNat % Sz wide)).setWidth 64
+
+def subWord (wide : Bool) (x y : BitVec 64) : BitVec 64 :=
+  (x.setWidth (Sz wide) - y.setWidth (Sz wide)).setWidth 64
+
+def orWord (wide : Bool) (x y : BitVec 64) : BitVec 64 :=
+  (x.setWidth (Sz wide) ||| y.setWidth (Sz wide)).setWidth 64
+
+def widthWord (m : Mask) : BitVec 64 := BitVec.ofNat 64 (2 ^ m.bits)
 
 def Expr.eval (s : Arm.ArmState) : Expr → BitVec 64
   | .input n => xreg n s
@@ -97,7 +112,11 @@ def Expr.eval (s : Arm.ArmState) : Expr → BitVec 64
   | .mask m x => m.eval (x.eval s)
   | .extend op x => op.eval (x.eval s)
   | .compl x => complWord (x.eval s)
-  | .bor a b => a.eval s ||| b.eval s
+  | .bor w a b => orWord w (a.eval s) (b.eval s)
+  | .ror w x a => rorWord w (x.eval s) (a.eval s)
+  | .sub w a b => subWord w (a.eval s) (b.eval s)
+  | .subWidth m a => subWord false (a.eval s) (widthWord m)
+  | .c128 => 128
   | .select a y n => if (a.eval s).getLsbD 6 then y.eval s else n.eval s
 
 inductive Effect (α : Type) where
@@ -110,7 +129,11 @@ inductive Ins where
   | mask (op : Mask) (d n : Gpr)
   | extend (op : Ext) (d n : Gpr)
   | compl (d n : Gpr)
-  | bor (d n m : Gpr)
+  | bor (wide : Bool) (d n m : Gpr)
+  | ror (wide : Bool) (d n m : Gpr)
+  | sub (wide : Bool) (d : Gpr) (n : Src) (m : Gpr)
+  | subWidth (m : Mask) (d n : Gpr)
+  | c128 (d : Gpr)
   | test6 (n : Gpr)
   | select (d : Gpr) (n m : Src)
 
@@ -120,7 +143,11 @@ def Ins.asm : Ins → Insn
   | .mask op d n => .logicImm .and false (.x d) (.x n) op.value
   | .extend op d n => .bfm op.bfm false (.x d) (.x n) 0 (op.bits - 1)
   | .compl d n => .aluRRR .orrNot false (.x d) .xzr (.x n)
-  | .bor d n m => .aluRRR .orr true (.x d) (.x n) (.x m)
+  | .bor w d n m => .aluRRR .orr w (.x d) (.x n) (.x m)
+  | .ror w d n m => .aluRRR .extr w (.x d) (.x n) (.x m)
+  | .sub w d n m => .aluRRR .sub w (.x d) n.reg (.x m)
+  | .subWidth m d n => .aluImm12 .sub false (.x d) (.x n) ⟨2 ^ m.bits, false⟩
+  | .c128 d => .movWide .movZ true (.x d) ⟨128, 0⟩
   | .test6 n => .logicImm .andS true .xzr (.x n) 64
   | .select d n m => .csel (.x d) n.reg m.reg .ne
 
@@ -128,7 +155,12 @@ private def gpr (n : Nat) : Option Gpr := if h : n < 18 then some ⟨n, h⟩ els
 
 private def recognize (i : Insn) : Option Ins := do
   match i with
-  | .aluRRR .orr true (.x d) (.x n) (.x m) => return .bor (← gpr d) (← gpr n) (← gpr m)
+  | .aluRRR .orr w (.x d) (.x n) (.x m) => return .bor w (← gpr d) (← gpr n) (← gpr m)
+  | .aluRRR .extr w (.x d) (.x n) (.x m) => return .ror w (← gpr d) (← gpr n) (← gpr m)
+  | .aluRRR .sub w (.x d) n (.x m) => return .sub w (← gpr d) (← Src.decode n) (← gpr m)
+  | .aluImm12 .sub false (.x d) (.x n) ⟨8, false⟩ => return .subWidth .low3 (← gpr d) (← gpr n)
+  | .aluImm12 .sub false (.x d) (.x n) ⟨16, false⟩ => return .subWidth .low4 (← gpr d) (← gpr n)
+  | .movWide .movZ true (.x d) ⟨128, 0⟩ => return .c128 (← gpr d)
   | .aluRRR .orrNot false (.x d) .xzr (.x n) => return .compl (← gpr d) (← gpr n)
   | .aluRRR op w (.x d) (.x n) (.x m) => return .shift (← Op.ofAlu op) w (← gpr d) (← gpr n) (← gpr m)
   | .shiftImm .lsl true (.x d) (.x n) 1 => return .fixed .shl1 (← gpr d) (← gpr n)
@@ -159,7 +191,11 @@ def Ins.effect (s : Arm.ArmState) : Ins → Effect (BitVec 64)
   | .mask m d n => .write d (m.eval (xreg n s))
   | .extend op d n => .write d (op.eval (xreg n s))
   | .compl d n => .write d (complWord (xreg n s))
-  | .bor d n m => .write d (xreg n s ||| xreg m s)
+  | .bor w d n m => .write d (orWord w (xreg n s) (xreg m s))
+  | .ror w d n m => .write d (rorWord w (xreg n s) (xreg m s))
+  | .sub w d n m => .write d (subWord w (n.eval s) (xreg m s))
+  | .subWidth m d n => .write d (subWord false (xreg n s) (widthWord m))
+  | .c128 d => .write d 128
   | .test6 n => .test6 (xreg n s)
   | .select d n m => .write d (if neqFlag s then n.eval s else m.eval s)
 

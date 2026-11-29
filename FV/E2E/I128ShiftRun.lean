@@ -16,11 +16,12 @@ private theorem step_linear (env : Clif.Env) (p : Clif.Program) (cs : Clif.State
   rw [Clif.step_inst env p cs ⟨[id], i⟩ rest body hc hi, ev]
   rfl
 
-private theorem eval_shift (op : Op) {cs : Clif.State} {x y : Nat} {a b : Clif.Val}
+private theorem eval_shift (op : SourceOp) {cs : Clif.State} {x y : Nat} {a b : Clif.Val}
     (ha : cs.frame.regs x = some a) (hb : cs.frame.regs y = some b) :
     Clif.evalInst cs.frame cs.mem (.binary op.clif a.ty x y) =
       .ok ([⟨a.ty, op.eval a.bits b.bits⟩], cs.mem) := by
-  have hs : op.clif.isShift = true := by cases op <;> rfl
+  have hs : op.clif.isShift = true := by
+    cases op with | shift op => cases op <;> rfl | rotate left => cases left <;> rfl
   simp [Clif.evalInst, Clif.Frame.get, Clif.Frame.getAs, ha, hb, Clif.Res.ofOption,
     Clif.Val.as?, hs, op.eval_clif, bind, Clif.Res.bind, pure]
 
@@ -42,7 +43,7 @@ private theorem step_return (env : Clif.Env) (p : Clif.Program)
   exact congrArg Clif.Mem.leave (by cases cs.mem; simp)
 
 private theorem run_shift (env : Clif.Env) (p : Clif.Program) (fuel : Nat) {cs : Clif.State}
-    {op : Op} {x y d : Nat} {a b : Clif.Val}
+    {op : SourceOp} {x y d : Nat} {a b : Clif.Val}
     (ha : cs.frame.regs x = some a) (hb : cs.frame.regs y = some b)
     (body : cs.frame.body = [⟨[d], .binary op.clif a.ty x y⟩])
     (ret : cs.frame.term = .ret [d])
@@ -56,7 +57,7 @@ private theorem run_shift (env : Clif.Env) (p : Clif.Program) (fuel : Nat) {cs :
   exact (Clif.runLoop_succ env p fuel t).trans
     (by rw [step_return env p (cs := t) (Clif.Regs.set_same ..) rfl ret hrt hl hc]; rfl)
 
-/-- The original CLIF execution returns the profile's typed shift, including its exact
+/-- The original CLIF execution returns the profile's typed shift or rotate, including its exact
 ABI amount construction. No legalization or target artifact is assumed. -/
 theorem Source.run {f : Clif.Function} (a : Source f)
     {s : Arm.ArmState} {cs : Clif.State} (entered : ClifEntry f (a.form.arguments s) cs)
@@ -81,6 +82,16 @@ theorem Source.run {f : Clif.Function} (a : Source f)
     have neq : a.lhs ≠ a.rhs := fun eq => (List.nodup_cons.mp hd').1 (by simp [eq])
     let v := pairVal (xreg 1 s) (xreg 0 s)
     let n := gprVal w.ty 2 s
+    have r : cs.frame.regs = (Clif.Regs.empty.set a.lhs v).set a.rhs n :=
+      (Option.some.inj (by simpa [he, Form.params, Form.arguments, Clif.Regs.setMany] using hregs)).symm
+    exact run_shift env p fuel (x := a.lhs) (y := a.rhs) (d := a.dst) (a := v) (b := n)
+      (by simp [r, Clif.Regs.set, neq]) (by simp [r, Clif.Regs.set]) h ht hr hs entered.callers
+  | widePair =>
+    rw [he] at h hr
+    have hd' : [a.lhs, a.rhs, a.dst].Nodup := by simpa [he, Form.ids] using hd
+    have neq : a.lhs ≠ a.rhs := fun eq => (List.nodup_cons.mp hd').1 (by simp [eq])
+    let v := pairVal (xreg 1 s) (xreg 0 s)
+    let n := pairVal (xreg 3 s) (xreg 2 s)
     have r : cs.frame.regs = (Clif.Regs.empty.set a.lhs v).set a.rhs n :=
       (Option.some.inj (by simpa [he, Form.params, Form.arguments, Clif.Regs.setMany] using hregs)).symm
     exact run_shift env p fuel (x := a.lhs) (y := a.rhs) (d := a.dst) (a := v) (b := n)

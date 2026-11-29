@@ -494,6 +494,19 @@ class StockIntegrationTests(unittest.TestCase):
                     f = row["variants"][0]["functions_compared"][position]
                     self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_native_i128_rotates_match_stock(self):
+        cases = {"isa/aarch64/shift-rotate.clif": (0, 5),
+                 "runtests/i128-rotate.clif": range(12),
+                 "runtests/rotl.clif": range(16, 20),
+                 "runtests/rotr.clif": range(16, 20)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")

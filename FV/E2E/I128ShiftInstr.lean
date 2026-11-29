@@ -29,6 +29,12 @@ private theorem Src.enc (a : Src) : a.reg.encZR = .ok a.bits := by
 private theorem Src.read (a : Src) (s : Arm.ArmState) : Arm.read_gpr_zr 64 a.bits s = a.eval s := by
   cases a with | none => rfl | some a => simpa [Src.bits, Src.eval] using a.read 64 s
 
+private theorem Src.readWidth (a : Src) (w : Nat) (s : Arm.ArmState) :
+    Arm.read_gpr_zr w a.bits s = (a.eval s).setWidth w := by
+  cases a with
+  | none => simp [Src.bits, Src.eval, Arm.read_gpr_zr]
+  | some a => exact a.read w s
+
 private theorem pc_comm (d : Gpr) (v pc : BitVec 64) (s : Arm.ArmState) :
     Arm.w (.GPR d.bits) v (Arm.w .PC pc s) = Arm.w .PC pc (Arm.w (.GPR d.bits) v s) :=
   Arm.w_of_w_commute (by simp)
@@ -72,18 +78,23 @@ private theorem exec_var (op : Op) (w : Bool) (d n m : Gpr) (env : Env) (s : Arm
         shiftWord, Op.eval, Op.shift, Sz, b1] <;>
       (first | rw [shift_amount32] | rw [shift_amount64]) <;> rfl
 
-private theorem exec_bor (d n m : Gpr) (env : Env) (s : Arm.ArmState) :
-    ∃ a, (Ins.bor d n m).asm.toArmInst env = .ok a ∧
-      Arm.exec_inst a s = ((Ins.bor d n m).effect s).step s := by
+private theorem zeroShift {w : Nat} (x : BitVec w) : Arm.shift_reg x (Arm.decode_shift 0#2) 0#6 = x := by
+  change x <<< (0 : Nat) = x
+  exact BitVec.shiftLeft_zero x
+
+private theorem exec_bor (w : Bool) (d n m : Gpr) (env : Env) (s : Arm.ArmState) :
+    ∃ a, (Ins.bor w d n m).asm.toArmInst env = .ok a ∧
+      Arm.exec_inst a s = ((Ins.bor w d n m).effect s).step s := by
   let i : Arm.Logical_shifted_reg_cls :=
-    { sf := 1, opc := 1, shift := 0, N := 0, Rm := m.bits, imm6 := 0, Rn := n.bits, Rd := d.bits }
+    { sf := b1 w, opc := 1, shift := 0, N := 0, Rm := m.bits, imm6 := 0, Rn := n.bits, Rd := d.bits }
   refine ⟨.DPR (.Logical_shifted_reg i), ?_, ?_⟩
   · simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, m.enc, i,
       ALUOp.addSub?, ALUOp.logic?, bind, Except.bind, pure, Except.pure] <;> rfl
   · change Arm.DPR.exec_logical_shifted_reg i s = _
-    simp (config := {decide := true}) [Arm.DPR.exec_logical_shifted_reg, i, Arm.shift_reg,
-      Arm.decode_shift, Arm.DPR.decode_op, Arm.DPR.exec_logical_shifted_reg_op, Arm.write_gpr_zr,
-      Arm.write_gpr, Arm.write_pc, Arm.read_pc, d.neZr, Gpr.read, pc_comm, Ins.effect, Effect.step]
+    cases w <;> simp (config := {decide := true}) [Arm.DPR.exec_logical_shifted_reg, i, zeroShift,
+      Arm.DPR.decode_op, Arm.DPR.exec_logical_shifted_reg_op, Arm.write_gpr_zr,
+      Arm.write_gpr, Arm.write_pc, Arm.read_pc, d.neZr, Gpr.read, pc_comm, Ins.effect, Effect.step,
+      orWord, Sz, b1] <;> rfl
 
 private theorem exec_compl (d n : Gpr) (env : Env) (s : Arm.ArmState) :
     ∃ a, (Ins.compl d n).asm.toArmInst env = .ok a ∧
@@ -226,6 +237,58 @@ private theorem exec_fixed (op : Fixed) (d n : Gpr) (env : Env) (s : Arm.ArmStat
     simp [Arm.write_gpr_zr, Arm.write_gpr, Arm.write_pc, Arm.read_pc, d.neZr,
       Gpr.read, Ins.effect, Effect.step, h]
 
+private theorem exec_ror (w : Bool) (d n m : Gpr) (env : Env) (s : Arm.ArmState) :
+    ∃ a, (Ins.ror w d n m).asm.toArmInst env = .ok a ∧
+      Arm.exec_inst a s = ((Ins.ror w d n m).effect s).step s := by
+  let j : Arm.Data_processing_two_source_cls :=
+    { sf := b1 w, S := 0, opcode := 11, Rm := m.bits, Rn := n.bits, Rd := d.bits }
+  refine ⟨.DPR (.Data_processing_two_source j), ?_, ?_⟩
+  · simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, m.enc, j,
+      ALUOp.addSub?, ALUOp.logic?, bind, Except.bind, pure, Except.pure] <;> rfl
+  · change Arm.DPR.exec_data_processing_two_source j s = _
+    cases w <;>
+      simp (config := {decide := true}) [Arm.DPR.exec_data_processing_two_source, j,
+        Arm.DPR.exec_data_processing_shift, Arm.shift_reg, Arm.decode_shift, Arm.read_pc,
+        Arm.write_pc, Arm.write_gpr_zr, Arm.write_gpr, d.neZr, Gpr.read, Ins.effect, Effect.step,
+        rorWord, Sz, b1] <;>
+      (first | rw [shift_amount32] | rw [shift_amount64]) <;> simp
+
+private theorem exec_sub (w : Bool) (d : Gpr) (n : Src) (m : Gpr) (env : Env) (s : Arm.ArmState) :
+    ∃ a, (Ins.sub w d n m).asm.toArmInst env = .ok a ∧
+      Arm.exec_inst a s = ((Ins.sub w d n m).effect s).step s := by
+  let j : Arm.Add_sub_shifted_reg_cls :=
+    { sf := b1 w, op := 1, S := 0, shift := 0, imm6 := 0, Rm := m.bits, Rn := n.bits, Rd := d.bits }
+  refine ⟨.DPR (.Add_sub_shifted_reg j), ?_, ?_⟩
+  · simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.enc, n.enc, m.enc, j,
+      ALUOp.addSub?, bind, Except.bind, pure, Except.pure] <;> rfl
+  · change Arm.DPR.exec_add_sub_shifted_reg j s = _
+    cases w <;>
+      simp (config := {decide := true}) [Arm.DPR.exec_add_sub_shifted_reg, j, zeroShift,
+        Arm.read_pc, Arm.write_pc, Arm.write_gpr_zr, Arm.write_gpr, d.neZr, Src.readWidth,
+        Gpr.read, pc_comm, Ins.effect, Effect.step, subWord, Sz, b1]
+    · exact congrArg (fun v : BitVec 32 =>
+        Arm.w .PC (Arm.r .PC s + 4) (Arm.w (.GPR d.bits) (v.setWidth 64) s)) (awc_sub _ _)
+    · exact congrArg (fun v : BitVec 64 =>
+        Arm.w .PC (Arm.r .PC s + 4) (Arm.w (.GPR d.bits) v s)) (awc_sub _ _)
+
+private theorem exec_subWidth (m : Mask) (d n : Gpr) (env : Env) (s : Arm.ArmState) :
+    ∃ a, (Ins.subWidth m d n).asm.toArmInst env = .ok a ∧
+      Arm.exec_inst a s = ((Ins.subWidth m d n).effect s).step s := by
+  let k := BitVec.ofNat 12 (2 ^ m.bits)
+  let j : Arm.Add_sub_imm_cls :=
+    { sf := 0, op := 1, S := 0, sh := 0, imm12 := k, Rn := n.bits, Rd := d.bits }
+  refine ⟨.DPI (.Add_sub_imm j), ?_, ?_⟩
+  · cases m <;>
+      simp [Ins.asm, Insn.toArmInst, Insn.armFields, d.encSp, n.encSp, j, k, Mask.bits,
+        ALUOp.addSub?, uField, bind, Except.bind, pure, Except.pure] <;> rfl
+  · change Arm.DPI.exec_add_sub_imm j s = _
+    have c : (~~~(0#52 ++ k)).setWidth 32 = ~~~((widthWord m).setWidth 32) := by
+      cases m <;> decide
+    have hr : Arm.read_gpr 32 n.bits s = (xreg n s).setWidth 32 := rfl
+    simp (config := {decide := true}) [Arm.DPI.exec_add_sub_imm, j, hr, c, awc_sub, Arm.read_pc,
+      Arm.write_pc, Arm.write_gpr_zr, Arm.write_gpr, d.neZr, pc_comm, Ins.effect, Effect.step,
+      subWord, Sz, BitVec.zeroExtend] <;> rfl
+
 theorem Ins.exec (i : Ins) (env : Env) (s : Arm.ArmState) :
     ∃ a, i.asm.toArmInst env = .ok a ∧ Arm.exec_inst a s = (i.effect s).step s := by
   cases i with
@@ -234,7 +297,11 @@ theorem Ins.exec (i : Ins) (env : Env) (s : Arm.ArmState) :
   | mask op d n => exact exec_mask op d n env s
   | extend op d n => exact exec_ext op d n env s
   | compl d n => exact exec_compl d n env s
-  | bor d n m => exact exec_bor d n m env s
+  | bor w d n m => exact exec_bor w d n m env s
+  | ror w d n m => exact exec_ror w d n m env s
+  | sub w d n m => exact exec_sub w d n m env s
+  | subWidth m d n => exact exec_subWidth m d n env s
+  | c128 d => exact exec_movz env d.bound (by decide : 128 < 2 ^ 16) s
   | test6 n => exact exec_test6 n env s
   | select d n m => exact exec_select d n m env s
 
