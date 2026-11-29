@@ -22,6 +22,7 @@ import FV.E2E.I128LogicLeaf
 import FV.E2E.I128CountLeaf
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
+import FV.E2E.ProbeOffMemFinal
 import FVTest.Backend.FnVerdict
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
@@ -655,7 +656,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let recs ← records.get
   let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
   let rs0 ← rejected.get
-  let probePatches : List (String × FnAsm) := match proved with
+  let probePatches : List (String × (FnAsm × String)) := match proved with
     | some c =>
       if c.unwind || !o.deadCleanup || mid.isSome then [] else
         fa.funcs.filterMap fun a => do
@@ -666,14 +667,17 @@ def runCore (input output : String) (o : Opts) (src : String)
           let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
           guard (f == g)
           let (vcp, rf, _, _) ← allocRecord n
-          let patch ← (Backend.ProbeOff.compileAddr f a.k rf).toOption
-          guard ((StockConfig.probeSetting c (probeTotal patch.af.frameSize .leaf)).toOption == some false)
-          guard ((StockConfig.admit c (clif n) vcp patch.af).isOk)
-          pure (n, patch.asm)
+          let (af, asm, thm) ← match Backend.ProbeOff.compileAddr f a.k rf with
+            | .ok patch => some (patch.af, patch.asm, "Backend.ProbeOff.backend_correct_probe_off_addr")
+            | .error _ => (Backend.ProbeOff.compileMem f a.k rf).toOption.map fun patch =>
+                (patch.af, patch.asm, "Backend.ProbeOff.backend_correct_probe_off_mem")
+          guard ((StockConfig.probeSetting c (probeTotal af.frameSize .leaf)).toOption == some false)
+          guard ((StockConfig.admit c (clif n) vcp af).isOk)
+          pure (n, (asm, thm))
     | none => []
   let rs0 := rs0.filter fun (n, _) => (probePatches.lookup n).isNone
   let fa := if probePatches.isEmpty then fa else
-    { fa with funcs := fa.funcs.map fun a => (probePatches.lookup a.name).getD a }
+    { fa with funcs := fa.funcs.map fun a => ((probePatches.lookup a.name).map (·.1)).getD a }
   let spPatches : List (String × FnAsm) :=
     if proved.isNone || !o.deadCleanup || mid.isSome then [] else
       fa.funcs.filterMap fun a => do
@@ -866,9 +870,9 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if let some thm := coveredNative.lookup name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson thm)]
-      else if (probePatches.lookup name).isSome then
+      else if let some (_, thm) := probePatches.lookup name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
-          ("theorem", Lean.toJson "Backend.ProbeOff.backend_correct_probe_off_addr")]
+          ("theorem", Lean.toJson thm)]
       else if (spPatches.lookup name).isSome then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson "Backend.IncomingArgSp.backend_correct_incoming_arg_sp")]

@@ -32,23 +32,26 @@ def ReadOnlyBody (before after : Arm.ArmState) : Prop :=
   spOf after = spOf before ∧ after.mem = before.mem ∧
   ∀ f, f ≠ .PC → f ≠ .GPR 0#5 → f ≠ .GPR 16#5 → Arm.r f after = Arm.r f before
 
-/-- Execute a straight-line probe-off artifact, including the epilogue's return. Besides the
-ABI restoration, the result exposes the body result in x0 and every byte outside the frame
-record. The body proof is modular; no assumptions about the whole machine's run are used. -/
-theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
+/-- Execute the actual framed artifact. The body may change memory away from the frame record;
+the epilogue restores the ABI and preserves that change. -/
+theorem leaf_run_effect {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
     {base ra : BitVec 64} {s : Arm.ArmState} {size : Nat} {l : Lbl} {body : List Line}
-    {post : Arm.ArmState → BitVec 64}
+    {post : Arm.ArmState → BitVec 64} {postMem : Arm.ArmState → BitVec 64 → BitVec 8}
     (hl : fa.layout = .ok fb) (hshape : fa.lines.toList = .label l :: leafLines size body)
     (hent : AbiEntry fb base ra s) (hroom : size + 16 ≤ (spOf s).toNat) (hal : size % 16 = 0)
     (hBodyLines : ∀ ln ∈ body, ∃ i tr, ln = .ins i tr ∧ i.hooked = false)
     (hBody : ∀ env u, Arm.CheckSPAlignment u →
-      ∃ v, StepsOk env body u v ∧ ReadOnlyBody u v ∧ xreg 0 v = post u) :
+      spOf u = spOf s - 16#64 - BitVec.ofNat 64 size →
+      ∃ v, StepsOk env body u v ∧ spOf v = spOf u ∧
+        (∀ f, f ≠ .PC → f ≠ .GPR 0#5 → f ≠ .GPR 16#5 → Arm.r f v = Arm.r f u) ∧
+        (∀ j < 16, v.mem (spOf s - 16#64 + BitVec.ofNat 64 j) =
+          u.mem (spOf s - 16#64 + BitVec.ofNat 64 j)) ∧
+        xreg 0 v = post u ∧ v.mem = postMem u) :
     ∃ n, ArmRet ra s (runX (ArmStepX X H fa) n s) ∧
-      (∃ u, spOf u = spOf s - 16#64 - BitVec.ofNat 64 size ∧
+      ∃ u, spOf u = spOf s - 16#64 - BitVec.ofNat 64 size ∧ xreg 0 u = xreg 0 s ∧
         (∀ a, (∀ j < 16, a ≠ spOf s - 16#64 + BitVec.ofNat 64 j) → u.mem a = s.mem a) ∧
-        xreg 0 (runX (ArmStepX X H fa) n s) = post u) ∧
-      ∀ a, (∀ j < 16, a ≠ spOf s - 16#64 + BitVec.ofNat 64 j) →
-        (runX (ArmStepX X H fa) n s).mem a = s.mem a := by
+        xreg 0 (runX (ArmStepX X H fa) n s) = post u ∧
+        (runX (ArmStepX X H fa) n s).mem = postMem u := by
   obtain ⟨lm, hm⟩ := FnAsm.layout_labelOffsets hl
   have hfit : 4 * fb.words.size ≤ 2 ^ 64 := by have := hent.fits; omega
   have hs : size < 2 ^ 64 := by have := (spOf s).isLt; omega
@@ -63,8 +66,8 @@ theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
   have huAlign : Arm.CheckSPAlignment u := by
     rw [checkSP_iff, hsp]
     exact aligned_sub (aligned_sub hent.spAligned (n := 16) (by decide) (by decide)) hal hs
-  obtain ⟨v, hb, ⟨hvSp, hvMem, hvFields⟩, hvOut⟩ := hBody
-    {env with pc := env.pc + 4 * p.length} u huAlign
+  obtain ⟨v, hb, hvSp, hvFields, hvRecord, hvOut, hvMem⟩ := hBody
+    {env with pc := env.pc + 4 * p.length} u huAlign hsp
   have hEAlign : (spOf v + BitVec.ofNat 64 (size - clobberBytes [])).toNat % 16 = 0 := by
     have he : clobberBytes [] = 0 := rfl
     rw [he, Nat.sub_zero, hvSp, hsp, show ∀ t z : BitVec 64, t - z + z = t by intro; bv_omega]
@@ -114,7 +117,7 @@ theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
     rw [run_eq, iterN_one_succ, hRun, hstep, hexe]
   have hRestore : Arm.read_mem_bytes 16 (spOf v + BitVec.ofNat 64 size) v = xreg 30 s ++ xreg 29 s := by
     rw [hvSp, hsp, show ∀ t z : BitVec 64, t - z + z = t by intro; bv_omega]
-    exact (read_mem_bytes_congr 16 _ (fun a _ => congrFun hvMem _)).trans huPair
+    exact (read_mem_bytes_congr 16 _ (fun j hj => hvRecord j hj)).trans huPair
   have hw0 : xreg 0 w = xreg 0 v := hwFields _ (by decide) (by decide) (by decide) (by decide)
     (by decide) (by simp)
   have hkFields : ∀ f, f ≠ .PC → f ≠ .GPR 0#5 → f ≠ .GPR 29#5 → f ≠ .GPR 30#5 →
@@ -122,11 +125,8 @@ theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
     intro f hpc h0 h29 h30 h31 h16 h17
     exact (hwFields f hpc h29 h30 h31 h16 (by simp)).trans
       ((hvFields f hpc h0 h16).trans (huFields f hpc h29 h31 h16 h17))
-  have hMem : ∀ a, (∀ j < 16, a ≠ spOf s - 16#64 + BitVec.ofNat 64 j) → w.mem a = s.mem a := by
-    intro a h
-    rw [hwMem, hvMem]
-    exact huMem a h
-  refine ⟨pre.length + 1, ?_, ⟨u, hsp, fun a h => huMem a h, ?_⟩, ?_⟩
+  refine ⟨pre.length + 1, ?_, ⟨u, hsp, huFields _ (by decide) (by decide) (by decide)
+    (by decide) (by decide), fun a h => huMem a h, ?_, ?_⟩⟩
   · rw [hfinal]
     refine ⟨by rw [Arm.r_of_w_same, hwLr, hRestore, BitVec.extractLsb'_append_eq_left]; exact hent.lr,
       by rw [Arm.r_of_w_different (by decide)]; exact hAll.err.1.trans hent.err, ?_, ?_, ?_⟩
@@ -153,9 +153,28 @@ theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
       rw [Arm.r_of_w_different (by simp), hkFields] <;> simp
   · rw [hfinal]
     simpa [xreg, Arm.r_of_w_different] using hw0.trans hvOut
-  · intro a ha
-    rw [hfinal, Arm.ArmState.mem_w_eq_mem]
-    exact hMem a ha
+  · rw [hfinal, Arm.ArmState.mem_w_eq_mem, hwMem, hvMem]
+
+/-- Read-only specialization: the body and epilogue preserve all bytes outside the frame record. -/
+theorem leaf_run {fa : FnAsm} {fb : FnBin} {X : ExtSem} {H : ArmHooks}
+    {base ra : BitVec 64} {s : Arm.ArmState} {size : Nat} {l : Lbl} {body : List Line}
+    {post : Arm.ArmState → BitVec 64}
+    (hl : fa.layout = .ok fb) (hshape : fa.lines.toList = .label l :: leafLines size body)
+    (hent : AbiEntry fb base ra s) (hroom : size + 16 ≤ (spOf s).toNat) (hal : size % 16 = 0)
+    (hBodyLines : ∀ ln ∈ body, ∃ i tr, ln = .ins i tr ∧ i.hooked = false)
+    (hBody : ∀ env u, Arm.CheckSPAlignment u →
+      ∃ v, StepsOk env body u v ∧ ReadOnlyBody u v ∧ xreg 0 v = post u) :
+    ∃ n, ArmRet ra s (runX (ArmStepX X H fa) n s) ∧
+      (∃ u, spOf u = spOf s - 16#64 - BitVec.ofNat 64 size ∧
+        (∀ a, (∀ j < 16, a ≠ spOf s - 16#64 + BitVec.ofNat 64 j) → u.mem a = s.mem a) ∧
+        xreg 0 (runX (ArmStepX X H fa) n s) = post u) ∧
+      ∀ a, (∀ j < 16, a ≠ spOf s - 16#64 + BitVec.ofNat 64 j) →
+        (runX (ArmStepX X H fa) n s).mem a = s.mem a := by
+  obtain ⟨n, hr, u, hsp, _, hm, hx, hf⟩ := leaf_run_effect (X := X) (H := H) (post := post)
+    (postMem := (·.mem)) hl hshape hent hroom hal hBodyLines fun env u hAlign _ => by
+      obtain ⟨v, he, ⟨hs, hm, hf⟩, hx⟩ := hBody env u hAlign
+      exact ⟨v, he, hs, hf, fun _ _ => congrFun hm _, hx, hm⟩
+  exact ⟨n, hr, ⟨u, hsp, hm, hx⟩, fun a ha => (congrFun hf a).trans (hm _ ha)⟩
 
 /-- A one-word leaf body that returns the start of its stack slots. -/
 def addrBody : List Line := [.ins (.mov true (.x 0) .sp)]

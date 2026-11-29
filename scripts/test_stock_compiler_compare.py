@@ -450,13 +450,18 @@ class StockIntegrationTests(unittest.TestCase):
                 f = row["variants"][0]["functions_compared"][position]
                 self.assertTrue(f["proved"]["honest"], f)
 
-    def test_proved_settings_probe_off_stack_address_matches_stock(self):
+    def test_proved_settings_probe_off_stack_leaves_match_stock(self):
+        cases = {"isa/aarch64/stack.clif": ("%stack_addr_big", "%stack_load_big", "%stack_store_big"),
+                 "runtests/inline-probestack.clif": ("%probe_unroll",),
+                 "runtests/stack.clif": ("%huge_slots",)}
         with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
-            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/stack.clif", Path(temp),
-                              self.env, self.exporter, True)
-            functions = {f["name"]: f["proved"] for v in row["variants"]
-                         for f in v["functions_compared"]}
-            self.assertTrue(functions["%stack_addr_big"]["honest"], functions["%stack_addr_big"])
+            for i, (path, names) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                functions = {f["name"]: f["proved"] for v in row["variants"]
+                             for f in v["functions_compared"]}
+                for name in names:
+                    self.assertTrue(functions[name]["honest"], functions[name])
 
     def test_proved_settings_native_i128_counts_match_stock(self):
         with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
