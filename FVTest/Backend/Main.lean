@@ -22,6 +22,9 @@ import FV.E2E.I128LogicLeaf
 import FV.E2E.I128CountLeaf
 import FV.E2E.I128ShiftLeaf
 import FV.E2E.I128StackFinal
+import FV.E2E.I128Cmp
+import FV.E2E.I128CmpBranch
+import FV.E2E.I128CmpImm
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
@@ -578,6 +581,9 @@ def runCore (input output : String) (o : Opts) (src : String)
   let logicTheorem := "E2E.I128Logic.backend_correct_i128_logic_leaf"
   let countTheorem := "E2E.I128Count.backend_correct_i128_count_leaf"
   let shiftTheorem := "E2E.I128Shift.backend_correct_i128_shift_leaf"
+  let cmpTheorem := "E2E.I128Cmp.backend_correct_i128_cmp"
+  let cmpBranchTheorem := "E2E.I128CmpBranch.backend_correct_i128_cmp_branch"
+  let cmpImmTheorem := "E2E.I128CmpImm.backend_correct_i128_cmp_imm"
   let stackTheorem := "E2E.I128Stack.backend_correct_i128_stack"
   let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
@@ -592,6 +598,9 @@ def runCore (input output : String) (o : Opts) (src : String)
         some logicTheorem
       else if (E2E.I128Count.checkSource f).isSome then some countTheorem
       else if (E2E.I128Shift.checkSource f).isSome then some shiftTheorem
+      else if (E2E.I128Cmp.checkSource f).isSome then some cmpTheorem
+      else if (E2E.I128CmpBranch.checkSource f).isSome then some cmpBranchTheorem
+      else if (E2E.I128CmpImm.checkSource f).isSome then some cmpImmTheorem
       else if proved.any (fun c => !c.probestack && !c.unwind) &&
           (E2E.I128Stack.checkSource f).isSome then some stackTheorem
       else none
@@ -733,6 +742,12 @@ def runCore (input output : String) (o : Opts) (src : String)
             (E2E.I128Count.check f a).isSome then pure (p.name, countTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == shiftTheorem) &&
             (E2E.I128Shift.check f a).isSome then pure (p.name, shiftTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpTheorem) &&
+            (E2E.I128Cmp.check f a).isSome then pure (p.name, cmpTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpBranchTheorem) &&
+            (E2E.I128CmpBranch.check f a).isSome then pure (p.name, cmpBranchTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpImmTheorem) &&
+            (E2E.I128CmpImm.check f a).isSome then pure (p.name, cmpImmTheorem)
         else none
   let fa := { fa with unverified := fa.unverified.filter fun (n, _) =>
     !coveredFma.contains n && (coveredNative.lookup n).isNone }
