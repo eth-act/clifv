@@ -529,6 +529,22 @@ class StockIntegrationTests(unittest.TestCase):
                     f = row["variants"][0]["functions_compared"][position]
                     self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_native_i128_masks_and_selects_match_stock(self):
+        ordinary = (4, 9, 14, *range(19, 25), 54)
+        cases = {"isa/aarch64/bmask.clif": range(16, 25),
+                 "runtests/i128-bmask.clif": range(9),
+                 "isa/aarch64/condops.clif": (*ordinary, 29, 34, 39, 44, 49),
+                 "isa/aarch64/condops-with-csdb.clif": ordinary,
+                 "runtests/i128-select.clif": (0, 2),
+                 "runtests/selectif-spectre-guard.clif": (4, 9, 14, 25)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")

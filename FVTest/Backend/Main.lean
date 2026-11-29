@@ -25,6 +25,8 @@ import FV.E2E.I128ArithLeaf
 import FV.E2E.I128StackFinal
 import FV.E2E.I128Cmp
 import FV.E2E.I128CmpBranch
+import FV.E2E.I128Bmask
+import FV.E2E.I128Select
 import FV.E2E.I128CmpImm
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
@@ -583,6 +585,8 @@ def runCore (input output : String) (o : Opts) (src : String)
   let countTheorem := "E2E.I128Count.backend_correct_i128_count_leaf"
   let shiftTheorem := "E2E.I128Shift.backend_correct_i128_shift_leaf"
   let arithTheorem := "E2E.I128Arith.backend_correct_i128_arith_leaf"
+  let maskTheorem := "E2E.I128Bmask.backend_correct_i128_bmask"
+  let selectTheorem := "E2E.I128Select.backend_correct_i128_select"
   let cmpTheorem := "E2E.I128Cmp.backend_correct_i128_cmp"
   let cmpBranchTheorem := "E2E.I128CmpBranch.backend_correct_i128_cmp_branch"
   let cmpImmTheorem := "E2E.I128CmpImm.backend_correct_i128_cmp_imm"
@@ -601,6 +605,8 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if (E2E.I128Count.checkSource f).isSome then some countTheorem
       else if (E2E.I128Shift.checkSource f).isSome then some shiftTheorem
       else if (E2E.I128Arith.checkSource f).isSome then some arithTheorem
+      else if (E2E.I128Bmask.checkSource f).isSome then some maskTheorem
+      else if proved.any (fun c => (E2E.I128Select.checkSource c.csdb f).isSome) then some selectTheorem
       else if (E2E.I128Cmp.checkSource f).isSome then some cmpTheorem
       else if (E2E.I128CmpBranch.checkSource f).isSome then some cmpBranchTheorem
       else if (E2E.I128CmpImm.checkSource f).isSome then some cmpImmTheorem
@@ -747,6 +753,11 @@ def runCore (input output : String) (o : Opts) (src : String)
             (E2E.I128Shift.check f a).isSome then pure (p.name, shiftTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == arithTheorem) &&
             (E2E.I128Arith.check f a).isSome then pure (p.name, arithTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == maskTheorem) &&
+            (E2E.I128Bmask.check f a).isSome then pure (p.name, maskTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == selectTheorem) &&
+            proved.any (fun c => (E2E.I128Select.check c.csdb f a).isSome) then
+          pure (p.name, selectTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == cmpTheorem) &&
             (E2E.I128Cmp.check f a).isSome then pure (p.name, cmpTheorem)
         else if (nativeLeaves.lookup p.name).any (·.2 == cmpBranchTheorem) &&

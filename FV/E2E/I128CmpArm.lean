@@ -26,7 +26,7 @@ theorem stepsOne {env : Env} {i : Insn} {a : Arm.ArmInst} {s u : Arm.ArmState}
   rw [← he] at hp herr ⊢
   exact steps_cons hi hp herr (Arm.ProgKeep.exec_inst_program _ _) rfl
 
-private def withFlags (s : Arm.ArmState) (p : Arm.PState) : Arm.ArmState := Arm.write_pstate p (nextPC s s)
+def withFlags (s : Arm.ArmState) (p : Arm.PState) : Arm.ArmState := Arm.write_pstate p (nextPC s s)
 
 private theorem flags_keep {f : Arm.StateField} (h : ∀ b, f ≠ .FLAG b) (p : Arm.PState) (s : Arm.ArmState) :
     Arm.r f (Arm.write_pstate p s) = Arm.r f s := by
@@ -43,12 +43,12 @@ private theorem flags_pc (s : Arm.ArmState) (p : Arm.PState) :
     Arm.w_of_w_commute (fld1 := .PC) (fld2 := .FLAG _) (by simp),
     Arm.w_of_w_commute (fld1 := .PC) (fld2 := .FLAG _) (by simp)]
 
-private theorem keeps_flags (s : Arm.ArmState) (p : Arm.PState) : Keeps s (withFlags s p) := by
+theorem keeps_flags (s : Arm.ArmState) (p : Arm.PState) : Keeps s (withFlags s p) := by
   refine ⟨?_, fun f hp hb _ => ?_⟩
   · simp [withFlags, nextPC, Arm.write_pstate, Arm.ArmState.mem_w_eq_mem]
   · simp [withFlags, flags_keep hb, nextPC, Arm.r_of_w_different hp]
 
-private theorem flags_reg (s : Arm.ArmState) (p : Arm.PState) (r : Gpr) :
+theorem flags_reg (s : Arm.ArmState) (p : Arm.PState) (r : Gpr) :
     xreg r.val (withFlags s p) = xreg r.val s := by
   simp [withFlags, nextPC, xreg, flags_keep, Arm.r_of_w_different]
 
@@ -117,8 +117,9 @@ private theorem ccmp_run (env : Env) (x y : Gpr) (s : Arm.ArmState) :
   · simp [withFlags, nextPC, flags_keep, Arm.r_of_w_different]
 
 /-- The actual two instructions preserve all GP inputs and compute the specified flags. -/
-theorem flags_steps (env : Env) (eq : Bool) (r : Registers) (s : Arm.ArmState) :
+theorem flags_steps_preserve (env : Env) (eq : Bool) (r : Registers) (s : Arm.ArmState) :
     ∃ t, StepsOk env (flagsCode eq r) s t ∧ Keeps s t ∧
+      (∀ g : Gpr, xreg g.val t = xreg g.val s) ∧
       ∀ c, Arm.ConditionHolds c t = condOn c (finalFlags eq
         (xreg r.xl.val s) (xreg r.xh.val s) (xreg r.yl.val s) (xreg r.yh.val s)) := by
   let ps := cmpFlags (xreg r.xl.val s) (xreg r.yl.val s)
@@ -135,7 +136,15 @@ theorem flags_steps (env : Env) (eq : Bool) (r : Registers) (s : Arm.ArmState) :
         show xreg r.yh.val u = xreg r.yh.val s from flags_reg s ps r.yh, hC] at he
       exact he
   exact ⟨withFlags u qs, StepsOk.append (sub_run env r.xl r.yl s) h,
-    (keeps_flags s ps).trans (keeps_flags u qs), fun c => conditionHolds_write_pstate c qs _⟩
+    (keeps_flags s ps).trans (keeps_flags u qs), fun g => (flags_reg u qs g).trans (flags_reg s ps g),
+    fun c => conditionHolds_write_pstate c qs _⟩
+
+theorem flags_steps (env : Env) (eq : Bool) (r : Registers) (s : Arm.ArmState) :
+    ∃ t, StepsOk env (flagsCode eq r) s t ∧ Keeps s t ∧
+      ∀ c, Arm.ConditionHolds c t = condOn c (finalFlags eq
+        (xreg r.xl.val s) (xreg r.xh.val s) (xreg r.yl.val s) (xreg r.yh.val s)) := by
+  obtain ⟨t, steps, keep, _, conds⟩ := flags_steps_preserve env eq r s
+  exact ⟨t, steps, keep, conds⟩
 
 private def aCset (c : Cond) : Arm.ArmInst := .DPR (.Conditional_select {
   sf := 1, op := 0, S := 0, Rm := 31, cond := c.invert.bits, op2 := 1, Rn := 31, Rd := 0 })
