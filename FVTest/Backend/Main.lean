@@ -15,6 +15,7 @@ import FV.E2E.RegLevelFrameSaved
 import FV.E2E.RegLevelUTry
 import FV.E2E.RegLevelLeafKeep
 import FV.E2E.DeadCleanupPipeline
+import FV.E2E.VmctxLeafFinal
 import FVTest.Backend.FnVerdict
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
@@ -501,6 +502,23 @@ def runCore (input output : String) (o : Opts) (src : String)
   let header := Link.clifHeader src
   let lgc := Opt.ConstPhi.selectFile header lg.file
   let pf := match o.opt with | some c => Opt.optimizeParsedFile c lgc | none => lgc
+  -- This metadata-only rewrite is not composed with other source transformations.
+  let vmctxCandidates : List (String × (Clif.Function × VCode)) :=
+    if proved.isNone || !o.deadCleanup || mid.isSome then [] else
+      pf.funcs.filterMap fun p => do
+        let f ← p.func.toOption
+        let g ← Clif.VmctxLeaf.normalize? f
+        guard ((pf.funcs.filter (·.name == p.name)).length == 1)
+        guard (((source.funcs.find? (·.name == p.name)).bind (·.func.toOption)) == some f)
+        guard (Backend.verifiable g)
+        let raw ← (lowerFunction g).toOption
+        guard (Proof.Driver.lowerCheck g raw)
+        pure (p.name, (g, cleanupStageChecked true g raw))
+  let normalizedFuncs := pf.funcs.map fun (p : Clif.ParsedFunction) =>
+    match vmctxCandidates.lookup p.name with
+    | some (g, _) => { p with func := .ok g }
+    | none => p
+  let pf : Clif.ParsedFile := { pf with funcs := normalizedFuncs }
   -- the compile budget (#1074): functions over it are not compiled (unsupported)
   let overCompile : List (String × String) := pf.funcs.filterMap fun p =>
     p.func.toOption.bind fun f => (overCompileBudget? f).map (p.name, ·)
@@ -532,6 +550,7 @@ def runCore (input output : String) (o : Opts) (src : String)
     if proved.isNone || !o.deadCleanup then [] else
       pfc.funcs.filterMap fun p => do
         let f ← p.func.toOption
+        guard ((vmctxCandidates.lookup p.name).isNone)
         guard (f.blocks.any fun b => b.body.any fun s => Proof.Driver.notrapLoadInst s.inst)
         let g ← (lg.file.funcs.find? (·.name == p.name)).bind (·.func.toOption)
         guard ((pfc.funcs.filter (·.name == p.name)).length == 1)
@@ -542,7 +561,11 @@ def runCore (input output : String) (o : Opts) (src : String)
         let candidate := cleanupStageCheckedWith true true f raw
         guard (removesNotrapLoads (cleanupStageChecked true f raw) candidate)
         pure (p.name, candidate)
-  let notrapUsed ← IO.mkRef (#[] : Array String)
+  let specialCandidates := notrapCandidates.map fun (n, vc) =>
+    (n, (vc, "E2E.backend_correct_final_cleanup_exL (includeNotrap := true)"))
+  let specialCandidates := specialCandidates ++ vmctxCandidates.map fun (n, (_, vc)) =>
+    (n, (vc, "E2E.backend_correct_vmctx_leaf"))
+  let specialUsed ← IO.mkRef (#[] : Array (String × String))
   let allocNone : Array VCode → IO (Array (Except String AFunc)) := fun vcs => do
     -- regalloc2 sees the code as Cranelift's lowering gives it (`CraneliftInput.shape`, #551)
     let byName (n : String) : Option Clif.Function :=
@@ -557,9 +580,10 @@ def runCore (input output : String) (o : Opts) (src : String)
   let allocDefault : Array VCode → IO (Array (Except String AFunc)) := match proved with
     | some c => fun vcs => do
       rejected.set #[]; noFrame.set #[]
-      notrapUsed.set ((vcs.filter fun vc => (notrapCandidates.lookup vc.name).isSome).map (·.name))
-      let vcs := if notrapCandidates.isEmpty then vcs else
-        vcs.map fun vc => (notrapCandidates.lookup vc.name).getD vc
+      specialUsed.set (vcs.filterMap fun vc =>
+        (specialCandidates.lookup vc.name).map fun (_, thm) => (vc.name, thm))
+      let vcs := if specialCandidates.isEmpty then vcs else
+        vcs.map fun vc => ((specialCandidates.lookup vc.name).map (·.1)).getD vc
       StockConfig.admitWith c clif rejected noFrame allocNone vcs
     | none => allocNone
   let fa ← match stock with
@@ -600,13 +624,12 @@ def runCore (input output : String) (o : Opts) (src : String)
   -- With the spill fallback allocation (`AllocChecked` in place of `checkAlloc`), the theorem's
   -- `CompiledCleanupAL` form `E2E.backend_correct_final_cleanup_exL` covers it.
   let nf ← noFrame.get
-  let notrap ← notrapUsed.get
+  let special ← specialUsed.get
   let recs ← records.get
   let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
   let leafTheorem (name : String) :=
     if lg.accepted.contains name then "E2E.backend_correct_legal_wide_cleanup_exL"
     else "backend_correct_final_cleanup_leaf"
-  let notrapTheorem := "E2E.backend_correct_final_cleanup_exL (includeNotrap := true)"
   let legalLeafMiss? (name : String) (rf : RFunc) (a : FnAsm) : Option String := do
     let some f := ((lg.file.funcs.find? (·.name == name)).bind (·.func.toOption))
       | return "missing legalized function"
@@ -639,15 +662,15 @@ def runCore (input output : String) (o : Opts) (src : String)
         else none
       | _, _ => some "missing compilation record"
   let rs0 ← rejected.get
-  let leaves := nf.toList.filter fun p => !notrap.contains p.1 && fa.funcs.any (·.name == p.1) &&
+  let leaves := nf.toList.filter fun p => !special.any (·.1 == p.1) && fa.funcs.any (·.name == p.1) &&
     !fa.unverified.any (·.1 == p.1) && !fa.unvalidated.any (·.1 == p.1) && !rs0.any (·.1 == p.1)
   let outside := leaves.filterMap fun (n, why) => (leafMiss? n).map fun m =>
     (n, s!"{why} outside {leafTheorem n}: {m}")
   let fa := { fa with unverified := fa.unverified ++ outside }
   let coveredLeaves := (leaves.filter fun p => (leafMiss? p.1).isNone).map (·.1)
-  let checkedNotrap := notrap.toList.filter fun n =>
+  let checkedSpecial := special.toList.filter fun (n, _) =>
     !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n) && !rs0.any (·.1 == n)
-  let notrapMiss? (n : String) : Option String :=
+  let specialMiss? (n : String) : Option String :=
     match allocRecord n, fa.funcs.find? (·.name == n) with
     | some (vcp, rf, af, chk), some a =>
       if !(chk || (checkAlloc vcp rf).isOk) then some "allocation check"
@@ -655,10 +678,10 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if nf.any (·.1 == n) then leafMiss? n
       else none
     | _, _ => some "missing compilation record"
-  let notrapOutside := checkedNotrap.filterMap fun n =>
-    (notrapMiss? n).map fun why => (n, s!"outside {notrapTheorem}: {why}")
-  let coveredNotrap := checkedNotrap.filter fun n => (notrapMiss? n).isNone
-  let fa := { fa with unverified := fa.unverified ++ notrapOutside }
+  let specialOutside := checkedSpecial.filterMap fun (n, thm) =>
+    (specialMiss? n).map fun why => (n, s!"outside {thm}: {why}")
+  let coveredSpecial := checkedSpecial.filter fun (n, _) => (specialMiss? n).isNone
+  let fa := { fa with unverified := fa.unverified ++ specialOutside }
   for n in coveredLeaves do
     say (s!"lean-backend: {input}: %{n}: frameless leaf, {leafTheorem n} " ++
       "(normal-return form: FnAsm.leafChk admits no call, so no exception unwinds through it)")
@@ -683,7 +706,8 @@ def runCore (input output : String) (o : Opts) (src : String)
     match p.func, fa.funcs.find? (·.name == p.name) with
     | .ok f, some a =>
       if fa.unverified.any (·.1 == p.name) || fa.unvalidated.any (·.1 == p.name) ||
-          coveredLeaves.contains p.name || coveredNotrap.contains p.name || rs0.any (·.1 == p.name) then none
+          coveredLeaves.contains p.name || (coveredSpecial.lookup p.name).isSome ||
+          rs0.any (·.1 == p.name) then none
       else
         let rec? := allocRecord p.name
         let scope : FVTest.Backend.FnVerdict.Scope :=
@@ -743,9 +767,9 @@ def runCore (input output : String) (o : Opts) (src : String)
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unverified", Lean.toJson r)]
       else if let some r := why fa.unvalidated then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unvalidated", Lean.toJson r)]
-      else if coveredNotrap.contains name then
+      else if let some thm := coveredSpecial.lookup name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
-          ("theorem", Lean.toJson notrapTheorem)]
+          ("theorem", Lean.toJson thm)]
       else if coveredLeaves.contains name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson (leafTheorem name)),

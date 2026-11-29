@@ -402,6 +402,15 @@ class StockIntegrationTests(unittest.TestCase):
             for f in results:
                 self.assertTrue(f["proved"]["honest"], f)
 
+    def test_proved_settings_vmctx_leaves_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "runtests/global_value.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            for name in ("%simple", "%load_at_0_and_add"):
+                self.assertTrue(functions[name]["honest"], functions[name])
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
