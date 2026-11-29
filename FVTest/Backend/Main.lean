@@ -18,6 +18,7 @@ import FV.E2E.DeadCleanupPipeline
 import FV.E2E.VmctxLeafFinal
 import FV.E2E.FmaLeafFinal
 import FV.E2E.IreduceLeaf
+import FV.E2E.IncomingArgSpFinal
 import FVTest.Backend.FnVerdict
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
@@ -643,6 +644,23 @@ def runCore (input output : String) (o : Opts) (src : String)
   let special ← specialUsed.get
   let recs ← records.get
   let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
+  let rs0 ← rejected.get
+  let spPatches : List (String × FnAsm) :=
+    if proved.isNone || !o.deadCleanup || mid.isSome then [] else
+      fa.funcs.filterMap fun a => do
+        let n := a.name
+        guard (!rs0.any (·.1 == n) && !special.any (·.1 == n) &&
+          !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+        let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
+        guard (!E2E.regArgsB f.sig)
+        let (_, rf, _, _) ← allocRecord n
+        let patch ← (Backend.IncomingArgSp.compileChecked f a.k rf).toOption
+        let old := patch.legacyAsm
+        guard (decide (old.name = a.name ∧ old.k = a.k ∧ old.lines = a.lines ∧
+          old.size = a.size ∧ old.traps = a.traps ∧ old.alias = a.alias))
+        pure (n, patch.asm)
+  let fa := if spPatches.isEmpty then fa else
+    { fa with funcs := fa.funcs.map fun a => (spPatches.lookup a.name).getD a }
   -- Only the artifact theorem for Cranelift's permitted FMA outcomes can
   -- clear the deterministic lowering theorem's rejection of these folds.
   let coveredFma : List String := match proved with
@@ -699,7 +717,6 @@ def runCore (input output : String) (o : Opts) (src : String)
         else if lg.accepted.contains name then legalLeafMiss? name rf a
         else none
       | _, _ => some "missing compilation record"
-  let rs0 ← rejected.get
   let leaves := nf.toList.filter fun p => !coveredFma.contains p.1 && !coveredReduce.contains p.1 &&
     !special.any (·.1 == p.1) && fa.funcs.any (·.name == p.1) &&
     !fa.unverified.any (·.1 == p.1) && !fa.unvalidated.any (·.1 == p.1) && !rs0.any (·.1 == p.1)
@@ -747,7 +764,8 @@ def runCore (input output : String) (o : Opts) (src : String)
     | .ok f, some a =>
       if fa.unverified.any (·.1 == p.name) || fa.unvalidated.any (·.1 == p.name) ||
           coveredLeaves.contains p.name || (coveredSpecial.lookup p.name).isSome ||
-          coveredFma.contains p.name || coveredReduce.contains p.name || rs0.any (·.1 == p.name) then none
+          coveredFma.contains p.name || coveredReduce.contains p.name ||
+          (spPatches.lookup p.name).isSome || rs0.any (·.1 == p.name) then none
       else
         let rec? := allocRecord p.name
         let scope : FVTest.Backend.FnVerdict.Scope :=
@@ -814,6 +832,9 @@ def runCore (input output : String) (o : Opts) (src : String)
       else if coveredReduce.contains name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson reduceTheorem)]
+      else if (spPatches.lookup name).isSome then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson "Backend.IncomingArgSp.backend_correct_incoming_arg_sp")]
       else if let some thm := coveredSpecial.lookup name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson thm)]

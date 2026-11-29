@@ -433,6 +433,14 @@ class StockIntegrationTests(unittest.TestCase):
                     f = functions[f"%ireduce_128_{width}"]
                     self.assertTrue(f["honest"], f)
 
+    def test_proved_settings_sp_relative_incoming_arguments_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "runtests/spill-reload.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            self.assertTrue(functions["%f"]["honest"], functions["%f"])
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
