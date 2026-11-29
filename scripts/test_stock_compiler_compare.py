@@ -379,6 +379,17 @@ class StockIntegrationTests(unittest.TestCase):
             self.assertGreater(len((root/"framed/dump/leaf.bin").read_bytes()),4)
             self.assertEqual(json.loads((root/"framed/dump/leaf.metadata.json").read_text())["alignment"],4)
 
+    def test_proved_frameless_i128_bitops_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "runtests/i128-bitops.clif", Path(temp),
+                              self.env, self.exporter, True)
+            expected = {"%bnot_i128", "%band_i128", "%bor_i128", "%bxor_i128"}
+            results = [f for v in row["variants"] for f in v["functions_compared"]
+                       if f["name"] in expected]
+            self.assertEqual({f["name"] for f in results}, expected)
+            for f in results:
+                self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")

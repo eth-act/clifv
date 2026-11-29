@@ -2,6 +2,8 @@ import FV.Backend.Lowering.StockI128
 import FV.Backend.Lowering.StockArithmetic
 import FV.Backend.EdgeSplit
 import FV.Opt.Legalize128Pass
+import FV.Backend.Proof.IselContract
+import FV.Opt.Proof.LegalExt
 
 /-!
 # Native `i128` functions in the stock-configured driver (#554, AG-2a)
@@ -65,6 +67,39 @@ def abiAgrees (f g : Clif.Function) : Bool :=
   | .ok pg, .ok rg, .ok (np, _), .ok (lp, _), .ok nr, .ok lr =>
     regroup pg lp.flatten == some np && regroup rg lr.flatten == some nr
   | _, _, _, _, _, _ => false
+
+deriving instance ReflBEq, LawfulBEq for RegClass, Reg, ArgLoc
+
+/-- A successful ABI check exposes the argument and return regrouping equations, including
+the byte widths attached to argument locations. -/
+theorem abiAgrees_sound {f g : Clif.Function} (h : abiAgrees f g = true) :
+    ∃ pg rg np lp n m nr lr,
+      Opt.Legalize128.expandGroups f.sig.params = .ok pg ∧
+      Opt.Legalize128.expandGroups f.sig.returns = .ok rg ∧
+      Stock.sigArgLocs128 f.sig = .ok (np, n) ∧
+      Stock.sigArgLocs128 g.sig = .ok (lp, m) ∧
+      Stock.retLocs128 f.sig = .ok nr ∧ Stock.retLocs128 g.sig = .ok lr ∧
+      regroup pg lp.flatten = some np ∧ regroup rg lr.flatten = some nr := by
+  unfold abiAgrees at h
+  split at h
+  next pg rg np n lp m nr lr hp hr hnp hlp hnr hlr =>
+    simp only [Bool.and_eq_true] at h
+    exact ⟨pg, rg, np, lp, n, m, nr, lr, hp, hr, hnp, hlp, hnr, hlr,
+      eq_of_beq h.1, eq_of_beq h.2⟩
+  next => contradiction
+
+/-- Two register values represent one `i128` by their low 64 bits, in ABI order. -/
+def pairHolds (v : Clif.Val) (lo hi : Proof.CV) : Prop :=
+  v = ⟨.i128, hi.setWidth 64 ++ lo.setWidth 64⟩
+
+/-- Reading the legalized halves in the native pair gives the original value. -/
+theorem pairHolds_of_halves {v a b : Clif.Val} {lo hi : Proof.CV}
+    (h : Opt.Legal.Halves v a b) (hl : Proof.VHolds a lo) (hh : Proof.VHolds b hi) :
+    pairHolds v lo hi := by
+  obtain ⟨l, u, rfl, rfl, rfl⟩ := h
+  change lo.setWidth 64 = l at hl
+  change hi.setWidth 64 = u at hh
+  simp [pairHolds, hl, hh]
 
 /-- The VCode that the allocator gets for the native lowering of `f`: the edge split of
 `lower128`'s code, then the dead cleanup of the stock routes (`cleanup`). -/
