@@ -16,6 +16,7 @@ import FV.E2E.RegLevelUTry
 import FV.E2E.RegLevelLeafKeep
 import FV.E2E.DeadCleanupPipeline
 import FV.E2E.VmctxLeafFinal
+import FV.E2E.FmaLeafFinal
 import FVTest.Backend.FnVerdict
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
@@ -627,6 +628,19 @@ def runCore (input output : String) (o : Opts) (src : String)
   let special ← specialUsed.get
   let recs ← records.get
   let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
+  -- Only the artifact theorem for Cranelift's permitted FMA outcomes can
+  -- clear the deterministic lowering theorem's rejection of these folds.
+  let coveredFma : List String := match proved with
+    | none => []
+    | some c => fa.unverified.filterMap fun (n, _) => do
+      let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
+      let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
+      guard (f == g && mid.isNone)
+      let a ← fa.funcs.find? (·.name == n)
+      let (vcp, rf, _, _) ← allocRecord n
+      let _ ← E2E.FmaLeaf.checkArtifact f vcp rf c.preserveFramePointers a
+      pure n
+  let fa := { fa with unverified := fa.unverified.filter fun (n, _) => !coveredFma.contains n }
   let leafTheorem (name : String) :=
     if lg.accepted.contains name then "E2E.backend_correct_legal_wide_cleanup_exL"
     else "backend_correct_final_cleanup_leaf"
@@ -662,7 +676,8 @@ def runCore (input output : String) (o : Opts) (src : String)
         else none
       | _, _ => some "missing compilation record"
   let rs0 ← rejected.get
-  let leaves := nf.toList.filter fun p => !special.any (·.1 == p.1) && fa.funcs.any (·.name == p.1) &&
+  let leaves := nf.toList.filter fun p => !coveredFma.contains p.1 &&
+    !special.any (·.1 == p.1) && fa.funcs.any (·.name == p.1) &&
     !fa.unverified.any (·.1 == p.1) && !fa.unvalidated.any (·.1 == p.1) && !rs0.any (·.1 == p.1)
   let outside := leaves.filterMap fun (n, why) => (leafMiss? n).map fun m =>
     (n, s!"{why} outside {leafTheorem n}: {m}")
@@ -707,7 +722,7 @@ def runCore (input output : String) (o : Opts) (src : String)
     | .ok f, some a =>
       if fa.unverified.any (·.1 == p.name) || fa.unvalidated.any (·.1 == p.name) ||
           coveredLeaves.contains p.name || (coveredSpecial.lookup p.name).isSome ||
-          rs0.any (·.1 == p.name) then none
+          coveredFma.contains p.name || rs0.any (·.1 == p.name) then none
       else
         let rec? := allocRecord p.name
         let scope : FVTest.Backend.FnVerdict.Scope :=
@@ -767,6 +782,10 @@ def runCore (input output : String) (o : Opts) (src : String)
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unverified", Lean.toJson r)]
       else if let some r := why fa.unvalidated then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unvalidated", Lean.toJson r)]
+      else if coveredFma.contains name then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson "E2E.FmaLeaf.backend_correct_fma_leaf"),
+          ("source_semantics", Lean.toJson "Clif.RunLoopFma")]
       else if let some thm := coveredSpecial.lookup name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
           ("theorem", Lean.toJson thm)]

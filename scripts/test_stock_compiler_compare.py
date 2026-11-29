@@ -411,6 +411,17 @@ class StockIntegrationTests(unittest.TestCase):
             for name in ("%simple", "%load_at_0_and_add"):
                 self.assertTrue(functions[name]["honest"], functions[name])
 
+    def test_proved_settings_fma_folds_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/fma.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            for op in ("fmsub", "fnmadd"):
+                for ty in ("f32", "f64"):
+                    f = functions[f"%{op}_{ty}"]
+                    self.assertTrue(f["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
