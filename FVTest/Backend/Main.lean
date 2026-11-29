@@ -21,6 +21,7 @@ import FV.E2E.IreduceLeaf
 import FV.E2E.I128LogicLeaf
 import FV.E2E.I128CountLeaf
 import FV.E2E.I128ShiftLeaf
+import FV.E2E.I128StackFinal
 import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
@@ -577,6 +578,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let logicTheorem := "E2E.I128Logic.backend_correct_i128_logic_leaf"
   let countTheorem := "E2E.I128Count.backend_correct_i128_count_leaf"
   let shiftTheorem := "E2E.I128Shift.backend_correct_i128_shift_leaf"
+  let stackTheorem := "E2E.I128Stack.backend_correct_i128_stack"
   let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
     source.funcs.filterMap fun p => do
@@ -590,6 +592,8 @@ def runCore (input output : String) (o : Opts) (src : String)
         some logicTheorem
       else if (E2E.I128Count.checkSource f).isSome then some countTheorem
       else if (E2E.I128Shift.checkSource f).isSome then some shiftTheorem
+      else if proved.any (fun c => !c.probestack && !c.unwind) &&
+          (E2E.I128Stack.checkSource f).isSome then some stackTheorem
       else none
       let g ← (pfc.funcs.find? (·.name == p.name)).bind (·.func.toOption)
       guard (I128Native.abiAgrees f g)
@@ -664,13 +668,20 @@ def runCore (input output : String) (o : Opts) (src : String)
       if c.unwind || !o.deadCleanup || mid.isSome then [] else
         fa.funcs.filterMap fun a => do
           let n := a.name
-          guard (rs0.any (·.1 == n) && !special.any (·.1 == n) &&
-            !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+          let nativeStack := special.any fun (name, thm) => name == n && thm == stackTheorem
+          guard (nativeStack || (rs0.any (·.1 == n) && !special.any (·.1 == n)))
+          guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
           let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
-          let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
-          guard (f == g)
-          let (vcp, rf, _, _) ← allocRecord n
-          let (af, asm, thm) ← match Backend.ProbeOff.compileAddr f a.k rf with
+          let (vcp, rf, original, _) ← allocRecord n
+          let (af, asm, thm) ← if nativeStack then do
+            let af := { original with probes := false }
+            let asm ← (emitFunc a.k af).toOption
+            let _ ← E2E.I128Stack.check f af.frameSize asm
+            pure (af, asm, stackTheorem)
+          else do
+            let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
+            guard (f == g)
+            match Backend.ProbeOff.compileAddr f a.k rf with
             | .ok patch => some (patch.af, patch.asm, "Backend.ProbeOff.backend_correct_probe_off_addr")
             | .error _ => (Backend.ProbeOff.compileMem f a.k rf).toOption.map fun patch =>
                 (patch.af, patch.asm, "Backend.ProbeOff.backend_correct_probe_off_mem")
@@ -766,7 +777,8 @@ def runCore (input output : String) (o : Opts) (src : String)
     (n, s!"{why} outside {leafTheorem n}: {m}")
   let fa := { fa with unverified := fa.unverified ++ outside }
   let coveredLeaves := (leaves.filter fun p => (leafMiss? p.1).isNone).map (·.1)
-  let checkedSpecial := special.toList.filter fun (n, _) => (coveredNative.lookup n).isNone &&
+  let checkedSpecial := special.toList.filter fun (n, _) =>
+    (coveredNative.lookup n).isNone && (probePatches.lookup n).isNone &&
     !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n) && !rs0.any (·.1 == n)
   let specialMiss? (n : String) : Option String :=
     if (nativeLeaves.lookup n).isSome then some "emitted native leaf failed its artifact check"
