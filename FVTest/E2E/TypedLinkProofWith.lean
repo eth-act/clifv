@@ -1,4 +1,5 @@
 import FV.E2E.TypedProductionChecksR
+import FV.E2E.TypedProductionChecksRI
 import FVTest.E2E.LinkProof
 import FV.E2E.SemanticPipelineCheck
 
@@ -6,7 +7,8 @@ import FV.E2E.SemanticPipelineCheck
 emitters remain unchanged, including their theorem variants and output format. With `tsr` (the
 typed Stock checker, `okRWithTSR` since #753 R4) the proofs are `TypedProductionChecks`' `R`
 declarations (`fnsBProductionR`, `okRProductionR_of_checks`, `crate_correct_productionR`,
-`crate_correct_stackR`, `LinkSys.OkTR`); without it the `okRWithTS` ones. -/
+`crate_correct_stackR`, `LinkSys.OkTR`); with `tsri` (the typed Stock checker over the invoked
+externs, `okRWithTSRI`, #1086) the `RI` ones; without them the `okRWithTS` ones. -/
 set_option autoImplicit false
 namespace FVTest.E2E.TypedLinkProofWith
 open _root_.E2E _root_.E2E.LinkCheck _root_.E2E.BinCheck Backend Lean
@@ -14,9 +16,10 @@ open _root_.E2E _root_.E2E.LinkCheck _root_.E2E.BinCheck Backend Lean
 def leanFilesTypedWith (lowerName : String) (I : LinkInput) (names : List String) (entries : List String) (out module exe : String)
     (cleanup : Bool)
     (noTls : Bool) (stack : Option Nat) (stackEntries : List String) (bg : BinGen)
-    (lowerImport : String := "FV.Backend.Lowering.StockArithmeticNI") (tsr : Bool := false) :
+    (lowerImport : String := "FV.Backend.Lowering.StockArithmeticNI") (tsr : Bool := false)
+    (tsri : Bool := false) :
     List (String × String) := Id.run do
-  let r := if tsr then "R" else ""
+  let r := if tsri then "RI" else if tsr then "R" else ""
   let ns := s!"Crates.{module}"
   let n := I.funcs.length
   let idx := List.range n

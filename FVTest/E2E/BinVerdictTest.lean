@@ -7,6 +7,7 @@ import FV.E2E.GotTab
 import FV.E2E.MidValExecProven
 import FV.E2E.MidValExecProvenSyms
 import FV.E2E.MidValExecProvenR
+import FV.E2E.MidValExecProvenRI
 
 /-! # Tests of `link-check`'s verdict (#1092, #1093)
 
@@ -20,7 +21,7 @@ open Lean Elab Command FVTest.E2E.BinVerdict
 -- every theorem `binTheorem` names is a declared theorem
 run_cmd do
   let env ← getEnv
-  for c in [Checker.integer, .typedStock, .typed] do
+  for c in [Checker.integer, .typedStock, .typedStockI, .typed] do
     let (t, p) := theorems c
     for n in [t, p] do
       match env.find? n.toName with
@@ -32,6 +33,8 @@ run_cmd do
   "theorem: E2E.ReturnPinExecBytes.binary_correct_exec_proven"
 #guard binVerdict .typedStock true true true true true =
   "theorem: E2E.SemanticExecBytes.binary_correct_exec_provenTSR (E2E.SemanticExecBytes.binary_correct_exec_peak_provenTSR for the functions whose calls reach a call cycle: their stack stays a premise)"
+#guard binVerdict .typedStockI false true true true true =
+  "theorem: E2E.SemanticExecBytes.binary_correct_exec_provenTSRI"
 #guard binVerdict .typed false true true true true =
   "theorem: E2E.DeadCleanupExecBytes.binary_correct_exec_provenT"
 -- a wrong code map or a bad GOT slot: no theorem
@@ -44,7 +47,7 @@ run_cmd do
 -- `midValidatedB` names none
 run_cmd do
   let env ← getEnv
-  for c in [Checker.integer, .typedStock, .typed] do
+  for c in [Checker.integer, .typedStock, .typedStockI, .typed] do
     let (t, p) := theoremsMid c
     for n in [t, p] do
       match env.find? n.toName with
@@ -60,7 +63,7 @@ run_cmd do
 -- failing `midValidatedSymsB` names none
 run_cmd do
   let env ← getEnv
-  for c in [Checker.integer, .typedStock, .typed] do
+  for c in [Checker.integer, .typedStock, .typedStockI, .typed] do
     let (t, p) := theoremsMidS c
     for n in [t, p] do
       match env.find? n.toName with
@@ -69,6 +72,8 @@ run_cmd do
       | none => throwError "{n} does not exist"
 #guard binVerdictMidS .typedStock false true true true true true =
   "theorem: E2E.SemanticExecBytes.binary_correct_exec_provenTSR_midS (about the program of the unoptimised dumps after constant-phi removal and the i128 legalisation; the hoisting mode decided at the image's symbol table)"
+#guard binVerdictMidS .typedStockI false true true true true true =
+  "theorem: E2E.SemanticExecBytes.binary_correct_exec_provenTSRI_midS (about the program of the unoptimised dumps after constant-phi removal and the i128 legalisation; the hoisting mode decided at the image's symbol table)"
 #guard binVerdictMidS .integer false true true true true false =
   "theorem: none (Link.midValidatedSymsB fails at the image's symbol table)"
 

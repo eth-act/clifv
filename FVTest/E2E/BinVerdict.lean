@@ -7,6 +7,7 @@ executable-word theorem about the program's results in the checker it selected:
 |---|---|---|
 | `integer` (the return-pin production checks) | `ReturnPinStackBound.okB` (`okB:`), `BinOkWithResults` (`binary:`), `codeMapB` (`code map:`), `SemanticExecBytes.GotOk` (`GOT:`, `gotTabB_sound`) | `E2E.ReturnPinExecBytes.binary_correct_exec_proven` |
 | `typed Stock (okRWithTSR)` | `SemanticStackBound.okBTSR`, `BinOkWithResults`, `codeMapB`, `SemanticExecBytes.GotOk` | `E2E.SemanticExecBytes.binary_correct_exec_provenTSR` (#753: the typed checks with the register-guarded calls; it was `okRWithTS`/`okBTS`, `…_provenTS`) |
+| `typed Stock (okRWithTSRI)` | `SemanticStackBound.okBTSRI`, `BinOkWithResults`, `codeMapB`, `SemanticExecBytes.GotOk` | `E2E.SemanticExecBytes.binary_correct_exec_provenTSRI` (#1086: `okRWithTSR` over the externs a function invokes; chosen only where it keeps more functions than `okRWithTSR`) |
 | `typed (okBCleanupT)` | `okBCleanupT`, `DeadCleanupBinCheck.BinOk`, `codeMapB`, `DeadCleanupExecBytes.GotOk` | `E2E.DeadCleanupExecBytes.binary_correct_exec_provenT` |
 
 The acyclic theorem's `¬ CycleFrom` is the stack bound (`stack:`); for a function whose calls
@@ -19,13 +20,14 @@ namespace FVTest.E2E.BinVerdict
 
 /-- The checker `link-check` selected. -/
 inductive Checker where
-  | integer | typedStock | typed
+  | integer | typedStock | typedStockI | typed
   deriving DecidableEq, Repr
 
 /-- The checker's name as `link-check` prints it (`checker:`). -/
 def Checker.label : Checker → String
   | .integer => "integer"
   | .typedStock => "typed Stock (okRWithTSR)"
+  | .typedStockI => "typed Stock (okRWithTSRI)"
   | .typed => "typed (okBCleanupT)"
 
 /-- The acyclic theorem and its `_peak_` sibling. -/
@@ -34,6 +36,8 @@ def theorems : Checker → String × String
       "E2E.ReturnPinExecBytes.binary_correct_exec_peak_proven")
   | .typedStock => ("E2E.SemanticExecBytes.binary_correct_exec_provenTSR",
       "E2E.SemanticExecBytes.binary_correct_exec_peak_provenTSR")
+  | .typedStockI => ("E2E.SemanticExecBytes.binary_correct_exec_provenTSRI",
+      "E2E.SemanticExecBytes.binary_correct_exec_peak_provenTSRI")
   | .typed => ("E2E.DeadCleanupExecBytes.binary_correct_exec_provenT",
       "E2E.DeadCleanupExecBytes.binary_correct_exec_peak_provenT")
 
