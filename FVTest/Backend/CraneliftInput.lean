@@ -235,7 +235,7 @@ def skipDeadDrops (f : Clif.Function) (vc : VCode) : VCode × (Nat → Nat → B
 theorem skipDeadDrops_fst (f : Clif.Function) (vc : VCode) :
     (skipDeadDrops f vc).1 = skipDead f vc := by
   rw [skipDead_eq_impl]
-  unfold skipDeadDrops skipDeadImpl
+  unfold skipDeadDrops skipDeadImpl skipDeadImplUsing
   cases buildCtx f with
   | error => rfl
   | ok x =>
@@ -244,7 +244,7 @@ theorem skipDeadDrops_fst (f : Clif.Function) (vc : VCode) :
     cases lowBlocksLite f (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
         f.blocks.length with
     | none => rfl
-    | some bl => dsimp only; split <;> rfl
+    | some bl => simp only [skipAt]; split <;> rename_i h <;> simp [h]
 
 /-- Is `a` the VCode `b`, block by block? -/
 def sameCode (a b : VCode) : Bool :=

@@ -235,11 +235,9 @@ def configure (c : Config) (fs : List Clif.Function) (vc : VCode) (af : AFunc) :
 def rejectionPrefix : String := "stock configuration unsupported for this function: "
 
 /-- **Proved settings mode** (`lean-backend --settings`): the per-function step. The function is
-compiled by the proved compiler (no `configure`, no `argLoadsFromSp`, no `dropDeadNotrapLoads`,
-no native `i128`), with `preserve_frame_pointers` as its input (`Backend.frameless`: no frame for
-a leaf that needs none, as stock). Its output is claimed for the settings only where the proved
-compiler implements them: `checkFunction` passes, and the frame is stock's (by construction:
-both are `Backend.frameRequired`). -/
+compiled without `configure`, with `preserve_frame_pointers` as its input (`Backend.frameless`:
+no frame for a leaf that needs none, as stock). This check admits the output for the requested
+settings. The driver separately checks each compilation path's correctness premises. -/
 def admit (c : Config) (fs : List Clif.Function) (vc : VCode) (af : AFunc) :
     Except String AFunc := do
   let frame ← checkFunction c fs vc af
@@ -413,8 +411,8 @@ def settingsReceipt (request : Json) (error : Option String)
   Json.mkObj [("schema", toJson (1 : Nat)), ("request", request),
     ("mode", toJson "proved"), ("dead_instruction_cleanup", toJson deadCleanup),
     ("configuration_accepted", toJson error.isNone), ("error", toJson error),
-    ("proof_scope", toJson "the proved compiler, unchanged: per function, backend_correct covers it iff backend_correct is true"),
-    ("policy", toJson "exact requested flags, as --stock-config; a function is compiled only where the proved compiler implements the settings for it (StockConfig.admit: the checks of configure, and a frame exactly where stock sets one up); no configure, argLoadsFromSp, dropDeadNotrapLoads or native i128 lowering; no binary normalization"),
+    ("proof_scope", toJson "backend_correct is true only when an applicable theorem covers the emitted function"),
+    ("policy", toJson "exact requested flags; settings admission and proof coverage are checked per function; no stock configure step or binary normalization"),
     ("functions", Json.mkObj functions)]
 
 end StockConfig

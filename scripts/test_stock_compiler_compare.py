@@ -37,6 +37,7 @@ class ContractTests(unittest.TestCase):
         variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
                    "isa_index": 0, "command_index": 0}
         with tempfile.TemporaryDirectory() as tmp, patch.object(COMPARE, "command", fake_compiler), \
+                patch.object(COMPARE, "LEAN_BINARY", Path("/development/compiler")), \
                 patch.object(COMPARE, "LEAN_COMPILER_ARGS", ["--no-dead-cleanup"]), \
                 patch.object(COMPARE, "PROVED_BINARY", Path("/proved/lean-backend")):
             _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
@@ -52,6 +53,18 @@ class ContractTests(unittest.TestCase):
             self.assertNotIn("--stock-config", proved["command"]["argv"])
             self.assertEqual(proved["functions"], {"f": {"compiled": True, "backend_correct": True}})
 
+    def test_gate_invokes_only_the_proved_compiler(self):
+        variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
+                   "isa_index": 0, "command_index": 0}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                COMPARE, "command", wraps=fake_compiler) as command:
+            _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
+            self.assertTrue(contract["contract_verified"])
+            command.assert_called_once()
+            argv = command.call_args.args[0]
+            self.assertIn("--settings", argv)
+            self.assertNotIn("--stock-config", argv)
+
     def test_proved_receipt_must_come_from_the_proved_mode(self):
         variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
                    "isa_index": 0, "command_index": 0}
@@ -64,9 +77,8 @@ class ContractTests(unittest.TestCase):
             return result
         with tempfile.TemporaryDirectory() as tmp, patch.object(COMPARE, "command", stock_receipt):
             _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
-            self.assertTrue(contract["contract_verified"])
-            self.assertFalse(contract["proved"]["contract_verified"])
-            self.assertIn("proved settings mode", contract["proved"]["contract_error"])
+            self.assertFalse(contract["contract_verified"])
+            self.assertIn("proved settings mode", contract["contract_error"])
 
     def test_proved_functions_must_be_a_name_to_verdict_map(self):
         verdicts = {"f": {"compiled": True, "backend_correct": True}}
@@ -379,6 +391,241 @@ class StockIntegrationTests(unittest.TestCase):
             self.assertGreater(len((root/"framed/dump/leaf.bin").read_bytes()),4)
             self.assertEqual(json.loads((root/"framed/dump/leaf.metadata.json").read_text())["alignment"],4)
 
+    def test_proved_frameless_i128_bitops_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "runtests/i128-bitops.clif", Path(temp),
+                              self.env, self.exporter, True)
+            expected = {"%bnot_i128", "%band_i128", "%bor_i128", "%bxor_i128"}
+            results = [f for v in row["variants"] for f in v["functions_compared"]
+                       if f["name"] in expected]
+            self.assertEqual({f["name"] for f in results}, expected)
+            for f in results:
+                self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_dead_notrap_loads_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/dead-notrap-load.clif", Path(temp),
+                              self.env, self.exporter, True)
+            expected = {"%dead_notrap_load", "%dead_notrap_uload8", "%dead_notrap_load_chain",
+                        "%dead_notrap_load_live_address", "%dead_trapping_load", "%dead_atomic_load"}
+            results = [f for v in row["variants"] for f in v["functions_compared"]
+                       if f["name"] in expected]
+            self.assertEqual({f["name"] for f in results}, expected)
+            for f in results:
+                self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_vmctx_leaves_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "runtests/global_value.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            for name in ("%simple", "%load_at_0_and_add"):
+                self.assertTrue(functions[name]["honest"], functions[name])
+
+    def test_proved_settings_fma_folds_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/fma.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            for op in ("fmsub", "fnmadd"):
+                for ty in ("f32", "f64"):
+                    f = functions[f"%{op}_{ty}"]
+                    self.assertTrue(f["honest"], f)
+
+    def test_proved_settings_i128_reduction_leaves_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for index, path in enumerate(("isa/aarch64/reduce.clif", "runtests/i128-ireduce.clif")):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(index),
+                                  self.env, self.exporter, True)
+                functions = {f["name"]: f["proved"] for v in row["variants"]
+                             for f in v["functions_compared"]}
+                for width in (8, 16, 32, 64):
+                    f = functions[f"%ireduce_128_{width}"]
+                    self.assertTrue(f["honest"], f)
+
+    def test_proved_settings_sp_relative_incoming_arguments_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "runtests/spill-reload.clif", Path(temp),
+                              self.env, self.exporter, True)
+            functions = {f["name"]: f["proved"] for v in row["variants"]
+                         for f in v["functions_compared"]}
+            self.assertTrue(functions["%f"]["honest"], functions["%f"])
+
+    def test_proved_settings_native_i128_bitrev_matches_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, position) in enumerate((("isa/aarch64/bitops.clif", 4),
+                                                  ("runtests/i128-bitrev.clif", 3))):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                f = row["variants"][0]["functions_compared"][position]
+                self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_probe_off_stack_leaves_match_stock(self):
+        cases = {"isa/aarch64/stack.clif": ("%stack_addr_big", "%stack_load_big", "%stack_store_big"),
+                 "runtests/inline-probestack.clif": ("%probe_unroll",),
+                 "runtests/stack.clif": ("%huge_slots",)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, names) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                functions = {f["name"]: f["proved"] for v in row["variants"]
+                             for f in v["functions_compared"]}
+                for name in names:
+                    self.assertTrue(functions[name]["honest"], functions[name])
+
+    def test_proved_settings_native_i128_counts_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate((("isa/aarch64/bitops.clif", (9, 19)),
+                                                    ("runtests/i128-bitops-count.clif", (0, 1)))):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_shifts_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate((("runtests/i128-shifts.clif", range(27)),
+                                                    ("runtests/shifts.clif", range(48, 60)))):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_stack_pairs_match_stock(self):
+        cases = {"isa/aarch64/stack.clif": range(7, 13),
+                 "runtests/i128-load-store.clif": (0, 1, 2, 3, 4)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_rotates_match_stock(self):
+        cases = {"isa/aarch64/shift-rotate.clif": (0, 5),
+                 "runtests/i128-rotate.clif": range(12),
+                 "runtests/rotl.clif": range(16, 20),
+                 "runtests/rotr.clif": range(16, 20)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_comparisons_match_stock(self):
+        cases = {"isa/aarch64/condbr.clif": (*range(1, 11), *range(13, 25)),
+                 "runtests/i128-icmp.clif": range(12)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_arithmetic_matches_stock(self):
+        cases = {"isa/aarch64/arithmetic.clif": range(30, 33),
+                 "runtests/i128-arithmetic.clif": range(10)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_masks_and_selects_match_stock(self):
+        ordinary = (4, 9, 14, *range(19, 25), 54)
+        cases = {"isa/aarch64/bmask.clif": range(16, 25),
+                 "runtests/i128-bmask.clif": range(9),
+                 "isa/aarch64/condops.clif": (*ordinary, 29, 34, 39, 44, 49),
+                 "isa/aarch64/condops-with-csdb.clif": ordinary,
+                 "runtests/i128-select.clif": (0, 2),
+                 "runtests/selectif-spectre-guard.clif": (4, 9, 14, 25)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_unary_and_overflow_match_stock(self):
+        cases = (("i128-ineg", 0), ("i128-arithmetic-extends", 1), ("sadd_overflow", 0),
+                 ("ssub_overflow", 0), ("uadd_overflow_128", 0), ("usub_overflow", 0))
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (stem, position) in enumerate(cases):
+                row = COMPARE.one(COMPARE.SUITE / f"runtests/{stem}.clif",
+                                  Path(temp) / str(i), self.env, self.exporter, True)
+                f = row["variants"][0]["functions_compared"][position]
+                self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_conditional_variants_match_stock(self):
+        cases = {"i128-min-max": range(4), "i128-select": (1, 3),
+                 "i128-select-float": (0, 1), "select": (2,),
+                 "selectif-spectre-guard": (19, 24)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (stem, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / f"runtests/{stem}.clif",
+                                  Path(temp) / str(i), self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_address_modes_match_stock(self):
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            row = COMPARE.one(COMPARE.SUITE / "isa/aarch64/amodes.clif", Path(temp),
+                              self.env, self.exporter, True)
+            for position in range(17, 24):
+                f = row["variants"][0]["functions_compared"][position]
+                self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_branches_and_bits_match_stock(self):
+        cases = {"isa/aarch64/call.clif": (10, 12, 16),
+                 "isa/aarch64/bitselect-i128.clif": (0,),
+                 "runtests/i128-br.clif": (0, 1), "runtests/i128-bitselect.clif": (0, 1),
+                 "runtests/i128-bitrev.clif": (0, 1, 2), "runtests/i128-bitcast.clif": (0,),
+                 "runtests/bitcast-same-type.clif": (4,)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_extensions_match_stock(self):
+        cases = {"isa/aarch64/extend-op.clif": (2, 3),
+                 "isa/aarch64/uextend-sextend.clif": (15, 19),
+                 "runtests/i128-extend.clif": (0, 1),
+                 "runtests/i128-arithmetic-extends.clif": (0,), "runtests/issue5523.clif": (0,)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
+    def test_proved_settings_native_i128_wide_unary_and_split_match_stock(self):
+        cases = {"isa/aarch64/bitops.clif": (14, 20), "isa/aarch64/iabs.clif": (11,),
+                 "runtests/cls.clif": (4,), "runtests/i128-bitops-count.clif": (2,),
+                 "runtests/i128-concat-split.clif": (0,), "runtests/i128-iabs.clif": (0,)}
+        with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
+            for i, (path, positions) in enumerate(cases.items()):
+                row = COMPARE.one(COMPARE.SUITE / path, Path(temp) / str(i),
+                                  self.env, self.exporter, True)
+                for position in positions:
+                    f = row["variants"][0]["functions_compared"][position]
+                    self.assertTrue(f["proved"]["honest"], f)
+
     def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
@@ -425,7 +672,7 @@ class StockIntegrationTests(unittest.TestCase):
             variant=COMPARE.one(COMPARE.SUITE/"isa/aarch64/bswap.clif",root,self.env,self.exporter,True)["variants"][0]
             stage=root/"files/isa/aarch64/bswap/stock/variant-0"
             meta=COMPARE.artifacts(stage,variant)[variant["functions"].index("%f0")]
-            lean=root/"files/isa/aarch64/bswap/variant-0/compilation-0/lean"
+            lean=root/"files/isa/aarch64/bswap/variant-0/compilation-0/proved"
             self.assertTrue(COMPARE.compare_function("%f0",meta,lean,True,True)["exact_code_artifact"])
             self.assertFalse(COMPARE.compare_function("%f0",meta,lean,True,False)["exact_code_artifact"])
             self.assertFalse(COMPARE.compare_function("%f0",meta,lean,False,True)["exact_code_artifact"])
@@ -440,7 +687,7 @@ class StockIntegrationTests(unittest.TestCase):
             variant=COMPARE.one(COMPARE.SUITE/"runtests/call.clif",root,self.env,self.exporter,True)["variants"][0]
             stage=root/"files/runtests/call/stock/variant-0"
             meta=COMPARE.artifacts(stage,variant)[variant["functions"].index("%colocated_i64")]
-            lean=root/"files/runtests/call/variant-0/compilation-0/lean"
+            lean=root/"files/runtests/call/variant-0/compilation-0/proved"
             path=lean/"dump/colocated_i64.relocs.json"
             relocs=json.loads(path.read_text());relocs[0]["addend"]=4
             path.write_text(json.dumps(relocs))

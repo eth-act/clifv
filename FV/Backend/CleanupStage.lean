@@ -94,4 +94,43 @@ theorem cleanupStageChecked_lowerCheck (f : Clif.Function) (vc : VCode) :
   unfold cleanupStageChecked cleanupStage skipStage
   cases Proof.Driver.lowerCheck f vc <;> cases Compile.functionE f <;> simp
 
+/-- As `skipStage`, with the optional stock policy for unused ordinary `notrap` loads. -/
+def skipStageWith (includeNotrap : Bool) (f : Clif.Function) (vc : VCode) : VCode :=
+  if includeNotrap then
+    if Compile.functionE f && Proof.Driver.lowerCheck f vc then Proof.Driver.skipDeadNotrap f vc
+    else vc
+  else skipStage f vc
+
+/-- The same cleanup pipeline with an optional `notrap` skip. `false` is `cleanupStage`. -/
+def cleanupStageWith (includeNotrap : Bool) (f : Clif.Function) (vc : VCode) : VCode :=
+  DeadCleanup.prune (skipStageWith includeNotrap f vc)
+
+/-- The optional cleanup on the compiler path that already has a lowering verdict. -/
+def cleanupStageCheckedWith (includeNotrap checked : Bool) (f : Clif.Function) (vc : VCode) : VCode :=
+  if includeNotrap then
+    DeadCleanup.prune
+      (if checked && Compile.functionE f then Proof.Driver.skipDeadNotrap f vc else vc)
+  else cleanupStageChecked checked f vc
+
+theorem cleanupStageCheckedWith_true {includeNotrap : Bool} {f : Clif.Function} {vc : VCode}
+    (h : Compile.functionE f = true → Proof.Driver.lowerCheck f vc = true) :
+    cleanupStageCheckedWith includeNotrap true f vc = cleanupStageWith includeNotrap f vc := by
+  cases includeNotrap
+  · exact cleanupStageChecked_true h
+  · cases he : Compile.functionE f
+    · simp [cleanupStageCheckedWith, cleanupStageWith, skipStageWith, he]
+    · simp [cleanupStageCheckedWith, cleanupStageWith, skipStageWith, he, h he]
+
+/-- Whether the candidate removed ordinary `notrap` loads relative to cleanup under the
+legacy policy on the same lowering. Compare the actual VCodes, not the source's flags alone.
+Atomic instructions and PC-relative literal-pool loads are not ordinary loads. -/
+def removesNotrapLoads (before after : VCode) : Bool :=
+  count after < count before
+where count (vc : VCode) : Nat :=
+  vc.blocks.foldl (fun n b => b.insts.foldl (fun n i => match i with
+    | .fpuLoad _ _ (.const _) _ => n
+    | .load _ _ _ fl | .fpuLoad _ _ _ fl | .loadP64 _ _ _ _ fl =>
+      if fl.notrap then n + 1 else n
+    | _ => n) n) 0
+
 end Backend

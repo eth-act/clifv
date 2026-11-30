@@ -15,6 +15,36 @@ import FV.E2E.RegLevelFrameSaved
 import FV.E2E.RegLevelUTry
 import FV.E2E.RegLevelLeafKeep
 import FV.E2E.DeadCleanupPipeline
+import FV.E2E.VmctxLeafFinal
+import FV.E2E.FmaLeafFinal
+import FV.E2E.IreduceLeaf
+import FV.E2E.I128LogicLeaf
+import FV.E2E.I128CountLeaf
+import FV.E2E.I128ShiftLeaf
+import FV.E2E.I128ArithLeaf
+import FV.E2E.I128StackFinal
+import FV.E2E.I128OverflowLeaf
+import FV.E2E.I128Cmp
+import FV.E2E.I128CmpBranch
+import FV.E2E.I128Bmask
+import FV.E2E.I128Select
+import FV.E2E.I128Extrema
+import FV.E2E.I128FloatSelect
+import FV.E2E.I128SelectMulti
+import FV.E2E.I128SelectConst
+import FV.E2E.I128BranchLeaf
+import FV.E2E.I128SplitLeaf
+import FV.E2E.I128IncomingPair
+import FV.E2E.I128LiteralBits
+import FV.E2E.I128AmodesLeaf
+import FV.E2E.I128CmpImm
+import FV.E2E.I128CmpExtend
+import FV.E2E.I128ConcatSplit
+import FV.E2E.I128WideUnaryLeaf
+import FV.E2E.I128StackTrap
+import FV.E2E.IncomingArgSpFinal
+import FV.E2E.ProbeOffFinal
+import FV.E2E.ProbeOffMemFinal
 import FVTest.Backend.FnVerdict
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
@@ -501,6 +531,23 @@ def runCore (input output : String) (o : Opts) (src : String)
   let header := Link.clifHeader src
   let lgc := Opt.ConstPhi.selectFile header lg.file
   let pf := match o.opt with | some c => Opt.optimizeParsedFile c lgc | none => lgc
+  -- This metadata-only rewrite is not composed with other source transformations.
+  let vmctxCandidates : List (String × (Clif.Function × VCode)) :=
+    if proved.isNone || !o.deadCleanup || mid.isSome then [] else
+      pf.funcs.filterMap fun p => do
+        let f ← p.func.toOption
+        let g ← Clif.VmctxLeaf.normalize? f
+        guard ((pf.funcs.filter (·.name == p.name)).length == 1)
+        guard (((source.funcs.find? (·.name == p.name)).bind (·.func.toOption)) == some f)
+        guard (Backend.verifiable g)
+        let raw ← (lowerFunction g).toOption
+        guard (Proof.Driver.lowerCheck g raw)
+        pure (p.name, (g, cleanupStageChecked true g raw))
+  let normalizedFuncs := pf.funcs.map fun (p : Clif.ParsedFunction) =>
+    match vmctxCandidates.lookup p.name with
+    | some (g, _) => { p with func := .ok g }
+    | none => p
+  let pf : Clif.ParsedFile := { pf with funcs := normalizedFuncs }
   -- the compile budget (#1074): functions over it are not compiled (unsupported)
   let overCompile : List (String × String) := pf.funcs.filterMap fun p =>
     p.func.toOption.bind fun f => (overCompileBudget? f).map (p.name, ·)
@@ -528,6 +575,97 @@ def runCore (input output : String) (o : Opts) (src : String)
   let rejected ← IO.mkRef (#[] : Array (String × String))
   -- the allocation of each function as lowered (by VCode name), for the unwinding checks
   let records ← IO.mkRef (#[] : Array (String × AllocRecord))
+  let notrapCandidates : List (String × VCode) :=
+    if proved.isNone || !o.deadCleanup then [] else
+      pfc.funcs.filterMap fun p => do
+        let f ← p.func.toOption
+        guard ((vmctxCandidates.lookup p.name).isNone)
+        guard (f.blocks.any fun b => b.body.any fun s => Proof.Driver.notrapLoadInst s.inst)
+        let g ← (lg.file.funcs.find? (·.name == p.name)).bind (·.func.toOption)
+        guard ((pfc.funcs.filter (·.name == p.name)).length == 1)
+        guard (Backend.verifiable f && !lg.accepted.contains p.name &&
+          !(unv128.lookup p.name).isSome && !Opt.ConstPhi.keeps header g)
+        let raw ← (lowerFunction f).toOption
+        guard (Proof.Driver.lowerCheck f raw)
+        let candidate := cleanupStageCheckedWith true true f raw
+        guard (removesNotrapLoads (cleanupStageChecked true f raw) candidate)
+        pure (p.name, candidate)
+  let specialCandidates := notrapCandidates.map fun (n, vc) =>
+    (n, (vc, "E2E.backend_correct_final_cleanup_exL (includeNotrap := true)"))
+  let specialCandidates := specialCandidates ++ vmctxCandidates.map fun (n, (_, vc)) =>
+    (n, (vc, "E2E.backend_correct_vmctx_leaf"))
+  let reduceTheorem := "E2E.IreduceLeaf.backend_correct_ireduce_leaf"
+  let logicTheorem := "E2E.I128Logic.backend_correct_i128_logic_leaf"
+  let countTheorem := "E2E.I128Count.backend_correct_i128_count_leaf"
+  let shiftTheorem := "E2E.I128Shift.backend_correct_i128_shift_leaf"
+  let arithTheorem := "E2E.I128Arith.backend_correct_i128_arith_leaf"
+  let overflowTheorem := "E2E.I128Arith.backend_correct_i128_overflow_leaf"
+  let maskTheorem := "E2E.I128Bmask.backend_correct_i128_bmask"
+  let selectTheorem := "E2E.I128Select.backend_correct_i128_select"
+  let extremaTheorem := "E2E.I128Extrema.backend_correct_i128_extrema"
+  let floatSelectTheorem := "E2E.I128FloatSelect.backend_correct_i128_float_select"
+  let multiSelectTheorem := "E2E.I128SelectMulti.backend_correct_i128_select_multi"
+  let constSelectTheorem := "E2E.I128SelectConst.backend_correct_i128_select_const"
+  let amodesTheorem := "E2E.I128Amodes.backend_correct_i128_amodes"
+  let branchTheorem := "E2E.I128BranchLeaf.backend_correct_i128_branch_leaf"
+  let splitTheorem := "E2E.I128SplitLeaf.backend_correct_i128_split_leaf"
+  let incomingPairTheorem := "E2E.I128IncomingPair.backend_correct_i128_incoming_pair"
+  let literalBitsTheorem := "E2E.I128LiteralBits.backend_correct_i128_literal_bits"
+  let cmpTheorem := "E2E.I128Cmp.backend_correct_i128_cmp"
+  let cmpBranchTheorem := "E2E.I128CmpBranch.backend_correct_i128_cmp_branch"
+  let cmpImmTheorem := "E2E.I128CmpImm.backend_correct_i128_cmp_imm"
+  let cmpExtendTheorem := "E2E.I128CmpExtend.backend_correct_i128_cmp_extend"
+  let concatTheorem := "E2E.I128SplitLeaf.Concat.backend_correct_i128_concat_split"
+  let wideUnaryTheorem := "E2E.I128WideUnary.backend_correct_i128_wide_unary"
+  let stackTheorem := "E2E.I128Stack.backend_correct_i128_stack"
+  let stackPairTheorem := "E2E.I128StackTrap.backend_correct_i128_stack_trap"
+  let stuckStackTheorem := "E2E.I128Stack.backend_correct_i128_stack_stuck"
+  let nativeLeaves := if !o.deadCleanup || mid.isSome ||
+      !proved.any (fun c => !c.preserveFramePointers) then [] else
+    source.funcs.filterMap fun p => do
+      guard (lg.accepted.contains p.name)
+      guard ((source.funcs.filter (·.name == p.name)).length == 1)
+      let f ← p.func.toOption
+      let thm ← if (E2E.IreduceLeaf.checkSource f).any (fun shape => shape.width.ty == .i64) then
+        some reduceTheorem
+      else if (f.sig.params.length == 3 || f.blocks.any fun b => b.body.any fun s =>
+          s.inst matches .unary .bitrev .i128 _ | .bitcast .i128 ..) &&
+          (E2E.I128Logic.checkSource f).isSome then
+        some logicTheorem
+      else if (E2E.I128Count.checkSource f).isSome then some countTheorem
+      else if (E2E.I128Shift.checkSource f).isSome then some shiftTheorem
+      else if (E2E.I128Arith.checkSource f).isSome then some arithTheorem
+      else if (E2E.I128Arith.checkOverflowSource f).isSome then some overflowTheorem
+      else if (E2E.I128Bmask.checkSource f).isSome then some maskTheorem
+      else if proved.any (fun c => (E2E.I128Select.checkSource c.csdb f).isSome) then some selectTheorem
+      else if (E2E.I128Extrema.checkSource f).isSome then some extremaTheorem
+      else if (E2E.I128FloatSelect.checkSource f).isSome then some floatSelectTheorem
+      else if (E2E.I128SelectMulti.checkSource f).isSome then some multiSelectTheorem
+      else if (E2E.I128SelectConst.checkSource f).isSome then some constSelectTheorem
+      else if (E2E.I128Amodes.checkSource f).isSome then some amodesTheorem
+      else if (E2E.I128BranchLeaf.checkSource f).isSome then some branchTheorem
+      else if (E2E.I128SplitLeaf.checkSource f).isSome then some splitTheorem
+      else if (E2E.I128IncomingPair.checkSource f).isSome then some incomingPairTheorem
+      else if (E2E.I128LiteralBits.checkSource f).isSome then some literalBitsTheorem
+      else if (E2E.I128Cmp.checkSource f).isSome then some cmpTheorem
+      else if (E2E.I128CmpBranch.checkSource f).isSome then some cmpBranchTheorem
+      else if (E2E.I128CmpImm.checkSource f).isSome then some cmpImmTheorem
+      else if (E2E.I128CmpExtend.checkSource f).isSome then some cmpExtendTheorem
+      else if (E2E.I128SplitLeaf.Concat.checkSource f).isSome then some concatTheorem
+      else if (E2E.I128WideUnary.checkSource f).isSome then some wideUnaryTheorem
+      else if proved.any (fun c => !c.probestack && !c.unwind) &&
+          (E2E.I128Stack.checkSource f).isSome then some stackTheorem
+      else if proved.any (fun c => !c.probestack && !c.unwind) &&
+          (E2E.I128StackTrap.checkSource f).isSome then some stackPairTheorem
+      else if proved.any (fun c => !c.probestack && !c.unwind) &&
+          (E2E.I128Stack.checkPastSlots f).isSome then some stuckStackTheorem
+      else none
+      let g ← (pfc.funcs.find? (·.name == p.name)).bind (·.func.toOption)
+      guard (I128Native.abiAgrees f g)
+      let vc ← (I128Native.code true f).toOption
+      pure (p.name, (vc, thm))
+  let specialCandidates := specialCandidates ++ nativeLeaves
+  let specialUsed ← IO.mkRef (#[] : Array (String × String))
   let allocNone : Array VCode → IO (Array (Except String AFunc)) := fun vcs => do
     -- regalloc2 sees the code as Cranelift's lowering gives it (`CraneliftInput.shape`, #551)
     let byName (n : String) : Option Clif.Function :=
@@ -542,6 +680,10 @@ def runCore (input output : String) (o : Opts) (src : String)
   let allocDefault : Array VCode → IO (Array (Except String AFunc)) := match proved with
     | some c => fun vcs => do
       rejected.set #[]; noFrame.set #[]
+      specialUsed.set (vcs.filterMap fun vc =>
+        (specialCandidates.lookup vc.name).map fun (_, thm) => (vc.name, thm))
+      let vcs := if specialCandidates.isEmpty then vcs else
+        vcs.map fun vc => ((specialCandidates.lookup vc.name).map (·.1)).getD vc
       StockConfig.admitWith c clif rejected noFrame allocNone vcs
     | none => allocNone
   let fa ← match stock with
@@ -576,29 +718,211 @@ def runCore (input output : String) (o : Opts) (src : String)
   -- call: `bl`/`blr` write x30, and so do the TLS descriptor call and `try_call`'s call) and every
   -- argument is in a register (`E2E.regArgsB`). A function without calls is unwound through by
   -- no exception, so the theorem's normal-return form covers it. Only with dead cleanup (the
-  -- theorem's pipeline), and not for an `i128`-legalised function (`backend_correct_legal_wide`
-  -- has no frameless form). (`--opt` is refused in this mode.) A function
+  -- theorem's pipeline). Checked i128 legalization can use the same frameless backend
+  -- theorem when its artifact is reproduced by the cleanup pipeline. A function
   -- constant-phi removal changed is covered by the theorem composed with the pass (`E2E.pass_lift`).
   -- With the spill fallback allocation (`AllocChecked` in place of `checkAlloc`), the theorem's
   -- `CompiledCleanupAL` form `E2E.backend_correct_final_cleanup_exL` covers it.
   let nf ← noFrame.get
+  let special ← specialUsed.get
+  let recs ← records.get
+  let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
+  let rs0 ← rejected.get
+  let probePatches : List (String × (FnAsm × String)) := match proved with
+    | some c =>
+      if c.unwind || !o.deadCleanup || mid.isSome then [] else
+        fa.funcs.filterMap fun a => do
+          let n := a.name
+          let nativeStack := special.any fun (name, thm) => name == n && thm == stackTheorem
+          let stackPair := special.any fun (name, thm) => name == n && thm == stackPairTheorem
+          let stuckStack := special.any fun (name, thm) => name == n && thm == stuckStackTheorem
+          guard (nativeStack || stackPair || stuckStack ||
+            (rs0.any (·.1 == n) && !special.any (·.1 == n)))
+          guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+          let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
+          let (vcp, rf, original, _) ← allocRecord n
+          let (af, asm, thm) ← if nativeStack || stackPair || stuckStack then do
+            let af := { original with probes := false }
+            let asm ← (emitFunc a.k af).toOption
+            if stackPair then
+              let _ ← E2E.I128StackTrap.check f af.frameSize asm
+              pure (af, asm, stackPairTheorem)
+            else if stuckStack then
+              let _ ← E2E.I128Stack.checkPastSlotsArtifact f af.frameSize asm
+              pure (af, asm, stuckStackTheorem)
+            else
+              let _ ← E2E.I128Stack.check f af.frameSize asm
+              pure (af, asm, stackTheorem)
+          else do
+            let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
+            guard (f == g)
+            match Backend.ProbeOff.compileAddr f a.k rf with
+            | .ok patch => some (patch.af, patch.asm, "Backend.ProbeOff.backend_correct_probe_off_addr")
+            | .error _ => (Backend.ProbeOff.compileMem f a.k rf).toOption.map fun patch =>
+                (patch.af, patch.asm, "Backend.ProbeOff.backend_correct_probe_off_mem")
+          guard ((StockConfig.probeSetting c (probeTotal af.frameSize .leaf)).toOption == some false)
+          guard ((StockConfig.admit c (clif n) vcp af).isOk)
+          pure (n, (asm, thm))
+    | none => []
+  let rs0 := rs0.filter fun (n, _) => (probePatches.lookup n).isNone
+  let fa := if probePatches.isEmpty then fa else
+    { fa with funcs := fa.funcs.map fun a => ((probePatches.lookup a.name).map (·.1)).getD a }
+  let incomingPairs : List (String × FnAsm) := match proved with
+    | some c => fa.funcs.filterMap fun a => do
+      let n := a.name
+      guard (special.any fun (name, thm) => name == n && thm == incomingPairTheorem)
+      guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+      let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
+      let (vcp, _, original, _) ← allocRecord n
+      let af ← (StockConfig.admit c (clif n) vcp original).toOption
+      let asm ← (emitFunc a.k (StockConfig.argLoadsFromSp af)).toOption
+      let _ ← E2E.I128IncomingPair.check f asm
+      pure (n, asm)
+    | none => []
+  let rs0 := rs0.filter fun (n, _) => (incomingPairs.lookup n).isNone
+  let fa := if incomingPairs.isEmpty then fa else
+    { fa with funcs := fa.funcs.map fun a => (incomingPairs.lookup a.name).getD a }
+  let probePatches := probePatches ++ incomingPairs.map fun (n, a) => (n, (a, incomingPairTheorem))
+  let spPatches : List (String × FnAsm) :=
+    if proved.isNone || !o.deadCleanup || mid.isSome then [] else
+      fa.funcs.filterMap fun a => do
+        let n := a.name
+        guard (!rs0.any (·.1 == n) && !special.any (·.1 == n) &&
+          !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+        let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
+        guard (!E2E.regArgsB f.sig)
+        let (_, rf, _, _) ← allocRecord n
+        let patch ← (Backend.IncomingArgSp.compileChecked f a.k rf).toOption
+        let old := patch.legacyAsm
+        guard (decide (old.name = a.name ∧ old.k = a.k ∧ old.lines = a.lines ∧
+          old.size = a.size ∧ old.traps = a.traps ∧ old.alias = a.alias))
+        pure (n, patch.asm)
+  let fa := if spPatches.isEmpty then fa else
+    { fa with funcs := fa.funcs.map fun a => (spPatches.lookup a.name).getD a }
+  -- Only the artifact theorem for Cranelift's permitted FMA outcomes can
+  -- clear the deterministic lowering theorem's rejection of these folds.
+  let coveredFma : List String := match proved with
+    | none => []
+    | some c => fa.unverified.filterMap fun (n, _) => do
+      let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
+      let g ← (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
+      guard (f == g && mid.isNone)
+      let a ← fa.funcs.find? (·.name == n)
+      let (vcp, rf, _, _) ← allocRecord n
+      let _ ← E2E.FmaLeaf.checkArtifact f vcp rf c.preserveFramePointers a
+      pure n
+  let coveredNative : List (String × String) :=
+    if proved.isNone || mid.isSome then [] else
+      source.funcs.filterMap fun p => do
+        guard (lg.accepted.contains p.name)
+        let f ← p.func.toOption
+        let a ← fa.funcs.find? (·.name == p.name)
+        if (E2E.IreduceLeaf.check f a).isSome then pure (p.name, reduceTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == logicTheorem) &&
+            (E2E.I128Logic.check f a).isSome then pure (p.name, logicTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == countTheorem) &&
+            (E2E.I128Count.check f a).isSome then pure (p.name, countTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == shiftTheorem) &&
+            (E2E.I128Shift.check f a).isSome then pure (p.name, shiftTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == arithTheorem) &&
+            (E2E.I128Arith.check f a).isSome then pure (p.name, arithTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == overflowTheorem) &&
+            (E2E.I128Arith.checkOverflow f a).isSome then pure (p.name, overflowTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == maskTheorem) &&
+            (E2E.I128Bmask.check f a).isSome then pure (p.name, maskTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == selectTheorem) &&
+            proved.any (fun c => (E2E.I128Select.check c.csdb f a).isSome) then
+          pure (p.name, selectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == extremaTheorem) &&
+            (E2E.I128Extrema.check f a).isSome then pure (p.name, extremaTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == floatSelectTheorem) &&
+            (E2E.I128FloatSelect.check f a).isSome then pure (p.name, floatSelectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == multiSelectTheorem) &&
+            (E2E.I128SelectMulti.check f a).isSome then pure (p.name, multiSelectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == constSelectTheorem) &&
+            (E2E.I128SelectConst.check f a).isSome then pure (p.name, constSelectTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == amodesTheorem) &&
+            (E2E.I128Amodes.check f a).isSome then pure (p.name, amodesTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == branchTheorem) &&
+            (E2E.I128BranchLeaf.check f a).isSome then pure (p.name, branchTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == splitTheorem) &&
+            (E2E.I128SplitLeaf.check f a).isSome then pure (p.name, splitTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == literalBitsTheorem) &&
+            (E2E.I128LiteralBits.check f a).isSome then pure (p.name, literalBitsTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpTheorem) &&
+            (E2E.I128Cmp.check f a).isSome then pure (p.name, cmpTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpBranchTheorem) &&
+            (E2E.I128CmpBranch.check f a).isSome then pure (p.name, cmpBranchTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpImmTheorem) &&
+            (E2E.I128CmpImm.check f a).isSome then pure (p.name, cmpImmTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == cmpExtendTheorem) &&
+            (E2E.I128CmpExtend.check f a).isSome then pure (p.name, cmpExtendTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == concatTheorem) &&
+            (E2E.I128SplitLeaf.Concat.check f a).isSome then pure (p.name, concatTheorem)
+        else if (nativeLeaves.lookup p.name).any (·.2 == wideUnaryTheorem) &&
+            (E2E.I128WideUnary.check f a).isSome then pure (p.name, wideUnaryTheorem)
+        else none
+  let fa := { fa with unverified := fa.unverified.filter fun (n, _) =>
+    !coveredFma.contains n && (coveredNative.lookup n).isNone }
+  let leafTheorem (name : String) :=
+    if lg.accepted.contains name then "E2E.backend_correct_legal_wide_cleanup_exL"
+    else "backend_correct_final_cleanup_leaf"
+  let legalLeafMiss? (name : String) (rf : RFunc) (a : FnAsm) : Option String := do
+    let some f := ((lg.file.funcs.find? (·.name == name)).bind (·.func.toOption))
+      | return "missing legalized function"
+    if !Backend.verifiable f then return "legalized function outside InSubset"
+    if Opt.ConstPhi.keeps header f then return "legalized function changed by constant-phi removal"
+    let .ok vc := lowerFunction f | return "lowerFunction failed on the legalized function"
+    if !Proof.Driver.lowerCheck f vc then return "lowerCheck rejected the legalized function"
+    let .ok vcp := prepareChecked (cleanupStage f vc) | return "prepareChecked failed"
+    if !(checkAlloc vcp rf).isOk then return "checkAlloc rejected the legalization's allocation"
+    let .ok af := lowerRFunc vcp rf | return "lowerRFunc failed on the legalized function"
+    let af := frameless false vcp af
+    let .ok a' := emitFunc a.k af | return "emitFunc failed on the legalized function"
+    if !(decide (a'.name = a.name ∧ a'.k = a.k ∧ a'.lines = a.lines ∧
+        a'.size = a.size ∧ a'.traps = a.traps ∧ a'.alias = a.alias)) then
+      return "the checked legalization pipeline does not reproduce the emitted function"
+    if !Proof.formsCoveredB ⟨a.k, af.slotBase⟩ vcp then return "FormsCovered"
+    none
   let leafMiss? (name : String) : Option String :=
     if !o.deadCleanup then some "no dead cleanup (backend_correct_final_cleanup_leaf's pipeline)"
-    else if lg.accepted.contains name then some "i128-legalised"
     else if !(fa.funcs.find? (·.name == name)).any (·.leafChk) then
       some "FnAsm.leafChk: a line other than ret names x29/x30"
     else if !((pf.funcs.find? (·.name == name)).bind (·.func.toOption)).any (E2E.regArgsB ·.sig) then
       some "E2E.regArgsB: an argument on the stack"
-    else none
-  let rs0 ← rejected.get
-  let leaves := nf.toList.filter fun p => fa.funcs.any (·.name == p.1) &&
+    else
+      match allocRecord name, fa.funcs.find? (·.name == name) with
+      | some (vcp, rf, af, chk), some a =>
+        if !(chk || (checkAlloc vcp rf).isOk) then some "allocation check"
+        else if !Proof.formsCoveredB ⟨a.k, af.slotBase⟩ vcp then some "FormsCovered"
+        else if lg.accepted.contains name then legalLeafMiss? name rf a
+        else none
+      | _, _ => some "missing compilation record"
+  let leaves := nf.toList.filter fun p => !coveredFma.contains p.1 && (coveredNative.lookup p.1).isNone &&
+    !special.any (·.1 == p.1) && fa.funcs.any (·.name == p.1) &&
     !fa.unverified.any (·.1 == p.1) && !fa.unvalidated.any (·.1 == p.1) && !rs0.any (·.1 == p.1)
   let outside := leaves.filterMap fun (n, why) => (leafMiss? n).map fun m =>
-    (n, s!"{why} outside backend_correct_final_cleanup_leaf: {m}")
+    (n, s!"{why} outside {leafTheorem n}: {m}")
   let fa := { fa with unverified := fa.unverified ++ outside }
   let coveredLeaves := (leaves.filter fun p => (leafMiss? p.1).isNone).map (·.1)
+  let checkedSpecial := special.toList.filter fun (n, _) =>
+    (coveredNative.lookup n).isNone && (probePatches.lookup n).isNone &&
+    !fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n) && !rs0.any (·.1 == n)
+  let specialMiss? (n : String) : Option String :=
+    if (nativeLeaves.lookup n).isSome then some "emitted native leaf failed its artifact check"
+    else match allocRecord n, fa.funcs.find? (·.name == n) with
+    | some (vcp, rf, af, chk), some a =>
+      if !(chk || (checkAlloc vcp rf).isOk) then some "allocation check"
+      else if !Proof.formsCoveredB ⟨a.k, af.slotBase⟩ vcp then some "FormsCovered"
+      else if nf.any (·.1 == n) then leafMiss? n
+      else none
+    | _, _ => some "missing compilation record"
+  let specialOutside := checkedSpecial.filterMap fun (n, thm) =>
+    (specialMiss? n).map fun why => (n, s!"outside {thm}: {why}")
+  let coveredSpecial := checkedSpecial.filter fun (n, _) => (specialMiss? n).isNone
+  let fa := { fa with unverified := fa.unverified ++ specialOutside }
   for n in coveredLeaves do
-    say (s!"lean-backend: {input}: %{n}: frameless leaf, backend_correct_final_cleanup_leaf " ++
+    say (s!"lean-backend: {input}: %{n}: frameless leaf, {leafTheorem n} " ++
       "(normal-return form: FnAsm.leafChk admits no call, so no exception unwinds through it)")
   -- The per-function verdict (#1096): a compiled function inside the theorems' scope is reported
   -- verified only by the theorem whose checkable premises `lean-backend` decided on the objects it
@@ -615,16 +939,18 @@ def runCore (input output : String) (o : Opts) (src : String)
   let provenOpt : Bool := match o.opt with
     | some c => c.rules == .cranelift && c.ruleAllow == .proven
     | none => false
-  let recs ← records.get
   let stockOn := !pipelineT && !o.opt.isSome && stock.isNone &&
     !(pfc.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry))
   let facts : List (String × FVTest.Backend.FnVerdict.Facts) := pf.funcs.filterMap fun p =>
     match p.func, fa.funcs.find? (·.name == p.name) with
     | .ok f, some a =>
       if fa.unverified.any (·.1 == p.name) || fa.unvalidated.any (·.1 == p.name) ||
-          coveredLeaves.contains p.name || rs0.any (·.1 == p.name) then none
+          coveredLeaves.contains p.name || (coveredSpecial.lookup p.name).isSome ||
+          coveredFma.contains p.name || (coveredNative.lookup p.name).isSome ||
+          (spPatches.lookup p.name).isSome || (probePatches.lookup p.name).isSome ||
+          rs0.any (·.1 == p.name) then none
       else
-        let rec? := (recs.find? (·.1 == p.name)).bind (·.2)
+        let rec? := allocRecord p.name
         let scope : FVTest.Backend.FnVerdict.Scope :=
           if Compile.functionE f then .integer else if Compile.functionET f then .typedT
           else if Compile.functionETC f then .typedTC else .typedTCF
@@ -670,7 +996,7 @@ def runCore (input output : String) (o : Opts) (src : String)
     wfile receipt
       ((StockConfig.receipt request none (some (← rejected.get).toList) o.deadCleanup).pretty ++ "\n")
   if let (some c, some receipt) := (proved, o.settingsReceipt) then
-    let rs ← rejected.get
+    let rs := rs0
     let verdict (name : String) : Lean.Json :=
       let why (p : List (String × String)) := p.lookup name
       if let some r := rs.toList.lookup name then
@@ -682,9 +1008,25 @@ def runCore (input output : String) (o : Opts) (src : String)
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unverified", Lean.toJson r)]
       else if let some r := why fa.unvalidated then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson false), ("unvalidated", Lean.toJson r)]
+      else if coveredFma.contains name then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson "E2E.FmaLeaf.backend_correct_fma_leaf"),
+          ("source_semantics", Lean.toJson "Clif.RunLoopFma")]
+      else if let some thm := coveredNative.lookup name then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson thm)]
+      else if let some (_, thm) := probePatches.lookup name then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson thm)]
+      else if (spPatches.lookup name).isSome then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson "Backend.IncomingArgSp.backend_correct_incoming_arg_sp")]
+      else if let some thm := coveredSpecial.lookup name then
+        Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
+          ("theorem", Lean.toJson thm)]
       else if coveredLeaves.contains name then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true),
-          ("theorem", Lean.toJson "backend_correct_final_cleanup_leaf"),
+          ("theorem", Lean.toJson (leafTheorem name)),
           ("frameless_leaf", Lean.toJson "no call (FnAsm.leafChk): the normal-return form covers it")]
       else if fa.funcs.any (·.name == name) then
         Lean.Json.mkObj [("compiled", Lean.toJson true), ("backend_correct", Lean.toJson true)]

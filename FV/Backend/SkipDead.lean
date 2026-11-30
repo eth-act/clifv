@@ -45,6 +45,15 @@ def skippable : Clif.Inst → Bool
   | .stackAddr .. => true
   | _ => false
 
+/-- Ordinary loads with no trap code; `atomicLoad` is excluded even when flagged `notrap`. -/
+def notrapLoadInst : Clif.Inst → Bool
+  | .load _ _ fl _ _ => fl.notrap
+  | _ => false
+
+/-- The existing skip policy, optionally extended to ordinary `notrap` loads. -/
+def skipAllowed (includeNotrap : Bool) (i : Clif.Inst) : Bool :=
+  if includeNotrap then skippable i || notrapLoadInst i else skippable i
+
 /-- The vregs an instruction reads (`vuseNums`). -/
 def useNums (m : MInst) : List Nat :=
   match m.operands with
@@ -143,12 +152,12 @@ structure SkipCand where
   uses : List Nat
 
 /-- The candidates, last block and last statement first (Cranelift's bottom-up order). -/
-def skipCands : List SkipCand :=
+def skipCands (includeNotrap : Bool := false) : List SkipCand :=
   ((List.range f.blocks.length).flatMap fun b => match f.blocks[b]? with
     | some B => (List.range B.body.length).filterMap fun j =>
       let ms := seg f R bl b j
       match B.body[j]? with
-      | some stm => if skippable stm.inst && !ms.isEmpty then
+      | some stm => if skipAllowed includeNotrap stm.inst && !ms.isEmpty then
           some ⟨b, j, ms.flatMap defNums, ms.flatMap useNums⟩ else none
       | none => none
     | none => []).reverse
@@ -187,8 +196,8 @@ def keepFix : Nat → Std.HashSet Nat → List SkipCand → List SkipCand
     if changed then keepFix fuel need rest else rest
 
 /-- The statements to skip, as a set of `(b, j)` (built once by `skipDeadImpl`). -/
-def skipDropSet : Std.HashSet (Nat × Nat) :=
-  let cands := skipCands f R bl
+def skipDropSet (includeNotrap : Bool := false) : Std.HashSet (Nat × Nat) :=
+  let cands := skipCands f R bl includeNotrap
   let dropped := keepFix (cands.length + 1) (fixedUses f R bl vc cands) cands
   Std.HashSet.ofList (dropped.map fun c => (c.b, c.j))
 
@@ -197,13 +206,18 @@ def skipDrops : Nat → Nat → Bool :=
   fun b j => (skipDropSet f R bl vc).contains (b, j)
 
 end
-/-- `skipAt f drop b j`: `drop b j`, for a `skippable` statement. -/
-def skipAt (f : Clif.Function) (drop : Nat → Nat → Bool) (b j : Nat) : Bool :=
+/-- Keep a proposed deletion only for statements admitted by the source policy. -/
+def skipAtUsing (includeNotrap : Bool) (f : Clif.Function)
+    (drop : Nat → Nat → Bool) (b j : Nat) : Bool :=
   drop b j && match f.blocks[b]? with
     | some B => match B.body[j]? with
-      | some stm => skippable stm.inst
+      | some stm => skipAllowed includeNotrap stm.inst
       | none => false
     | none => false
+
+/-- `skipAt f drop b j`: `drop b j`, for a `skippable` statement. -/
+def skipAt (f : Clif.Function) (drop : Nat → Nat → Bool) : Nat → Nat → Bool :=
+  skipAtUsing false f drop
 
 /-- **The skip of unused statements** on `lowerFunction f`'s VCode `vc` (the lowering re-run as
 `lowerCheck` runs it); `vc` itself if the lowering does not re-run or the deletion check fails. -/
@@ -219,14 +233,14 @@ def skipDead (f : Clif.Function) (vc : VCode) : VCode :=
       let mask := skipMask f R bl vc (skipAt f (skipDrops f R bl vc))
       if deleteCheck vc mask then deleteWith vc mask else vc
 
-/-- `skipDead` as the compiler runs it (`skipDead_eq_impl`, `@[csimp]`): the set of skipped
+/-- The executable skip (optionally including ordinary `notrap` loads). The set of skipped
 statements is built once. Lean compiles the function-valued `skipDrops` at its full arity, so in
 `skipDead` every `drop b j` query rebuilt the candidates and the fixpoint: quadratic in the
 statements, hours on corpus/clif-regress/large_frame.clif (9,000 statements in one block). The
 lowering is re-run with records without class arrays (`lowBlocksLite`, #1057: the full records
 take statements × vregs memory), which the skip does not read (`skipDropSet_lite`,
 `skipMask_lite`). -/
-def skipDeadImpl (f : Clif.Function) (vc : VCode) : VCode :=
+def skipDeadImplUsing (includeNotrap : Bool) (f : Clif.Function) (vc : VCode) : VCode :=
   match buildCtx f with
   | .error _ => vc
   | .ok (ctx, _, st0) =>
@@ -235,12 +249,22 @@ def skipDeadImpl (f : Clif.Function) (vc : VCode) : VCode :=
     | none => vc
     | some bl =>
       let R := renOf (gnAt (gnTable st0.nextVreg (aliasOf f bl)))
-      let tbl := skipDropSet f R bl vc
-      let mask := skipMask f R bl vc (skipAt f fun b j => tbl.contains (b, j))
+      let tbl := skipDropSet f R bl vc includeNotrap
+      let mask := skipMask f R bl vc (skipAtUsing includeNotrap f fun b j => tbl.contains (b, j))
       if deleteCheck vc mask then deleteWith vc mask else vc
 
-theorem skipDropSet_lite (f : Clif.Function) (R : Reg → Reg) (bl : List BLow) (vc : VCode) :
-    skipDropSet f R (bl.map liteBL) vc = skipDropSet f R bl vc := by
+/-- The legacy skip executable (`skipDead_eq_impl`). -/
+def skipDeadImpl (f : Clif.Function) (vc : VCode) : VCode :=
+  skipDeadImplUsing false f vc
+
+/-- The optional stock skip: the same checked deletion, also allowing ordinary `notrap` loads.
+The default compiler continues to use `skipDead`. -/
+def skipDeadNotrap (f : Clif.Function) (vc : VCode) : VCode :=
+  skipDeadImplUsing true f vc
+
+theorem skipDropSet_lite (f : Clif.Function) (R : Reg → Reg) (bl : List BLow) (vc : VCode)
+    (includeNotrap : Bool := false) :
+    skipDropSet f R (bl.map liteBL) vc includeNotrap = skipDropSet f R bl vc includeNotrap := by
   unfold skipDropSet skipCands fixedUses
   rw [seg_lite, tseg_lite]
 
@@ -251,7 +275,7 @@ theorem skipMask_lite (f : Clif.Function) (R : Reg → Reg) (bl : List BLow) (vc
 
 @[csimp] theorem skipDead_eq_impl : @skipDead = @skipDeadImpl := by
   funext f vc
-  unfold skipDead skipDeadImpl
+  unfold skipDead skipDeadImpl skipDeadImplUsing
   cases buildCtx f with
   | error _ => rfl
   | ok r =>

@@ -7,8 +7,8 @@ namespace E2E
 open Backend Backend.Proof Backend.Proof.Driver Backend.DeadCleanup
 
 theorem backend_correct_m4_cleanup_exL {p : Clif.Program} {f : Clif.Function} {k : Nat} {vc vcp : VCode}
-    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin}
-    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb)
+    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap)
     {F : Arm.ArmState → BitVec 64 → Prop} {ctx : Arm.ArmState → FnCtx}
     {X : Arm.ArmState → ExtSem}
     {syms : String → Option Nat} {slotOff out K : Nat} {astep : Arm.ArmState → Arm.ArmState}
@@ -77,13 +77,14 @@ theorem backend_correct_m4_cleanup_ex {p : Clif.Program} {f : Clif.Function} {k 
     hcs hrel htr fuel
 
 theorem hasTry_of_hasTryCallCleanupAL {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
-    {af : AFunc} {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupAL f k vc vcp rf af fa fb)
+    {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap)
     (h : vcp.hasTryCall = true) : ∃ B ∈ f.blocks, B.term.isTry = true :=
   Classical.byContradiction fun hn => by
     have hf : ∀ B ∈ f.blocks, B.term.isTry = false := fun B hB =>
       Bool.eq_false_iff.mpr fun ht => hn ⟨B, hB, ht⟩
     rw [noTryCall_of_prepCheck hc.prepOk
-      (cleanupStage_noTryCall f (noTryCall_of_check hc.lowerOk hf))] at h
+      (cleanupStageWith_noTryCall hc.lowerOk (noTryCall_of_check hc.lowerOk hf))] at h
     cases h
 
 theorem hasTry_of_hasTryCallCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
@@ -92,10 +93,12 @@ theorem hasTry_of_hasTryCallCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCo
   hasTry_of_hasTryCallCleanupAL hc.toL h
 
 theorem hasTls_of_vcodeCleanupAL {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
-    {af : AFunc} {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupAL f k vc vcp rf af fa fb)
+    {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap)
     (h : vcp.hasTls = true) : hasTls f = true := by
   cases hf : hasTls f
-  · rw [noTls_of_prepCheck hc.prepOk (cleanupStage_noTls f (noTls_of_check hc.lowerOk hf))] at h
+  · rw [noTls_of_prepCheck hc.prepOk (cleanupStageWith_noTls hc.lowerOk
+      (noTls_of_check hc.lowerOk hf))] at h
     cases h
   · rfl
 
@@ -105,10 +108,11 @@ theorem hasTls_of_vcodeCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCode} {
   hasTls_of_vcodeCleanupAL hc.toL h
 
 theorem outgoing_le_intBaseCleanupAL {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
-    {af : AFunc} {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupAL f k vc vcp rf af fa fb) :
+    {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap) :
     vc.outgoing ≤ (RAFrame.compute vcp rf).intBase := by
   simp only [RAFrame.compute]
-  rw [outgoing_of_prepCheck hc.prepOk, cleanupStage_outgoing]
+  rw [outgoing_of_prepCheck hc.prepOk, cleanupStageWith_outgoing hc.lowerOk]
   exact le_alignTo _ 16 (by decide)
 
 theorem outgoing_le_intBaseCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
@@ -117,23 +121,23 @@ theorem outgoing_le_intBaseCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCod
   outgoing_le_intBaseCleanupAL hc.toL
 
 set_option maxHeartbeats 1000000 in
-theorem stackArgsAvoid_frameWCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
-    {af : AFunc} {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupA f k vc vcp rf af fa fb) {K : Nat}
-    {s : Arm.ArmState} {base ra : BitVec 64} {args : List Clif.Val} (hres : StackAvail K af s)
-    (_hent : AbiEntry fb base ra s) (hargs : ArgsIn f.sig args s) :
+private theorem stackArgsAvoid_frameW_of_lowerRFunc {f : Clif.Function} {vcp : VCode}
+    {rf : RFunc} {af : AFunc} (halloc : lowerRFunc vcp rf = .ok af) {K : Nat}
+    {s : Arm.ArmState} {args : List Clif.Val} (hres : StackAvail K af s)
+    (hargs : ArgsIn f.sig args s) :
     StackArgsAvoid (frameW K (RAFrame.compute vcp rf).intBase (RAFrame.compute vcp rf).size af s)
       f.sig args s := by
   intro off v hm j hj hF
   have h := hargs _ _ hm
   simp only at h
-  have hframe := lowerRFunc_frame hc.alloc
-  have hfs := (lowerRFunc_ok hc.alloc).1.1
+  have hframe := lowerRFunc_frame halloc
+  have hfs := (lowerRFunc_ok halloc).1.1
   have hD : frameDrop af = af.frameSize + 16 := by simp [frameDrop, hframe]
   have hsz : (RAFrame.compute vcp rf).size ≤ af.frameSize := by
     have e : (RAFrame.compute vcp rf).total =
         alignTo ((RAFrame.compute vcp rf).size + vcp.slotBytes) 16 +
           clobberBytes rf.saved := rfl
-    rw [(lowerRFunc_ok hc.alloc).1.1, e]
+    rw [hfs, e]
     exact Nat.le_trans (Nat.le_trans (Nat.le_add_right _ _) (le_alignTo16 _))
       (Nat.le_add_right _ _)
   have hsp := hres.1.1
@@ -155,8 +159,17 @@ theorem stackArgsAvoid_frameWCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VC
       bv_omega
     omega
 
+theorem stackArgsAvoid_frameWCleanupA {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
+    {af : AFunc} {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupA f k vc vcp rf af fa fb) {K : Nat}
+    {s : Arm.ArmState} {base ra : BitVec 64} {args : List Clif.Val} (hres : StackAvail K af s)
+    (_hent : AbiEntry fb base ra s) (hargs : ArgsIn f.sig args s) :
+    StackArgsAvoid (frameW K (RAFrame.compute vcp rf).intBase (RAFrame.compute vcp rf).size af s)
+      f.sig args s :=
+  stackArgsAvoid_frameW_of_lowerRFunc hc.alloc hres hargs
+
 theorem stackArgsAvoid_frameWCleanupAL {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc}
-    {af : AFunc} {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupAL f k vc vcp rf af fa fb) {K : Nat}
+    {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap) {K : Nat}
     {s : Arm.ArmState} {base ra : BitVec 64} {args : List Clif.Val} (hres : StackAvail K af s)
     (_hent : AbiEntry fb base ra s) (hargs : ArgsIn f.sig args s) :
     StackArgsAvoid (frameW K (RAFrame.compute vcp rf).intBase (RAFrame.compute vcp rf).size af s)
@@ -165,11 +178,13 @@ theorem stackArgsAvoid_frameWCleanupAL {f : Clif.Function} {k : Nat} {vc vcp : V
   · intro off v hm
     obtain ⟨r, hr⟩ := regArgsB_spec (hc.leaf hf).2 _ (List.of_mem_zip hm).1
     cases hr
-  · exact stackArgsAvoid_frameWCleanupA (hc.toA hf) hres _hent hargs
+  · exact stackArgsAvoid_frameW_of_lowerRFunc (hc.alloc.lowerRFunc_of_frame hf) hres hargs
 
+/-- The emitted `FnBin` refines the original CLIF under either checked skip policy.
+`includeNotrap := true` uses the optional stock deletion before pruning and preparation. -/
 theorem backend_correct_final_cleanup_exL {p : Clif.Program} {f : Clif.Function} {k : Nat} {vc vcp : VCode}
-    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin}
-    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb)
+    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap)
     {X : ExtSem} {H : ArmHooks} {syms : String → Option Nat} {slotOff : Nat} {env : Clif.Env}
     {K : Nat}
     -- the straight-line forms of the prepared VCode are covered (decided by `formsCoveredB`)
