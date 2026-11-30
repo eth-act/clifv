@@ -5738,10 +5738,8 @@ split between the unrolled form and `StackProbeLoop` depends on `total_stacksize
   that calls, `AFunc.callsOut`, else `.leaf`: `AFunc.isCaller_of_probes`).
 * The compiler (`lowerRFunc`, `allocate`) builds every function with `probes := true`, so
   `Compiled`, `backend_correct*` and every theorem above them state what they stated: they are
-  about cg_clif's configuration, and their generated code is unchanged. Only the
-  stock-configured driver (`lean-backend --stock-config`, `StockConfig.probeSetting`; outside
-  `backend_correct`, as before) sets `probes := false`, for `enable_probestack=false` and for a
-  function below the guard size of a setting Lean does not implement.
+  about cg_clif's configuration, and their generated code is unchanged. The proved settings
+  path admits probe-disabled artifacts only when the corresponding checked theorem applies.
 * Statements that changed (names kept; the old statement no longer type-checks because the
   argument's type changed, and the new one says the same for `.leaf`/`.caller` and adds `.off`):
   every theorem with a `calls` binder (`prologueLines_*`, `prologue_ok`, `prologue_writes`,

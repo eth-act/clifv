@@ -38,6 +38,6 @@ def main():
   env={**os.environ,'LEAN_REGALLOC':str(shim),'CLIFV_ALIGNMENT_TRACE':str(trace),'CLIFV_ALIGNMENT_ORACLE':os.environ.get('CLIFV_ALIGNMENT_ORACLE',os.environ.get('LEAN_REGALLOC',str(ROOT/'rust/target/release/lean-regalloc')))}
   # the numbering hints are an oracle shim of regalloc2 (`lean-backend`'s default is the Lean
   # allocator since V4b-2, #274): keep regalloc2 unless the options choose an allocator
-  opts=sys.argv[1:] if '--regalloc' in sys.argv or '--stock-config' in sys.argv else [*sys.argv[1:],'--regalloc','regalloc2']
+  opts=sys.argv[1:] if '--regalloc' in sys.argv or '--settings' in sys.argv else [*sys.argv[1:],'--regalloc','regalloc2']
   return subprocess.call([backend,*opts],env=env)
 if __name__=='__main__':sys.exit(main())

@@ -146,7 +146,7 @@ on `skipArgWitness` (ten `i64` parameters, `v8` unused) the load of `v8` is dele
 
 The entry loads, measured on `%g586` of #586 (ten `i64` parameters, `store v9, v0;
 v10 = iadd v1, v9; return v10`): 32 → 28 bytes, stock 28 (the remaining difference is the
-base register of the load of `v9`, #959); with `--stock-config` the bytes are stock's. The
+base register of the load of `v9`, #959); the former experimental `--stock-config` mode matched stock. The
 load stays where `skipStage` does not run, and #586 stays open for that: a function outside
 subset E (e.g. one with a float operation), a function that is not validated (outside the
 theorems' scope or over the validation budget), and `--no-dead-cleanup`. No function of

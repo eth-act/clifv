@@ -15,7 +15,6 @@ SPEC.loader.exec_module(BUILD)
 
 REPO = "eth-act/clifv"
 EXE_MODULES = {"lean-backend": "FVTest.Backend.Main", "lean-backend-lowering-trace": "FVTest.Backend.Lowering.Trace",
-               "lean-stock-lowering-compare": "FVTest.Backend.Lowering.StockComparison",
                "lean-stock-lowering-test": "FVTest.Backend.Lowering.StockTest"}
 LAKEFILE = ('name = "t"\n[[lean_lib]]\nname = "FV"\n[[lean_lib]]\nname = "FVTest"\n'
             + "".join(f'[[lean_exe]]\nname = "{e}"\nroot = "{m}"\n' for e, m in EXE_MODULES.items())
@@ -28,7 +27,6 @@ TREE = {
     "FV/Unused.lean": "def u := 1\n",
     "FVTest/Backend/Main.lean": "import FV.B\ndef main : IO Unit := pure ()\n",
     "FVTest/Backend/Lowering/Trace.lean": "import FV.A\ndef main : IO Unit := pure ()\n",
-    "FVTest/Backend/Lowering/StockComparison.lean": "import FV.A\ndef main : IO Unit := pure ()\n",
     "FVTest/Backend/Lowering/StockTest.lean": "import FV.A\ndef main : IO Unit := pure ()\n",
     "FVTest/Other.lean": "import FV.Unused\ndef main : IO Unit := pure ()\n",
     "scripts/lake-module-peaks.tsv": "FV.A\t100\t300\nFV.B\t100\t30\n",
@@ -232,7 +230,7 @@ class FindTests(Repo):
     def test_no_run_at_all_builds_the_cone(self):
         found = self.find([], {})
         self.assertIsNone(found["run"])
-        self.assertEqual(found["estimate_s"], round(BUILD.TIME_SCALE * (330 + 4 * BUILD.DEFAULT_SECS)))
+        self.assertEqual(found["estimate_s"], round(BUILD.TIME_SCALE * (330 + len(EXE_MODULES) * BUILD.DEFAULT_SECS)))
 
     def test_only_the_newest_candidates_are_examined(self):
         shas = [self.commit({"docs/x.md": f"{i}\n"}) for i in range(BUILD.CANDIDATES + 3)]

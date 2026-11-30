@@ -35,6 +35,11 @@ import FV.E2E.I128SelectConst
 import FV.E2E.I128BranchLeaf
 import FV.E2E.I128SplitLeaf
 import FV.E2E.I128IncomingPair
+import FV.E2E.HalfwordPlanCorrect
+import FV.E2E.MixedSpillCorrect
+import FV.Backend.MixedSpill
+import FV.E2E.PreserveAllCorrect
+import FV.Backend.PreserveAll
 import FV.E2E.I128LiteralBits
 import FV.E2E.I128AmodesLeaf
 import FV.E2E.I128CmpImm
@@ -122,11 +127,10 @@ dead cleanup) so are the typed theorems (#1112, `FV/E2E/PassTypedCleanup.lean`):
 `backend_correct_legal_wide_…` and `backend_correct_legal_pass_wide_…` (`FVTest.Backend.FnVerdict`).
 
 With `--settings <request.json> --settings-receipt <receipt.json>` (the proved settings mode),
-the settings of a Cranelift filetest (the `--stock-config` request schema) are compiler input:
+the settings of a Cranelift filetest are compiler input:
 settings the proved compiler does not implement reject the request (exit 3) or, per function,
-the function's output (`StockConfig.admit`; "compiled, not for these settings: …"). No
-stock-configured step runs: the functions are compiled exactly as without the option. The
-receipt lists, per function, whether `backend_correct` covers it. Without `preserve_frame_pointers`
+the function's output (`StockConfig.admit`; "compiled, not for these settings: …"). The
+receipt lists the proof coverage of each output. Without `preserve_frame_pointers`
 a leaf that needs no frame is compiled without one (`Backend.frameless`); it is covered by
 `E2E.backend_correct_final_cleanup_leaf` (normal-return form: the leaf makes no call) when its
 code passes `FnAsm.leafChk` and its arguments are in registers (`E2E.regArgsB`), which stderr and
@@ -169,7 +173,7 @@ function. Otherwise `f` is compiled exactly as without the option (same
 objects, same lines). One more line says which: `%name: midval: validated (…)`, `%name: midval:
 validated at link level (…)`, or
 `%name: midval: rejected (…)` / `validated, not composed (…)`, `…; compiled from the .unopt.clif as
-without --midval-opt`. Only in the default mode (dead cleanup; no `--opt`, `--stock-config`,
+without --midval-opt`. Only in the default mode (dead cleanup; no `--opt`,
 `--settings` or `--pipeline-t`). The effects of a compilation are deferred (`Act`) so that the one
 not kept leaves no trace.
 -/
@@ -177,7 +181,7 @@ not kept leaves no trace.
 open Backend
 
 def usage : String :=
-  "usage: lean-backend <in.clif> <out.o|out.s> [--traps <out.json>] [--rules <out.txt>] [--dump <dir>] [--regalloc lean|regalloc2|spill|stack|regalloc2-small] [--personality <sym>] [--opt] [--dead-cleanup|--no-dead-cleanup] [--pipeline-t] [--skip-unverified] [--midval-opt <g.opt.clif>] [--stock-config <request.json> --config-receipt <receipt.json>] [--settings <request.json> --settings-receipt <receipt.json>]"
+  "usage: lean-backend <in.clif> <out.o|out.s> [--traps <out.json>] [--rules <out.txt>] [--dump <dir>] [--regalloc lean|regalloc2|spill|stack|regalloc2-small] [--personality <sym>] [--opt] [--dead-cleanup|--no-dead-cleanup] [--pipeline-t] [--skip-unverified] [--midval-opt <g.opt.clif>] [--settings <request.json> --settings-receipt <receipt.json>]"
 
 /-- The rules the end-to-end theorem covers: the emitter-subset closure, and the `try_call`
 rules of `lower_branch` (ids 1034 `bl`, 1035 GOT + `blr`: `Backend.Proof.tryRootRule`, proven by
@@ -196,13 +200,9 @@ structure Opts where
   regalloc : Option String := none
   opt : Option Opt.Config := none
   personality : Option String := none
-  stockConfig : Option String := none
-  configReceipt : Option String := none
   /-- `--settings <request.json>` (with `--settings-receipt <receipt.json>`): the proved settings
-  mode. The request has `--stock-config`'s schema. The proved compiler compiles every function
-  unchanged (no stock-configured step); a function's output is for these settings only where it
-  implements them (`StockConfig.admit`), and the receipt says per function whether
-  `backend_correct` covers it. -/
+  mode. Admission is checked per function (`StockConfig.admit`); the receipt
+  also records whether a correctness theorem applies to the emitted artifact. -/
   settings : Option String := none
   settingsReceipt : Option String := none
   deadCleanup : Bool := true
@@ -210,7 +210,7 @@ structure Opts where
   D0 lowering, no dead cleanup, no Stock routes), the compiler `crate_correct_inScope` covers.
   Only for regenerating `crate-proofs/Crates/InScopeInputs` (`scripts/regen-crate-proofs.sh`). -/
   pipelineT : Bool := false
-  /-- `--skip-unverified` (#1074): in the default mode (no `--opt`, `--stock-config`,
+  /-- `--skip-unverified` (#1074): in the default mode (no `--opt`,
   `--settings` or `--pipeline-t`), a function whose verdict is unverified before it is compiled
   is not compiled (`preUnverifiedOf`). `cargo fv` passes it under `--lean-link`, where an
   unverified function's code is never used. -/
@@ -221,7 +221,7 @@ structure Opts where
   `Opt.MidVal.emitC`) and, when it holds and the theorem of the compiled `g` composes with the
   validator (`FVTest.Backend.FnVerdict.midvalVerdict`), compiles `g` and names the theorem through
   the validator, about the source function `f`; otherwise it compiles `f` exactly as without the
-  option. Only in the default mode (dead cleanup; no `--opt`, `--stock-config`, `--settings` or
+  option. Only in the default mode (dead cleanup; no `--opt`, `--settings` or
   `--pipeline-t`). -/
   midvalOpt : Option String := none
 
@@ -478,32 +478,13 @@ def runCore (input output : String) (o : Opts) (src : String)
     (rc, mid.map fun _ => s!"lean-backend exits with {rc} on the optimised function")
   let pipelineT := o.pipelineT || (← IO.getEnv "FV_PIPELINE_T") == some "1"
   let o := if pipelineT then { o with deadCleanup := false } else o
-  if o.configReceipt.isSome != o.stockConfig.isSome then
-    say "lean-backend: --stock-config and --config-receipt must be supplied together"
-    return fin 2
-  if o.stockConfig.isSome && (o.opt.isSome || o.regalloc.any (· != "regalloc2") || o.personality.isSome) then
-    say "lean-backend: stock configuration forbids independent opt/regalloc/personality overrides"
-    return fin 2
   if o.settingsReceipt.isSome != o.settings.isSome then
     say "lean-backend: --settings and --settings-receipt must be supplied together"
     return fin 2
-  if o.settings.isSome && (o.stockConfig.isSome || o.opt.isSome || o.regalloc.any (· != "regalloc2") ||
+  if o.settings.isSome && (o.opt.isSome || o.regalloc.any (· != "regalloc2") ||
       o.personality.isSome || pipelineT) then
-    say "lean-backend: --settings (the proved compiler) forbids --stock-config, --opt, --regalloc, --personality and --pipeline-t"
+    say "lean-backend: --settings forbids --opt, allocator overrides, --personality and --pipeline-t"
     return fin 2
-  let mut stock : Option StockConfig.Config := none
-  if let some path := o.stockConfig then
-    let request ← match Lean.Json.parse (← IO.FS.readFile path) with
-      | .ok j => pure j
-      | .error e => do say s!"lean-backend: invalid configuration JSON: {e}"; return fin 2
-    let checked := StockConfig.parse request
-    let error := match checked with | .ok _ => none | .error e => some e
-    if let some receipt := o.configReceipt then
-      wfile receipt ((StockConfig.receipt request error none o.deadCleanup).pretty ++ "\n")
-    match checked with
-    | .error e => say s!"lean-backend: unsupported stock configuration: {e}"; return fin 3
-    | .ok c => stock := some c
-  -- the proved settings mode: the same request schema, the proved compiler unchanged
   let mut proved : Option StockConfig.Config := none
   if let (some path, some receipt) := (o.settings, o.settingsReceipt) then
     let request ← match Lean.Json.parse (← IO.FS.readFile path) with
@@ -518,7 +499,6 @@ def runCore (input output : String) (o : Opts) (src : String)
   let ra := o.regalloc.getD "regalloc2"
   let some runAlloc ← allocRunOfName? ra
     | do say s!"lean-backend: unknown allocator {ra}"; return fin 2
-  -- the stock configuration requires regalloc2 (checked above)
   let alloc := (← Allocator.ofName? ra).getD .spill
   -- `--midval-opt`: the validated optimised function `g` in place of the source function
   let source0 := Clif.parseFile src
@@ -563,7 +543,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let unvTry : List (String × String) := []
   -- `--skip-unverified` (#1074): a function unverified before it is compiled is not compiled
   let skipped : List (String × String × String) :=
-    if o.skipUnverified && o.opt.isNone && stock.isNone && proved.isNone && !pipelineT then
+    if o.skipUnverified && o.opt.isNone && proved.isNone && !pipelineT then
       pfc.funcs.filterMap fun p => p.func.toOption.bind fun f =>
         (preUnverifiedOf ((unv128 ++ unvTry).lookup p.name) f).map fun (k, r) => (p.name, k, r)
     else []
@@ -686,31 +666,12 @@ def runCore (input output : String) (o : Opts) (src : String)
         vcs.map fun vc => ((specialCandidates.lookup vc.name).map (·.1)).getD vc
       StockConfig.admitWith c clif rejected noFrame allocNone vcs
     | none => allocNone
-  let fa ← match stock with
-    | none => (if pipelineT then compileFileWith allocNone pfc (unv128 ++ unvTry) false
-        else compileFileReturnPinWhen (!o.opt.isSome &&
-          !(pfc.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry)))
-          allocDefault pfc (unv128 ++ unvTry) o.deadCleanup)
-    | some c => do
-      -- native `i128` lowering for the functions `I128Native.nativeSet` admits (#554)
-      let native := if pipelineT then [] else I128Native.nativeSet source pfc o.deadCleanup
-      let configuredAlloc : Array VCode → IO (Array (Except String AFunc)) := fun vcs => do
-        -- A whole-file retry replaces the previous attempt's configuration receipt.
-        rejected.set #[]
-        StockConfig.allocateWith c clif rejected allocNone (I128Native.replace native vcs)
-      -- The functions are lowered as in the default mode (validated where their theorem
-      -- applies, so the validated cleanup also skips dead code, #968, #969). The native `i128`
-      -- functions stay unvalidated: `I128Native.replace` replaces their VCode.
-      let why := "experimental stock-configured driver (outside backend_correct)"
-      let fa ← compileFileReturnPinWhen (!pipelineT && !o.opt.isSome &&
-          !(pfc.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry)))
-        configuredAlloc pfc
-        (unv128 ++ unvTry ++ native.map (fun (n, _) => (n, why))) o.deadCleanup
-      -- Every compiled function stays outside `backend_correct` in this mode: the configured
-      -- allocation and the native `i128` code are unverified.
-      pure { fa with
-        unverified := fa.funcs.map fun a => (a.name, ((unv128 ++ unvTry).lookup a.name).getD why)
-        unvalidated := [] }
+  let stockOn := !pipelineT && !o.opt.isSome &&
+    !(pfc.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry))
+  let fa ← if pipelineT then
+    compileFileWith allocNone pfc (unv128 ++ unvTry) false
+  else
+    compileFileReturnPinWhen stockOn allocDefault pfc (unv128 ++ unvTry) o.deadCleanup
   let fa := { fa with unsupported := fa.unsupported ++ overCompile }
   -- Frameless leaves (`--settings`, `preserve_frame_pointers=false`, #1028) are inside
   -- `E2E.backend_correct_final_cleanup_leaf` when its premises on the compiled function hold:
@@ -728,6 +689,63 @@ def runCore (input output : String) (o : Opts) (src : String)
   let recs ← records.get
   let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
   let rs0 ← rejected.get
+  -- Admit the stock selector's allocation only when the emitted code implements
+  -- the original ordered reads and result, as checked directly on the artifact.
+  let halfwordPatches : List (String × (FnAsm × String)) ← match proved with
+    | some c =>
+      if c.unwind || c.preserveFramePointers || mid.isSome then pure [] else
+        fa.funcs.filterMapM fun a => do
+          let candidate : Option (Clif.Function × Stock.Result) := do
+            guard (!fa.unverified.any (·.1 == a.name) && !fa.unvalidated.any (·.1 == a.name))
+            let [p] := source.funcs.filter (fun (p : Clif.ParsedFunction) => p.name == a.name) | none
+            let f ← p.func.toOption
+            let _ ← E2E.HalfwordPlan.checkSource f
+            let result ← (Stock.lower f).toOption
+            pure (f, result)
+          let some (f, result) := candidate | return none
+          let allocated ← alloc.runAt #[⟨result.code, result.edgeArgs⟩]
+          return do
+            let original ← allocated[0]?.bind Except.toOption
+            let af ← (StockConfig.admit c (clif a.name) result.code original).toOption
+            let asm ← (emitFunc a.k af).toOption
+            let _ ← E2E.HalfwordPlan.check f asm
+            pure (a.name, (asm, "E2E.HalfwordPlan.backend_correct_halfword_plan"))
+    | none => pure []
+  let mixedSpillPatches : List (String × (FnAsm × String)) := match proved with
+    | some c =>
+      if c.unwind || mid.isSome then [] else
+        fa.funcs.filterMap fun a => do
+          let n := a.name
+          guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+          let [p] := source.funcs.filter (fun (p : Clif.ParsedFunction) => p.name == n) | none
+          let f ← p.func.toOption
+          let _ ← E2E.MixedSpill.checkSource f
+          let (vc, rf, original, _) ← allocRecord n
+          let moved ← Backend.MixedSpill.candidate vc rf original
+          let af ← (StockConfig.admit c (clif n) vc moved).toOption
+          let asm ← (emitFunc a.k af).toOption
+          let q ← E2E.MixedSpill.check f asm
+          guard (q.machine.size == af.frameSize)
+          pure (n, (asm, "E2E.MixedSpill.backend_correct_mixed_spill"))
+    | none => []
+  let preserveAllPatches : List (String × (FnAsm × String)) ← match proved with
+    | some c =>
+      if c.unwind || mid.isSome then pure [] else
+        fa.funcs.filterMapM fun a => do
+          let original : Option (Clif.Function × List Nat) := do
+            guard (!fa.unverified.any (·.1 == a.name) && !fa.unvalidated.any (·.1 == a.name))
+            let [p] := source.funcs.filter (fun (p : Clif.ParsedFunction) => p.name == a.name) | none
+            let f ← p.func.toOption
+            let q ← E2E.PreserveAll.checkSource f
+            pure (f, q.calls)
+          let some (f, calls) := original | return none
+          let some (vc, af) ← Backend.PreserveAll.candidate alloc f calls | return none
+          return do
+            let admitted ← (StockConfig.admit c (clif a.name) vc af).toOption
+            let asm ← (emitFunc a.k admitted).toOption
+            let _ ← E2E.PreserveAll.check f asm
+            pure (a.name, (asm, "E2E.PreserveAll.backend_correct_preserve_all"))
+    | none => pure []
   let probePatches : List (String × (FnAsm × String)) := match proved with
     | some c =>
       if c.unwind || !o.deadCleanup || mid.isSome then [] else
@@ -764,6 +782,7 @@ def runCore (input output : String) (o : Opts) (src : String)
           guard ((StockConfig.admit c (clif n) vcp af).isOk)
           pure (n, (asm, thm))
     | none => []
+  let probePatches := probePatches ++ halfwordPatches ++ mixedSpillPatches ++ preserveAllPatches
   let rs0 := rs0.filter fun (n, _) => (probePatches.lookup n).isNone
   let fa := if probePatches.isEmpty then fa else
     { fa with funcs := fa.funcs.map fun a => ((probePatches.lookup a.name).map (·.1)).getD a }
@@ -929,7 +948,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   -- emitted (`FVTest.Backend.FnVerdict`: the path, the theorem, the checks); a failing premise
   -- (`formsCoveredB`, `checkAlloc` of the spill fallback, the typed re-run) makes it unverified.
   -- The Stock routes run when `compileFileReturnPinWhen` is enabled (no `--opt`, no `try_call` in
-  -- the file the driver compiles, `pfc`, not `--pipeline-t`, not the stock-configured driver; #1107:
+  -- the file the driver compiles, `pfc`, not `--pipeline-t`; #1107:
   -- the same condition as the driver's). Their `SemanticABI.checkCalls` premise is
   -- `Backend.compileFileReturnPinWhen_checkCalls` (#1101).
   let passT := if o.opt.isSome then "Opt.ConstPhi.runOpt cfg" else "Opt.ConstPhi.run"
@@ -939,8 +958,6 @@ def runCore (input output : String) (o : Opts) (src : String)
   let provenOpt : Bool := match o.opt with
     | some c => c.rules == .cranelift && c.ruleAllow == .proven
     | none => false
-  let stockOn := !pipelineT && !o.opt.isSome && stock.isNone &&
-    !(pfc.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry))
   let facts : List (String × FVTest.Backend.FnVerdict.Facts) := pf.funcs.filterMap fun p =>
     match p.func, fa.funcs.find? (·.name == p.name) with
     | .ok f, some a =>
@@ -992,9 +1009,6 @@ def runCore (input output : String) (o : Opts) (src : String)
   let fails : List (String × String) :=
     verdicts.filterMap fun (e : String × FVTest.Backend.FnVerdict.Verdict) => e.2.fail.map (e.1, ·)
   let fa := { fa with unverified := fa.unverified ++ fails }
-  if let (some request, some receipt) := (stock.map (·.request), o.configReceipt) then
-    wfile receipt
-      ((StockConfig.receipt request none (some (← rejected.get).toList) o.deadCleanup).pretty ++ "\n")
   if let (some c, some receipt) := (proved, o.settingsReceipt) then
     let rs := rs0
     let verdict (name : String) : Lean.Json :=
@@ -1035,7 +1049,7 @@ def runCore (input output : String) (o : Opts) (src : String)
       say s!"lean-backend: {input}: %{n}: compiled, not for these settings: {why}"
     wfile receipt ((StockConfig.settingsReceipt c.request none
       (pf.funcs.map fun p => (p.name, verdict p.name)) o.deadCleanup).pretty ++ "\n")
-  let fa := match stock <|> proved with
+  let fa := match proved with
     | some c => if c.unwind then fa else { fa with unwind := [] }
     | none => fa
   if output.endsWith ".o" || o.dump.isSome then
@@ -1051,7 +1065,7 @@ def runCore (input output : String) (o : Opts) (src : String)
           acts.modify (·.push (.bin (System.FilePath.mk d / s!"{fb.name}.bin") (wordsBytes fb.words)))
           wfile (System.FilePath.mk d / s!"{fb.name}.relocs.json") fb.relocsJson
           wfile (System.FilePath.mk d / s!"{fb.name}.traps.json") fb.trapsJson
-          if let some c := stock <|> proved then
+          if let some c := proved then
             let metadata := Lean.Json.mkObj [
               ("name", Lean.toJson fb.name), ("alignment", Lean.toJson (4 : Nat)),
               ("unwind_disabled", Lean.toJson (!c.unwind)),
@@ -1278,8 +1292,8 @@ def run (input output : String) (o : Opts) : IO UInt32 := do
     note n s!"{s}; compiled from the .unopt.clif as without --midval-opt"
     return rc
   let pipelineT := o.pipelineT || (← IO.getEnv "FV_PIPELINE_T") == some "1"
-  if o.opt.isSome || o.stockConfig.isSome || o.settings.isSome || pipelineT || !o.deadCleanup then
-    return ← plain none "not attempted (only in the default mode: dead cleanup, no --opt, --stock-config, --settings or --pipeline-t)"
+  if o.opt.isSome || o.settings.isSome || pipelineT || !o.deadCleanup then
+    return ← plain none "not attempted (only in the default mode: dead cleanup, no --opt, --settings or --pipeline-t)"
   match midvalDecide src (← IO.FS.readFile optPath) with
   | .error (n, why) => plain n s!"rejected ({why})"
   | .ok (n, g, hoisted) =>
@@ -1303,8 +1317,6 @@ def main (args : List String) : IO UInt32 := do
     | "--dump" :: d :: rest => opts { o with dump := some d } rest
     | "--regalloc" :: a :: rest => opts { o with regalloc := some a } rest
     | "--personality" :: p :: rest => opts { o with personality := some p } rest
-    | "--stock-config" :: c :: rest => opts { o with stockConfig := some c } rest
-    | "--config-receipt" :: c :: rest => opts { o with configReceipt := some c } rest
     | "--settings" :: c :: rest => opts { o with settings := some c } rest
     | "--settings-receipt" :: c :: rest => opts { o with settingsReceipt := some c } rest
     | "--dead-cleanup" :: rest => opts { o with deadCleanup := true } rest

@@ -6,15 +6,7 @@ import FV.Backend.Proof.IselContract
 import FV.Opt.Proof.LegalExt
 
 /-!
-# Native `i128` functions in the stock-configured driver (#554, AG-2a)
-
-`lean-backend --stock-config` compiles the file that `Opt.Legalize128` gives (every `i128`
-value split into two `i64` values). This module gives that driver the native lowering
-`Stock.lower128` (an `i128` value in a register pair, as stock Cranelift does) for each function
-that it lowers. The driver's allocation callback replaces the legalized VCode of such a function
-by the native VCode (`replace`) before `StockConfig.allocateWith`. Every other VCode stays.
-The callback sees only the functions whose legalization the driver lowered, so a function that
-the driver cannot lower after legalization stays unsupported.
+# Native `i128` lowering for checked settings routes
 
 The native VCode is prepared as the stock routes prepare `Stock.lower`'s code: the per-successor
 branch arguments are split into edge blocks (`splitEdgesChecked`, the general stock routes,
@@ -26,19 +18,11 @@ locations of its parameters and returns are the legalized locations without the 
 (`abiAgrees`). `lower128` rejects calls with `i128` arguments or returns, so a native function
 calls only signatures that legalization does not change.
 
-Nothing here is verified: the stock-configured driver reports every function as outside
-`backend_correct`.
 -/
 
 namespace I128Native
 
 open Backend
-
-/-- A source function for the native route: it mentions `i128` (the functions that
-`Opt.Legalize128` rewrites), and `lower128` lowers it (every `i128` instruction is in the
-foundation scope). -/
-def eligible (f : Clif.Function) : Bool :=
-  Opt.Legalize128.mentions128 f && (Stock.lower128 f).toBool
 
 /-- The legalized locations `xs` (one per legalized parameter or return) grouped by the
 original parameters or returns (`Opt.Legalize128.expandGroups`), without the pad slots. The
@@ -162,25 +146,6 @@ theorem code_provenance {cleanup : Bool} {f : Clif.Function} {vc : VCode}
     | error e => simp [hr, hs, bind, Except.bind] at h
     | ok split =>
       exact ⟨r, split, rfl, hs, by simpa [hr, hs] using h⟩
-
-/-- The native VCodes of a file, by function name. `source` is the parsed file before
-`Opt.Legalize128`, `legalized` the file the driver compiles. A function is native when it is
-`eligible`, its name is unique in `source`, `legalized` has its legalization, `abiAgrees` holds,
-and `code` succeeds. -/
-def nativeSet (source legalized : Clif.ParsedFile) (cleanup : Bool) : List (String × VCode) :=
-  source.funcs.filterMap fun p => do
-    let f ← p.func.toOption
-    guard (eligible f)
-    guard ((source.funcs.filter (·.name == p.name)).length == 1)
-    let q ← legalized.funcs.find? (·.name == p.name)
-    let g ← q.func.toOption
-    guard (g != f && abiAgrees f g)
-    let vc ← (code cleanup f).toOption
-    pure (p.name, vc)
-
-/-- Replace each VCode whose name is in `native` by the native VCode. -/
-def replace (native : List (String × VCode)) (vcs : Array VCode) : Array VCode :=
-  if native.isEmpty then vcs else vcs.map fun vc => (native.lookup vc.name).getD vc
 
 /-! ## Checks of `abiAgrees` -/
 

@@ -5,8 +5,7 @@ Inventory is the entire pinned official .clif suite. compile and run are separat
 stock stages, not an invented configuration sweep. There is no binary normalization.
 
 The gate compiles each request once using `lean-backend --settings` and counts only
-exact artifacts covered by its correctness receipt. An explicitly supplied development
-compiler can be measured separately; its results are not used by the gate.
+exact artifacts covered by its correctness receipt.
 """
 import argparse
 from collections import Counter
@@ -28,9 +27,6 @@ SUITE = (ROOT / "third_party/wasmtime/cranelift/filetests/filetests").resolve()
 # A finished measurement exits with this code: coverage gaps and unknown metadata remain, so the
 # suite is never reported as equivalent. Crashes exit 1 (Python) or another code.
 FINISHED_WITH_GAPS = 10
-LEAN_BINARY = None
-LEAN_COMPILER_ARGS = []
-# An optional development measurement never replaces the proved candidate.
 PROVED_BINARY = ROOT / ".lake/build/bin/lean-backend"
 
 ELF_RELOC_TYPES = {"Arm64Call":283,"Aarch64AdrPrelPgHi21":275,"Aarch64AddAbsLo12Nc":277,
@@ -54,14 +50,6 @@ def verify_receipt(request, receipt, source):
     if not receipt.get("configuration_accepted"):
         return receipt.get("error") or "unsupported stock configuration"
     return None
-
-
-def function_rejections(receipt):
-    """Functions that lean-backend rejected for a setting, written after compilation."""
-    rejections = receipt.get("function_rejections")
-    if not isinstance(rejections, dict) or not all(isinstance(v, str) for v in rejections.values()):
-        return None
-    return rejections
 
 
 # Return-address signing words Cranelift emits (`isa/aarch64/inst/emit.rs`: `Inst::Paci`,
@@ -202,9 +190,7 @@ def proved_functions(receipt):
 
 
 def compile_proved(request, input_path, dest, env):
-    """The same input and settings through the proved compiler (`lean-backend --settings`): no
-    stock-configured step runs, and the receipt says per function whether `backend_correct`
-    covers it. The honest metric counts its outputs that are identical to stock and covered."""
+    """Compile the shared input once and validate its proved settings receipt."""
     config = dest / "stock-config.json"
     receipt_path = dest / "settings-receipt.json"
     proved = dest / "proved"
@@ -258,28 +244,8 @@ def compile_lean(variant, source, dest, env):
     request = request_for(variant, source)
     config = dest / "stock-config.json"
     write(config, request)
-    if LEAN_BINARY is None:
-        proved, contract = compile_proved(request, input_path, dest, env)
-        rejections = {name: verdict["setting_rejection"]
-                      for name, verdict in contract["functions"].items()
-                      if "setting_rejection" in verdict}
-        return proved, {**contract, "request": request, "function_rejections": rejections,
-                        "proved_dir": proved, "proved": contract}
-    receipt_path = dest / "configuration-receipt.json"
-    lean = dest / "lean"
-    lean.mkdir()
-    run = command([LEAN_BINARY, input_path, lean / "program.o", *LEAN_COMPILER_ARGS,
-        "--stock-config", config, "--config-receipt", receipt_path,
-        "--dump", lean / "dump", "--traps", lean / "traps.json"], dest, "lean", env)
-    receipt = json.loads(receipt_path.read_text()) if receipt_path.exists() else {}
-    error = verify_receipt(request, receipt, input_path.read_bytes())
-    rejections = function_rejections(receipt)
-    proved, proved_contract = compile_proved(request, input_path, dest, env)
-    # A finished compilation without the per-function list is a harness failure, not a gap.
-    return lean, {"command":run,"request":request,"receipt":receipt,"contract_error":error,
-                  "function_rejections":rejections or {},
-                  "contract_verified":error is None and run["exit"] == 0 and rejections is not None,
-                  "proved_dir":proved,"proved":proved_contract}
+    proved, contract = compile_proved(request, input_path, dest, env)
+    return proved, {**contract, "request": request}
 
 
 def one(path, out, env, binary, repeat):
@@ -351,15 +317,14 @@ def one(path, out, env, binary, repeat):
             effective = b"\n\n".join(sources[k].read_bytes() for k in keys)
             adapted = b"\n\n".join(sources[k].with_name(sources[k].name.removesuffix(".clif") + ".lean.clif").read_bytes() for k in keys)
             group_dir = dest / f"variant-{variant['index']}" / f"compilation-{index}"
-            lean, contract = compile_lean(variant, adapted, group_dir, env)
+            proved, contract = compile_lean(variant, adapted, group_dir, env)
             (group_dir / "stock-effective.clif").write_bytes(effective)
-            contract["stock_effective_input_sha256"] = digest(effective)
-            contract["input_adaptation"] = "inline signature references only; stock-reader IR identity checked by exporter"
-            contract["functions"] = names
-            contract["function_indices"] = keys
-            v["lean_compilations"].append(contract)
-            proved_dir = contract.pop("proved_dir")
-            for k in keys: compiled[k] = (lean, contract, proved_dir)
+            v["lean_compilations"].append({
+                **contract, "proved": contract, "functions": names, "function_indices": keys,
+                "stock_effective_input_sha256": digest(effective),
+                "input_adaptation": "inline signature references only; stock-reader IR identity checked by exporter",
+            })
+            for k in keys: compiled[k] = (proved, contract)
         for k, name in enumerate(functions):
             if k in rejected:
                 r = {"name":name,"status":"expected_stock_rejection_no_binary","lean_rejection_compared":False}
@@ -370,21 +335,21 @@ def one(path, out, env, binary, repeat):
             elif k not in compiled:
                 r = {"name":name,"status":"shared_input_missing"}
             else:
-                lean, contract, proved_dir = compiled[k]
+                proved, contract = compiled[k]
                 stock_code = metas[k][0].with_suffix(".bin").read_bytes()
+                verdict = contract["functions"].get(name.removeprefix("%"), {})
                 if contract["contract_error"]:
                     r = {"name":name,"status":"unsupported_configuration","reason":contract["contract_error"]}
                 elif not contract["contract_verified"]:
                     r = {"name":name,"status":"lean_compilation_failed","reason":contract["command"]["exit"]}
-                elif name.removeprefix("%") in contract["function_rejections"]:
-                    r = {"name":name,"status":"unsupported_configuration",
-                         "reason":contract["function_rejections"][name.removeprefix("%")]}
+                elif "setting_rejection" in verdict:
+                    r = {"name":name,"status":"unsupported_configuration","reason":verdict["setting_rejection"]}
                 else:
-                    r = compare_function(name, metas[k], lean, True, v["reference_repeat_verified"])
+                    r = compare_function(name, metas[k], proved, True, v["reference_repeat_verified"])
                     r = check_signing(r, variant, stock_code)
-                r["proved"] = compare_proved(name, metas[k], proved_dir, contract["proved"],
-                    v["reference_repeat_verified"], variant, stock_code, r if lean == proved_dir else None)
-                if lean == proved_dir and r["status"] == "identical_code_artifact" and not r["proved"]["honest"]:
+                r["proved"] = compare_proved(name, metas[k], proved, contract,
+                    v["reference_repeat_verified"], variant, stock_code, r)
+                if r["status"] == "identical_code_artifact" and not r["proved"]["honest"]:
                     r.update(status="identical_code_artifact_not_covered", exact_code_artifact=False)
             r["index"] = k
             v["functions_compared"].append(r)
@@ -441,20 +406,14 @@ def safe_one(path, out, env, binary):
 
 
 def main():
-    global LEAN_BINARY, LEAN_COMPILER_ARGS, PROVED_BINARY
+    global PROVED_BINARY
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out",type=Path,default=ROOT / "target/stock-compiler-comparison")
     parser.add_argument("--input",type=Path,action="append")
     parser.add_argument("--jobs",type=int,default=2)
-    parser.add_argument("--lean-compiler", type=Path, default=LEAN_BINARY,
-                        help="optional development compiler; not used by the gate")
-    parser.add_argument("--lean-compiler-arg", action="append", default=[],
-                        help="extra compiler argument, recorded in every command and report; use = for --flags")
     parser.add_argument("--proved-compiler", type=Path, default=PROVED_BINARY,
                         help="the proved compiler of the honest metric (--settings mode); default: lean-backend")
     args = parser.parse_args()
-    LEAN_BINARY = args.lean_compiler.resolve() if args.lean_compiler else None
-    LEAN_COMPILER_ARGS = args.lean_compiler_arg
     PROVED_BINARY = args.proved_compiler.resolve()
     if args.jobs < 1: parser.error("--jobs must be positive")
     if os.environ.get("BLESS") is not None: parser.error("BLESS must be unset")
@@ -485,7 +444,6 @@ def main():
     if not regalloc.is_file(): raise ValueError(f"missing regalloc oracle: {regalloc}")
     binary = ROOT / "tools/prejit-export/target/debug/prejit-export"
     sources = [ROOT / "FVTest/Backend/StockConfig.lean", ROOT / "FVTest/Backend/Main.lean",
-               ROOT / "FVTest/Backend/Lowering/StockComparison.lean",
                ROOT / "tools/prejit-export/src/main.rs", ROOT / "tools/prejit-export/Cargo.lock", checked_patch, Path(__file__)]
     dependencies = check_pinned_dependencies(upstream,ROOT/"tools/prejit-export/Cargo.lock")
     lean_sources = sorted([*ROOT.joinpath("FV").rglob("*.lean"),*ROOT.joinpath("FVTest").rglob("*.lean")])
@@ -495,12 +453,12 @@ def main():
     report = {"schema":1,"upstream_commit":commit,"official_test_files":len(all_inputs),"target":TARGET,
         "inventory":[{"test":str(p.relative_to(SUITE)),"sha256":digest(p.read_bytes())} for p in all_inputs],
         "source_hashes":{str(p.relative_to(ROOT)):digest(p.read_bytes()) for p in sources},
-        "lean_source_tree_sha256":lean_tree.hexdigest(),"lean_compiler":str(LEAN_BINARY or PROVED_BINARY),
+        "lean_source_tree_sha256":lean_tree.hexdigest(),"lean_compiler":str(PROVED_BINARY),
         "regalloc_oracle":{"path":str(regalloc),"sha256":digest(regalloc.read_bytes())},
-        "lean_compiler_args":LEAN_COMPILER_ARGS,"dependency_provenance":dependencies,
+        "dependency_provenance":dependencies,
         "proved_compiler":str(PROVED_BINARY),
         "binary_hashes":{os.path.relpath(p, ROOT):digest(p.read_bytes()) for p in
-                         {binary, LEAN_BINARY or PROVED_BINARY, PROVED_BINARY, regalloc}},
+                         {binary, PROVED_BINARY, regalloc}},
         "actual_ci_execution":False,"execution_performed":False,"configuration_overrides":[],"binary_normalization":False,
         "progress":"running","tests":[],"full_artifact_equivalence_verified":False}
     write(out / "progress.json", {"completed":0,"total":len(inputs)})

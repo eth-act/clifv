@@ -76,12 +76,6 @@ block0(v0: i64):
 """
 
 
-def integer_loads(code):
-    """The integer LDR/LDRB/LDRH (unsigned immediate offset) words of `code`."""
-    words = [int.from_bytes(code[i:i + 4], "little") for i in range(0, len(code), 4)]
-    return sum(1 for w in words if w & 0x3FC00000 == 0x39400000)
-
-
 class StockConfiguredProviderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -106,7 +100,7 @@ class StockConfiguredProviderTests(unittest.TestCase):
             requested["input_sha256"] = hashlib.sha256(input_path.read_bytes()).hexdigest()
             config = directory / "request.json"
             config.write_text(json.dumps(requested))
-            args.extend(["--stock-config", config, "--config-receipt", receipt_path])
+            args.extend(["--settings", config, "--settings-receipt", receipt_path])
         env = dict(os.environ, LEAN_REGALLOC=str(self.allocator),
                    LEAN_REGALLOC_KEEP=str(allocator_input))
         env.pop("FV_PIPELINE_T", None)
@@ -117,43 +111,45 @@ class StockConfiguredProviderTests(unittest.TestCase):
         captured = json.loads(allocator_input.read_text())["functions"] if allocator_input.exists() else None
         return result, receipt, captured
 
-    def check_provider(self, source, cleanup=True, typed=False, stock_selected=False):
+    def check_provider(self, source, cleanup=True, stock_selected=False):
         with tempfile.TemporaryDirectory(prefix="stock-configured-provider-") as tmp:
             directory = Path(tmp)
-            plain, _, expected = self.compile_at(directory / "default", source, cleanup, False, typed)
-            configured, receipt, actual = self.compile_at(directory / "configured", source, cleanup, True, typed)
+            plain, _, expected = self.compile_at(directory / "default", source, cleanup, False)
+            configured, receipt, actual = self.compile_at(directory / "configured", source, cleanup, True)
             self.assertEqual(plain.returncode, 0, plain.stderr)
             self.assertEqual(configured.returncode, 0, configured.stderr)
             self.assertNotIn("unsupported:", configured.stderr)
             self.assertTrue(receipt["configuration_accepted"])
-            self.assertFalse(receipt["function_rejections"])
-            self.assertIn("experimental", receipt["proof_scope"])
-            self.assertIsNotNone(expected)
-            self.assertEqual(actual, expected)
-            if not typed:
-                trace_path = directory / "trace.json"
-                flags = [] if cleanup else ["--no-dead-cleanup"]
-                env = dict(os.environ)
-                env.pop("FV_PIPELINE_T", None)
-                traced = subprocess.run(
-                    [self.trace, directory / "default/input.clif", trace_path,
-                     "--stock-schedule", *flags], cwd=ROOT, env=env,
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(traced.returncode, 0, traced.stderr)
-                report = json.loads(trace_path.read_text())
-                self.assertEqual(report["dead_cleanup"], cleanup)
-                self.assertEqual(len(report["functions"]), 1)
-                row = report["functions"][0]
-                self.assertEqual(row["status"], "lowered", row)
-                self.assertEqual(len(expected), 1)
-                lowering = row["lowering"]
-                self.assertEqual(lowering["allocator_input"], expected[0])
-                if not cleanup and stock_selected:
-                    self.assertEqual(lowering["allocation_selected"],
-                                     lowering["stock_schedule"]["selected"])
+            self.assertEqual(receipt["mode"], "proved")
             header = next(line for line in source.splitlines() if line.lstrip().startswith("function %"))
             name = header.split("%", 1)[1].split("(", 1)[0]
+            self.assertEqual(set(receipt["functions"]), {name})
+            verdict = receipt["functions"][name]
+            self.assertTrue(verdict["compiled"], verdict)
+            self.assertNotIn("setting_rejection", verdict)
+            self.assertIsNotNone(expected)
+            self.assertEqual(actual, expected)
+            trace_path = directory / "trace.json"
+            flags = [] if cleanup else ["--no-dead-cleanup"]
+            env = dict(os.environ)
+            env.pop("FV_PIPELINE_T", None)
+            traced = subprocess.run(
+                [self.trace, directory / "default/input.clif", trace_path,
+                 "--stock-schedule", *flags], cwd=ROOT, env=env,
+                capture_output=True, text=True,
+            )
+            self.assertEqual(traced.returncode, 0, traced.stderr)
+            report = json.loads(trace_path.read_text())
+            self.assertEqual(report["dead_cleanup"], cleanup)
+            self.assertEqual(len(report["functions"]), 1)
+            row = report["functions"][0]
+            self.assertEqual(row["status"], "lowered", row)
+            self.assertEqual(len(expected), 1)
+            lowering = row["lowering"]
+            self.assertEqual(lowering["allocator_input"], expected[0])
+            if not cleanup and stock_selected:
+                self.assertEqual(lowering["allocation_selected"],
+                                 lowering["stock_schedule"]["selected"])
             plain_object = ELF(directory / "default/program.o")
             configured_object = ELF(directory / "configured/program.o")
             plain_symbol, plain_code = plain_object.function(name)
@@ -263,8 +259,7 @@ class StockConfiguredProviderTests(unittest.TestCase):
                         self.check_provider(source, cleanup, stock_selected=True)
 
     def test_configured_compiler_drops_unused_notrap_loads(self):
-        # #970: only the stock-configured driver drops them (`StockConfig.dropDeadNotrapLoads`,
-        # unproved); the default mode, like cg_clif 0.136.1 (`cargo fv`), keeps them.
+        # The proved cleanup removes unused notrap loads, but not trapping or atomic loads.
         ret = bytes.fromhex("c0035fd6")
         dropped = {"dead_notrap_load": ret, "dead_notrap_uload8": ret,
                    "dead_notrap_load_chain": ret,
@@ -279,26 +274,28 @@ class StockConfiguredProviderTests(unittest.TestCase):
                 flag["value"] = "false"
         with tempfile.TemporaryDirectory(prefix="stock-configured-notrap-") as tmp:
             directory = Path(tmp)
-            plain, _, _ = self.compile_at(directory / "default", DEAD_NOTRAP, True, False)
             configured, receipt, _ = self.compile_at(directory / "configured", DEAD_NOTRAP, True, True,
                                                      request=request)
-            self.assertEqual(plain.returncode, 0, plain.stderr)
             self.assertEqual(configured.returncode, 0, configured.stderr)
             self.assertTrue(receipt["configuration_accepted"])
-            self.assertFalse(receipt["function_rejections"])
-            plain_object = ELF(directory / "default/program.o")
+            self.assertEqual(set(receipt["functions"]), set(dropped | kept))
             configured_object = ELF(directory / "configured/program.o")
             for name, code in (dropped | kept).items():
                 with self.subTest(name=name):
+                    verdict = receipt["functions"][name]
+                    self.assertTrue(verdict["compiled"], verdict)
+                    self.assertTrue(verdict["backend_correct"], verdict)
                     self.assertEqual(configured_object.function(name)[1], code)
-                    plain_code = plain_object.function(name)[1]
-                    if name == "dead_atomic_load":
-                        self.assertIn(bytes.fromhex("02fcdfc8"), plain_code)
-                    else:
-                        self.assertGreater(integer_loads(plain_code), 0)
 
-    def test_typed_pipeline_keeps_its_existing_provider(self):
-        self.check_provider(MEMORY_CFG, cleanup=False, typed=True)
+    def test_settings_reject_the_typed_pipeline_before_allocation(self):
+        with tempfile.TemporaryDirectory(prefix="stock-configured-pipeline-") as tmp:
+            directory = Path(tmp) / "rejected"
+            result, receipt, captured = self.compile_at(directory, MEMORY_CFG, False, True, typed=True)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn("--pipeline-t", result.stderr)
+            self.assertIsNone(receipt)
+            self.assertIsNone(captured)
+            self.assertFalse((directory / "program.o").exists())
 
     def test_unsupported_settings_remain_rejected_before_allocation(self):
         request = copy.deepcopy(self.request)
@@ -311,6 +308,7 @@ class StockConfiguredProviderTests(unittest.TestCase):
             self.assertEqual(result.returncode, 3, result.stderr)
             self.assertFalse(receipt["configuration_accepted"])
             self.assertIsNotNone(receipt["error"])
+            self.assertEqual(receipt["functions"], {})
             self.assertIsNone(captured)
 
 
