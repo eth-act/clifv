@@ -5048,7 +5048,22 @@ outside the program.
 * `attemptT_correct` applies to `test_hash_many_fn` (`correct_applies_fn`) and to
   `test_hash_many#1` (`correct_applies_t1`).
 
-Audit: `scripts/audit/out-fits-r1.lean`. Generated code is unchanged.
+Audit: `scripts/audit/out-fits-r1.lean`. Generated code is unchanged: in the runs below, every
+Lean-compiled function's bytes and relocations are identical to main's, measured with the same
+source and worktree paths (debug 9,232, release 4,453, crypto-bigint release 43,194; 0 differ).
+
+Measured on clifv-remote with plain `cargo fv test` (main e2fb32133 → this change; inputs
+rebuilt to CrateSurvey6's package versions):
+* **blake3 1.8.7 (git), debug:** binary check 0/1 → 1/1. Covered 3,307 → 3,314 of 3,314 (7 left
+  out → 0). Theorem `binary_correct_exec_provenTSRI`.
+* **blake3, release:** binary check 0/1 → 1/1. Covered 744 → 751 of 751. Theorem
+  `…_provenTSRI_midS`.
+* **crypto-bigint 0.7.11, release:** 12/12 → 12/12. Covered 63,742 → 63,742. Its checkers are
+  unchanged: ties keep `okRWithTSR`.
+
+The tests are SAME in every row (50, 50 and 657 outcomes). Byte parity with stock is unchanged
+(8,603 / 3,660 / 35,544 byte-identical). Main's rows equal CrateSurvey6's, except that
+crypto-bigint compiles 17 more functions, from #1195.
 
 **Plain `call`s with float signatures (S11g, #1015).** `Compile.functionETCF` no longer requires
 integer callee signatures for `call` statements (`callsE` dropped) and does not count a `call`'s
