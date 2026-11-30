@@ -3106,6 +3106,7 @@ the file, and prints the theorem (`theorem:`, `FVTest/E2E/BinVerdict.lean`) only
 |---|---|---|
 | `integer` | `ReturnPinStackBound.okB` (`okB:`), `BinOkWithResults` (`binary:`), `codeMapB` (`code map:`), `SemanticExecBytes.GotOk` (`GOT:`), the stack bound (`stack:`) | `E2E.ReturnPinExecBytes.binary_correct_exec_proven` (`…_peak_proven`) |
 | `typed Stock (okRWithTSR)` | `SemanticStackBound.okBTSR`, `BinOkWithResults`, `codeMapB`, `SemanticExecBytes.GotOk`, stack | `E2E.SemanticExecBytes.binary_correct_exec_provenTSR` (`…_peak_provenTSR`; #753 R4, before: `okRWithTS`, `okBTS`, `…_provenTS`) |
+| `typed Stock (okRWithTSRI)` | `SemanticStackBound.okBTSRI`, `BinOkWithResults`, `codeMapB`, `SemanticExecBytes.GotOk`, stack | `E2E.SemanticExecBytes.binary_correct_exec_provenTSRI` (`…_peak_provenTSRI`; #1086: `okRWithTSR` over the externs a function invokes, chosen only where it keeps more functions than `okRWithTSR`) |
 | `typed (okBCleanupT)` | `okBCleanupT`, `DeadCleanupBinCheck.BinOk`, `codeMapB`, `DeadCleanupExecBytes.GotOk`, stack | `E2E.DeadCleanupExecBytes.binary_correct_exec_provenT` (`…_peak_provenT`) |
 
 `GotOk` is decided by `E2E.GotTab.gotTabB` on the whole file (`SemanticExecBytes.gotTabB_sound`,
@@ -4962,6 +4963,82 @@ Binary check, plain runs (link-check's typed Stock checker now accepts the `blr`
 No row is worse than main, and the `test result` lines are identical in every run. The
 hex rows depend on link-check's typed Stock candidate rule (link-check section above): without
 it, hex debug `--lean-link` went 3/3 → 2/3.
+
+**The typed checks over the externs a function invokes (#1086).** `LinkSys.OkTR` asked every
+function `g` of the program for three things about calls with stack-passed arguments:
+* `outFits`: the stack-passed parameters of every function of the program that `g` *declares*
+  fit `g`'s outgoing area;
+* `indSig`: every function of the program an indirect call of `g` may enter takes register
+  arguments only;
+* `indSigsOk` (static): `g`'s indirect-call signatures have at most 8 parameters.
+
+blake3's test executable failed them, although its code is byte-identical to stock's:
+`test_hash_many#1` takes the address of `hash_many` (ten parameters, two on the stack) and passes
+it to `test_hash_many_fn` without calling it. Its outgoing area is therefore empty. In turn,
+`test_hash_many_fn` calls `hash_many` through that pointer, with ten arguments.
+
+`LinkSys.OkTRI` (`FV/E2E/LinkOkTRI.lean`) is `OkTR` with three changes.
+
+1. **`outFits` covers fewer externs.** It is required for a declared function `e` of the program
+   only when **`g` calls `e` directly (`CallsN g e.name`: a `call` or `try_call` of a declaration
+   naming `e`), or `g` has an indirect call (`¬ IndFree g`)**. In the second case it is required
+   for every declared function of the program. This is the conservative rule. It
+   does not try to find which functions an indirect call may enter. A function that only takes
+   addresses (`func_addr`) and calls neither directly nor indirectly needs no `outFits` for
+   them.
+2. **`indSig` admits callees with stack-passed parameters.** It also admits a callee `h` with
+   stack-passed parameters when every indirect-call signature `sig` of `g` with `h`'s parameter
+   types (`IndTyMatch`) has `locsOf sig = locsOf h.sig`, so the call puts every argument where
+   `h` expects it.
+3. **New field `indOutFits`.** The stack-passed arguments of `g`'s indirect calls fit its
+   outgoing area.
+
+The static check `indSigsOk` is replaced by `indSigsAbiOk` (`sigAbiOk`, the typed scope's
+`InSubsetTCF.indSigs`).
+
+No backend theorem changes. `LinkArmTRI` applies the world theorems at the restricted
+environment `(L.envOf M g c).only (InvokedA g)`, which keeps the externs `g` invokes. The run of
+`g` is the same there (`runLoop_onlyTRI`, `reach_onlyTRI`). The callee contract of a declared
+extern that `g` never invokes holds vacuously at that environment, so `outFits` is needed only
+for the invoked ones. The chain is
+`okRWithTSRI` (`SemanticPipelineCheckTRI`, `LinkSiteTCRI`: `outFitsIWithB`, `indBCI`,
+`indOutFitsB`) → `okRWithTSRI_soundTRI` → `binary_correct_exec{,_depth,_peak}_provenTSRI` (premise
+`okBTSRI`; `_mid`/`_midS` in `MidValExecProvenRI`). Every proof-side declaration it uses is new,
+with suffix `RI`/`TRI`. `OkTR` and its chain are unchanged.
+
+`attemptT`, `attemptTFast`, `attemptTFrom` and `TypedCompilerWith.attempt{,Fast}` decide
+`okRWithTSRI`. lean-link reports the typed Stock route's failures with `stockFailsRI`. The
+`…_correct*` theorems keep their texts. Each check of `okRWithTSRI` follows from the
+corresponding one of `okRWithTSR` (by inspection, not a theorem: under `indSigsOk` an indirect call has at most
+8 parameters, so it passes none on the stack and `indOutFits` holds). The compilers therefore
+reject no program they accepted before. Three texts change, each with a witness that its old
+text is false (`FVTest/Link/OutFitsR1Witness.lean`):
+* `attemptT_spec` and `attempt_spec`: `okBTSR` → `okBTSRI`;
+* `attemptTFrom_stockFails`: `stockFailsR` → `stockFailsRI`.
+
+link-check has a new candidate checker, `typed Stock (okRWithTSRI)`, on the same results as
+`okRWithTSR`'s. It ranks after `okRWithTSR` on ties, so it is chosen only where it keeps more
+functions. Its theorem is `binary_correct_exec_provenTSRI`, and its crate proofs use the `RI`
+declarations (`TypedProductionChecks.crate_correct_productionRI`, `crate_correct_stackRI`).
+
+Witnesses (`FVTest/Link/OutFitsR1Witness.lean`):
+* **The blake3 shape** (`%hm` with ten parameters, `%f` calling through a pointer with ten
+  arguments, `%g` taking `%hm`'s address and calling `%f`):
+  * `okBTSR` fails (`%g`: `outFits`; `%f`: `indScope/indSig` and `subset: indirect-call
+    signatures`), while `okBTSRI` holds and `attemptT` succeeds;
+  * `attemptT_correct` applies to `%g` and `%f` (`correct_applies_g`, `correct_applies_f`), and
+    so does `crate_correct_productionRI` (`crate_correctRI_applies`);
+  * the three old texts are false (`…_old_false`).
+* **`outFits` negative.** `%g3` takes `%hm`'s address and makes an indirect call with one argument.
+  `attemptT` fails and `stockFailsRI` names `%g3` with `outFits` (`outFits_negative`). A direct
+  call counts as well: the check over a function calling `%hm` fails for an outgoing area of 15
+  bytes (`outFits_direct_false`).
+* **`indSig` negative.** `%f2` declares `%hs(i64 sret, i64 × 9)` and makes an indirect call with
+  ten `i64` parameters. The parameter types are equal, but the locations differ: x8, x0–x7 and
+  one stack slot, against x0–x7 and two (`locs_differ`). `attemptT` fails and `stockFailsRI`
+  names `%f2` with `indScope/indSig` (`indSig_negative`).
+
+Audit: `scripts/audit/out-fits-r1.lean`. Generated code is unchanged.
 
 **Plain `call`s with float signatures (S11g, #1015).** `Compile.functionETCF` no longer requires
 integer callee signatures for `call` statements (`callsE` dropped) and does not count a `call`'s
