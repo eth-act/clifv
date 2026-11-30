@@ -4,9 +4,9 @@
 Inventory is the entire pinned official .clif suite. compile and run are separate
 stock stages, not an invented configuration sweep. There is no binary normalization.
 
-Each compilation runs twice: in the stock-configured driver (`--stock-config`, the CI match
-count), and in the proved compiler with the test's settings as input (`--settings`, the honest
-metric: identical outputs that `backend_correct` covers).
+The gate compiles each request once using `lean-backend --settings` and counts only
+exact artifacts covered by its correctness receipt. An explicitly supplied development
+compiler can be measured separately; its results are not used by the gate.
 """
 import argparse
 from collections import Counter
@@ -28,10 +28,9 @@ SUITE = (ROOT / "third_party/wasmtime/cranelift/filetests/filetests").resolve()
 # A finished measurement exits with this code: coverage gaps and unknown metadata remain, so the
 # suite is never reported as equivalent. Crashes exit 1 (Python) or another code.
 FINISHED_WITH_GAPS = 10
-LEAN_BINARY = ROOT / ".lake/build/bin/lean-backend"
+LEAN_BINARY = None
 LEAN_COMPILER_ARGS = []
-# The proved compiler of the honest metric (`lean-backend --settings`, `cargo fv`'s default mode),
-# whatever `--lean-compiler` measures.
+# An optional development measurement never replaces the proved candidate.
 PROVED_BINARY = ROOT / ".lake/build/bin/lean-backend"
 
 ELF_RELOC_TYPES = {"Arm64Call":283,"Aarch64AdrPrelPgHi21":275,"Aarch64AddAbsLo12Nc":277,
@@ -222,7 +221,7 @@ def compile_proved(request, input_path, dest, env):
                     "contract_verified": error is None and run["exit"] == 0 and functions is not None}
 
 
-def compare_proved(name, artifact, proved, contract, repeatable, variant, stock_code):
+def compare_proved(name, artifact, proved, contract, repeatable, variant, stock_code, full=None):
     """The compact row of the proved compiler's output: its status as `compare_function` and
     `check_signing` decide it, whether `backend_correct` covers the function, and the parts of
     the comparison. `honest` is the metric: an identical output that `backend_correct` covers."""
@@ -235,7 +234,8 @@ def compare_proved(name, artifact, proved, contract, repeatable, variant, stock_
     elif "setting_rejection" in verdict:
         row = {"status": "unsupported_configuration", "reason": verdict["setting_rejection"]}
     else:
-        full = check_signing(compare_function(name, artifact, proved, True, repeatable), variant, stock_code)
+        if full is None:
+            full = check_signing(compare_function(name, artifact, proved, True, repeatable), variant, stock_code)
         row = {"status": full["status"]}
         if "exact_code_and_relocations" in full:
             row.update(bytes_equal=full["bytes"]["equal"], relocations_equal=full["relocations_equal"],
@@ -257,8 +257,15 @@ def compile_lean(variant, source, dest, env):
     input_path.write_bytes(source)
     request = request_for(variant, source)
     config = dest / "stock-config.json"
-    receipt_path = dest / "configuration-receipt.json"
     write(config, request)
+    if LEAN_BINARY is None:
+        proved, contract = compile_proved(request, input_path, dest, env)
+        rejections = {name: verdict["setting_rejection"]
+                      for name, verdict in contract["functions"].items()
+                      if "setting_rejection" in verdict}
+        return proved, {**contract, "request": request, "function_rejections": rejections,
+                        "proved_dir": proved, "proved": contract}
+    receipt_path = dest / "configuration-receipt.json"
     lean = dest / "lean"
     lean.mkdir()
     run = command([LEAN_BINARY, input_path, lean / "program.o", *LEAN_COMPILER_ARGS,
@@ -364,6 +371,7 @@ def one(path, out, env, binary, repeat):
                 r = {"name":name,"status":"shared_input_missing"}
             else:
                 lean, contract, proved_dir = compiled[k]
+                stock_code = metas[k][0].with_suffix(".bin").read_bytes()
                 if contract["contract_error"]:
                     r = {"name":name,"status":"unsupported_configuration","reason":contract["contract_error"]}
                 elif not contract["contract_verified"]:
@@ -373,10 +381,11 @@ def one(path, out, env, binary, repeat):
                          "reason":contract["function_rejections"][name.removeprefix("%")]}
                 else:
                     r = compare_function(name, metas[k], lean, True, v["reference_repeat_verified"])
-                    r = check_signing(r, variant, metas[k][0].with_suffix(".bin").read_bytes())
-                # The proved compiler on the same input and settings (the honest metric).
+                    r = check_signing(r, variant, stock_code)
                 r["proved"] = compare_proved(name, metas[k], proved_dir, contract["proved"],
-                    v["reference_repeat_verified"], variant, metas[k][0].with_suffix(".bin").read_bytes())
+                    v["reference_repeat_verified"], variant, stock_code, r if lean == proved_dir else None)
+                if lean == proved_dir and r["status"] == "identical_code_artifact" and not r["proved"]["honest"]:
+                    r.update(status="identical_code_artifact_not_covered", exact_code_artifact=False)
             r["index"] = k
             v["functions_compared"].append(r)
         v["all_test_function_code_artifacts_identical"] = bool(v["functions_compared"]) and all(
@@ -438,13 +447,13 @@ def main():
     parser.add_argument("--input",type=Path,action="append")
     parser.add_argument("--jobs",type=int,default=2)
     parser.add_argument("--lean-compiler", type=Path, default=LEAN_BINARY,
-                        help="comparison-compatible compiler; default: lean-backend")
+                        help="optional development compiler; not used by the gate")
     parser.add_argument("--lean-compiler-arg", action="append", default=[],
                         help="extra compiler argument, recorded in every command and report; use = for --flags")
     parser.add_argument("--proved-compiler", type=Path, default=PROVED_BINARY,
                         help="the proved compiler of the honest metric (--settings mode); default: lean-backend")
     args = parser.parse_args()
-    LEAN_BINARY = args.lean_compiler.resolve()
+    LEAN_BINARY = args.lean_compiler.resolve() if args.lean_compiler else None
     LEAN_COMPILER_ARGS = args.lean_compiler_arg
     PROVED_BINARY = args.proved_compiler.resolve()
     if args.jobs < 1: parser.error("--jobs must be positive")
@@ -486,11 +495,12 @@ def main():
     report = {"schema":1,"upstream_commit":commit,"official_test_files":len(all_inputs),"target":TARGET,
         "inventory":[{"test":str(p.relative_to(SUITE)),"sha256":digest(p.read_bytes())} for p in all_inputs],
         "source_hashes":{str(p.relative_to(ROOT)):digest(p.read_bytes()) for p in sources},
-        "lean_source_tree_sha256":lean_tree.hexdigest(),"lean_compiler":str(LEAN_BINARY),
+        "lean_source_tree_sha256":lean_tree.hexdigest(),"lean_compiler":str(LEAN_BINARY or PROVED_BINARY),
         "regalloc_oracle":{"path":str(regalloc),"sha256":digest(regalloc.read_bytes())},
         "lean_compiler_args":LEAN_COMPILER_ARGS,"dependency_provenance":dependencies,
         "proved_compiler":str(PROVED_BINARY),
-        "binary_hashes":{os.path.relpath(p, ROOT):digest(p.read_bytes()) for p in [binary, LEAN_BINARY,PROVED_BINARY,ROOT/"rust/target/release/lean-regalloc"]},
+        "binary_hashes":{os.path.relpath(p, ROOT):digest(p.read_bytes()) for p in
+                         {binary, LEAN_BINARY or PROVED_BINARY, PROVED_BINARY, regalloc}},
         "actual_ci_execution":False,"execution_performed":False,"configuration_overrides":[],"binary_normalization":False,
         "progress":"running","tests":[],"full_artifact_equivalence_verified":False}
     write(out / "progress.json", {"completed":0,"total":len(inputs)})

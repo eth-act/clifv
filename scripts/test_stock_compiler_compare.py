@@ -37,6 +37,7 @@ class ContractTests(unittest.TestCase):
         variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
                    "isa_index": 0, "command_index": 0}
         with tempfile.TemporaryDirectory() as tmp, patch.object(COMPARE, "command", fake_compiler), \
+                patch.object(COMPARE, "LEAN_BINARY", Path("/development/compiler")), \
                 patch.object(COMPARE, "LEAN_COMPILER_ARGS", ["--no-dead-cleanup"]), \
                 patch.object(COMPARE, "PROVED_BINARY", Path("/proved/lean-backend")):
             _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
@@ -52,6 +53,18 @@ class ContractTests(unittest.TestCase):
             self.assertNotIn("--stock-config", proved["command"]["argv"])
             self.assertEqual(proved["functions"], {"f": {"compiled": True, "backend_correct": True}})
 
+    def test_gate_invokes_only_the_proved_compiler(self):
+        variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
+                   "isa_index": 0, "command_index": 0}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                COMPARE, "command", wraps=fake_compiler) as command:
+            _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
+            self.assertTrue(contract["contract_verified"])
+            command.assert_called_once()
+            argv = command.call_args.args[0]
+            self.assertIn("--settings", argv)
+            self.assertNotIn("--stock-config", argv)
+
     def test_proved_receipt_must_come_from_the_proved_mode(self):
         variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
                    "isa_index": 0, "command_index": 0}
@@ -64,9 +77,8 @@ class ContractTests(unittest.TestCase):
             return result
         with tempfile.TemporaryDirectory() as tmp, patch.object(COMPARE, "command", stock_receipt):
             _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
-            self.assertTrue(contract["contract_verified"])
-            self.assertFalse(contract["proved"]["contract_verified"])
-            self.assertIn("proved settings mode", contract["proved"]["contract_error"])
+            self.assertFalse(contract["contract_verified"])
+            self.assertIn("proved settings mode", contract["contract_error"])
 
     def test_proved_functions_must_be_a_name_to_verdict_map(self):
         verdicts = {"f": {"compiled": True, "backend_correct": True}}
@@ -660,7 +672,7 @@ class StockIntegrationTests(unittest.TestCase):
             variant=COMPARE.one(COMPARE.SUITE/"isa/aarch64/bswap.clif",root,self.env,self.exporter,True)["variants"][0]
             stage=root/"files/isa/aarch64/bswap/stock/variant-0"
             meta=COMPARE.artifacts(stage,variant)[variant["functions"].index("%f0")]
-            lean=root/"files/isa/aarch64/bswap/variant-0/compilation-0/lean"
+            lean=root/"files/isa/aarch64/bswap/variant-0/compilation-0/proved"
             self.assertTrue(COMPARE.compare_function("%f0",meta,lean,True,True)["exact_code_artifact"])
             self.assertFalse(COMPARE.compare_function("%f0",meta,lean,True,False)["exact_code_artifact"])
             self.assertFalse(COMPARE.compare_function("%f0",meta,lean,False,True)["exact_code_artifact"])
@@ -675,7 +687,7 @@ class StockIntegrationTests(unittest.TestCase):
             variant=COMPARE.one(COMPARE.SUITE/"runtests/call.clif",root,self.env,self.exporter,True)["variants"][0]
             stage=root/"files/runtests/call/stock/variant-0"
             meta=COMPARE.artifacts(stage,variant)[variant["functions"].index("%colocated_i64")]
-            lean=root/"files/runtests/call/variant-0/compilation-0/lean"
+            lean=root/"files/runtests/call/variant-0/compilation-0/proved"
             path=lean/"dump/colocated_i64.relocs.json"
             relocs=json.loads(path.read_text());relocs[0]["addend"]=4
             path.write_text(json.dumps(relocs))

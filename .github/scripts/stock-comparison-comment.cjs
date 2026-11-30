@@ -87,7 +87,7 @@ function validateMeasurement(data, run) {
     'failed_stock_compile_assertions', 'source_files_modified', 'nonrepeatable_reference_stages']) count(t[key], key);
   const f = t.function_statuses;
   const statuses = ['identical_code_artifact', 'different_code_artifact', 'unsupported_configuration',
-    'lean_unsupported', 'expected_stock_rejection_no_binary'];
+    'identical_code_artifact_not_covered', 'lean_unsupported', 'expected_stock_rejection_no_binary'];
   if (Object.keys(f).some(key => !statuses.includes(key))) throw new Error('Unexpected function status');
   for (const key of statuses) count(f[key] ?? 0, key);
   const files = t.file_statuses;
@@ -216,10 +216,9 @@ ${totalsRows(data.totals).map(row => `| ${row.label} | ${row.text} |`).join('\n'
 | Complete compiler metadata agreement | ${data.full_artifact_equivalence_verified ? 'Established' : 'Not established'} |
 | Compiled test functions executed | No |
 
-Exact matches require identical bytes, relocations, alignment, and trap records.
+The gate counts only outputs from \`lean-backend --settings\` with identical bytes,
+relocations, alignment and trap records and a checked correctness receipt.
 Rejected outputs do not pass. Expected stock failures without code are excluded from the output total.
-The honest metric counts exact outputs of the proved compiler (\`lean-backend --settings\`: the test's settings
-as compiler input, no stock-configured step) for functions \`backend_correct\` covers.
 
 ${baselineSection(data.baseline_comparison, repo)}
 Pipeline time: **${data.elapsed_seconds.toFixed(1)} seconds** (build, validation, artifact generation, and comparison).
