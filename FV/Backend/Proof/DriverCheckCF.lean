@@ -1,4 +1,4 @@
-import FV.Backend.Proof.DriverCheckC
+import FV.Backend.Proof.DriverCheckCI
 import FV.Backend.Proof.InstScopeTF
 
 /-!
@@ -17,6 +17,9 @@ admits.
 
 #35: the supported-instruction check is `instScopeOkFLO` (`Compile.instETFLO`: `fcopysign` and
 `fma` at `f32`/`f64` also; it was `instScopeOkFL`), the scope `Compile.functionETCF` admits.
+
+#419 slice 3: the recorded lowering is `lowBlocksCI` (`lowerFunction`'s try data `tryCallDataL`:
+a `try_call_indirect` with `f32`/`f64` arguments or returns; it was `lowBlocksC`).
 -/
 
 namespace Backend.Proof.Driver
@@ -39,12 +42,12 @@ def shapeOkTF (f : Clif.Function) (vc : VCode) (ctx : Ctx) (st0 : LState) (gn : 
   decide (st0.nextVreg ≤ f.freshValue)
 
 /-- **The typed lowering validator with the proven float operations** (`lowerCheckTC` with
-`shapeOkTF`). -/
+`shapeOkTF`, over `lowBlocksCI`). -/
 def lowerCheckTCF (f : Clif.Function) (vc : VCode) : Bool :=
   match buildCtx f with
   | .error _ => false
   | .ok (ctx, _, st0) =>
-    match lowBlocksC f (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
+    match lowBlocksCI f ctx (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
         f.blocks.length with
     | none => false
     | some bl =>
@@ -68,7 +71,7 @@ def lowerCheckTCFLite (f : Clif.Function) (vc : VCode) : Bool :=
   match buildCtx f with
   | .error _ => false
   | .ok (ctx, _, st0) =>
-    match lowBlocksCLite f (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
+    match lowBlocksCILite f ctx (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
         f.blocks.length with
     | none => false
     | some bl =>
@@ -85,8 +88,8 @@ def lowerCheckTCFLite (f : Clif.Function) (vc : VCode) : Bool :=
   | error _ => rfl
   | ok r =>
     obtain ⟨ctx, _, st0⟩ := r
-    simp only [lowBlocksCLite_eq]
-    cases lowBlocksC f (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
+    simp only [lowBlocksCILite_eq]
+    cases lowBlocksCI f ctx (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
       f.blocks.length with
     | none => rfl
     | some bl => simp only [Option.map_some, aliasOf_lite, shapeOkTF_lite, certOk_lite]

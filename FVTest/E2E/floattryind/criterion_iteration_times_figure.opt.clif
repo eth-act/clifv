@@ -1,0 +1,541 @@
+set regalloc_algorithm=backtracking
+set opt_level=none
+set tls_model=elf_gd
+set stack_switch_model=none
+set libcall_call_conv=isa_default
+set probestack_size_log2=12
+set probestack_strategy=inline
+set bb_padding_log2_minus_one=0
+set log2_min_function_alignment=0
+set regalloc_checker=0
+set regalloc_verbose_logs=0
+set enable_alias_analysis=1
+set enable_verifier=0
+set is_pic=1
+set use_colocated_libcalls=0
+set enable_nan_canonicalization=0
+set enable_pinned_reg=0
+set enable_llvm_abi_extensions=1
+set enable_multi_ret_implicit_sret=0
+set unwind_info=1
+set preserve_frame_pointers=1
+set machine_code_cfg_info=0
+set enable_probestack=1
+set enable_heap_access_spectre_mitigation=1
+set enable_table_access_spectre_mitigation=1
+set enable_incremental_compilation_cache_checks=0
+set enable_compact_unwind_abi=0
+target aarch64 has_lse=0 has_pauth=0 has_fp16=0 has_dotprod=0 has_i8mm=0 sign_return_address_all=0 sign_return_address=0 sign_return_address_with_bkey=0 use_bti=0 use_csdb=0
+
+; symbol _RNxC9criterion12HlUu8Ybc0PcA
+function u0:8080(i64 sret, i64, i64, i64, i64) system_v {
+; symbol _RNxC9criterion12HlUu8Ybc0PcA
+
+
+
+    ss0 = explicit_slot 8, align = 8
+    ss1 = explicit_slot 24, align = 8
+    ss2 = explicit_slot 48, align = 8
+    ss3 = explicit_slot 48, align = 8
+    ss4 = explicit_slot 16, align = 8
+    ss5 = explicit_slot 648, align = 8
+    ss6 = explicit_slot 24, align = 8
+    ss7 = explicit_slot 16, align = 8
+    ss8 = explicit_slot 16, align = 8
+    ss9 = explicit_slot 1
+    ss10 = explicit_slot 1
+    ss11 = explicit_slot 8, align = 8
+    ss12 = explicit_slot 40, align = 8
+    ss13 = explicit_slot 16, align = 8
+    ss14 = explicit_slot 24, align = 8
+    gv0 = symbol colocated userextname9 ; DefId(0:801 ~ criterion[5d94]::plot::gnuplot_backend::DEFAULT_FONT)
+    gv1 = symbol colocated userextname12 ; DefId(0:803 ~ criterion[5d94]::plot::gnuplot_backend::SIZE)
+    gv2 = symbol colocated userextname18 ; alloc8469
+    sig0 = (i64) -> i64, i64 system_v
+    sig1 = (i64, i64) -> f64 system_v
+    sig2 = (i64 sret, i64) system_v
+    sig3 = (i64 sret, i64) system_v
+    sig4 = (i64 sret, i64) system_v
+    sig5 = (i64) -> i64, i64 system_v
+    sig6 = (i64, f64, i64, i64) -> i64, i64 system_v
+    sig7 = (i64) -> i64, i64 system_v
+    sig8 = (i64, i64) -> i64, i64 system_v
+    sig9 = (i64 sret) system_v
+    sig10 = (i64 sret, i64, i64) system_v
+    sig11 = (i64, i64) -> i64 system_v
+    sig12 = (i64, i64, i64) -> i64, i64 system_v
+    sig13 = (i64, i64, i64) -> i64 system_v
+    sig14 = (i64, i8) -> i64 system_v
+    sig15 = (i64, i8, i64) -> i64 system_v
+    sig16 = (i64) -> i64, i64 system_v
+    sig17 = (i64, i64) -> i64, i64 system_v
+    sig18 = (i64) system_v
+    sig19 = (i64, i64) -> i64, i64 system_v
+    sig20 = (i64, i64) -> i64, i64 system_v
+    sig21 = (i64, i64) -> i64 system_v
+    sig22 = (i64, i64, i64) -> i64 system_v
+    sig23 = (i64) system_v
+    sig24 = (i64) system_v
+    sig25 = () system_v
+    sig26 = (i64) system_v
+    sig27 = () system_v
+    sig28 = (i64) system_v
+    fn0 = colocated u0:3272 sig0 ; Instance { def: Item(DefId(0:1604 ~ criterion[5d94]::stats::univariate::outliers::tukey::{impl#1}::deref)), args: ['{erased}, f64] }
+    fn1 = colocated u0:2522 sig1 ; Instance { def: Item(DefId(0:1495 ~ criterion[5d94]::stats::univariate::sample::{impl#0}::max)), args: [f64] }
+    fn2 = colocated u0:7131 sig2 ; Instance { def: Item(DefId(0:1599 ~ criterion[5d94]::stats::univariate::outliers::tukey::{impl#0}::iter)), args: ['{erased}, f64] }
+    fn3 = colocated u0:4550 sig3 ; Instance { def: Item(DefId(2:11149 ~ core[7b1c]::iter::traits::iterator::Iterator::map)), args: [stats::univariate::outliers::tukey::Iter<'{erased}, f64>, f64, Closure(DefId(0:597 ~ criterion[5d94]::plot::gnuplot_backend::iteration_times::iteration_times_figure::{closure#0}), [i16, Binder { value: extern "RustCall" fn(((f64, stats::univariate::outliers::tukey::Label),)) -> f64, bound_vars: [] }, ()])] }
+    fn4 = colocated u0:2244 sig4 ; Instance { def: Item(DefId(2:11192 ~ core[7b1c]::iter::traits::iterator::Iterator::collect)), args: [std::iter::Map<stats::univariate::outliers::tukey::Iter<'{erased}, f64>, Closure(DefId(0:597 ~ criterion[5d94]::plot::gnuplot_backend::iteration_times::iteration_times_figure::{closure#0}), [i16, Binder { value: extern "RustCall" fn(((f64, stats::univariate::outliers::tukey::Label),)) -> f64, bound_vars: [] }, ()])>, std::vec::Vec<f64, std::alloc::Global>] }
+    fn5 = colocated u0:5484 sig5 ; Instance { def: Item(DefId(3:9820 ~ alloc[e0b3]::vec::{impl#11}::deref_mut)), args: [f64, std::alloc::Global] }
+    fn6 = u0:8381 sig7 ; Instance { def: Item(DefId(3:9816 ~ alloc[e0b3]::vec::{impl#10}::deref)), args: [f64, std::alloc::Global] }
+    fn7 = colocated u0:3579 sig8 ; Instance { def: Item(DefId(0:1494 ~ criterion[5d94]::stats::univariate::sample::{impl#0}::new)), args: [f64] }
+    fn8 = u0:8458 sig9 ; Instance { def: Item(DefId(33:616 ~ criterion_plot[610d]::{impl#0}::new)), args: [] }
+    fn9 = colocated u0:7113 sig10 ; Instance { def: Item(DefId(33:591 ~ criterion_plot[610d]::proxy::Font)), args: [&'{erased} str] }
+    fn10 = u0:8459 sig11 ; Instance { def: Item(DefId(33:635 ~ criterion_plot[610d]::{impl#4}::set)), args: [] }
+    fn11 = colocated u0:6949 sig12 ; Instance { def: Item(DefId(2:11935 ~ core[7b1c]::option::{impl#0}::unwrap_or)), args: [criterion_plot::Size] }
+    fn12 = u0:8460 sig13 ; Instance { def: Item(DefId(33:641 ~ criterion_plot[610d]::{impl#7}::set)), args: [] }
+    fn13 = colocated u0:4033 sig14 ; Instance { def: Item(DefId(33:626 ~ criterion_plot[610d]::{impl#1}::configure)), args: [Closure(DefId(0:598 ~ criterion[5d94]::plot::gnuplot_backend::iteration_times::iteration_times_figure::{closure#1}), [i32, Binder { value: extern "RustCall" fn((&'^0 mut criterion_plot::axis::Properties,)) -> &'^0 mut criterion_plot::axis::Properties, bound_vars: [Region(BrAnon)] }, ()])] }
+    fn14 = colocated u0:7688 sig15 ; Instance { def: Item(DefId(33:626 ~ criterion_plot[610d]::{impl#1}::configure)), args: [Closure(DefId(0:600 ~ criterion[5d94]::plot::gnuplot_backend::iteration_times::iteration_times_figure::{closure#2}), [i32, Binder { value: extern "RustCall" fn((&'^0 mut criterion_plot::axis::Properties,)) -> &'^0 mut criterion_plot::axis::Properties, bound_vars: [Region(BrAnon)] }, (&'{erased} &'{erased} str,)])] }
+    fn15 = colocated u0:3272 sig16 ; Instance { def: Item(DefId(0:1604 ~ criterion[5d94]::stats::univariate::outliers::tukey::{impl#1}::deref)), args: ['{erased}, f64] }
+    fn16 = colocated u0:2432 sig17 ; Instance { def: Item(DefId(0:1528 ~ criterion[5d94]::stats::univariate::sample::{impl#1}::deref)), args: [f64] }
+    fn17 = u0:8266 sig18 ; "_RNvNtNtCsazjiGSRkgVH_4core9panicking11panic_const24panic_const_add_overflow"
+    fn18 = colocated u0:2432 sig19 ; Instance { def: Item(DefId(0:1528 ~ criterion[5d94]::stats::univariate::sample::{impl#1}::deref)), args: [f64] }
+    fn19 = colocated u0:3933 sig20 ; Instance { def: Item(DefId(2:4153 ~ core[7b1c]::convert::{impl#7}::as_ref)), args: [f64] }
+    fn20 = colocated u0:6307 sig21 ; Instance { def: Item(DefId(33:353 ~ criterion_plot[610d]::curve::{impl#11}::plot)), args: [std::ops::Range<usize>, &'{erased} [f64], Closure(DefId(0:602 ~ criterion[5d94]::plot::gnuplot_backend::iteration_times::iteration_times_figure::{closure#3}), [i32, Binder { value: extern "RustCall" fn((&'^0 mut criterion_plot::curve::Properties,)) -> &'^0 mut criterion_plot::curve::Properties, bound_vars: [Region(BrAnon)] }, ()])] }
+    fn21 = %Memcpy sig22
+    fn22 = u0:8371 sig23 ; Instance { def: Shim(DropGlue(DefId(2:3580 ~ core[7b1c]::ptr::drop_glue), Some(std::vec::Vec<f64, std::alloc::Global>))), args: [std::vec::Vec<f64, std::alloc::Global>] }
+    fn23 = colocated u0:5115 sig24 ; Instance { def: Shim(DropGlue(DefId(2:3580 ~ core[7b1c]::ptr::drop_glue), Some(criterion_plot::Figure))), args: [criterion_plot::Figure] }
+    fn24 = u0:8253 sig25 ; "_RNvNtCsazjiGSRkgVH_4core9panicking16panic_in_cleanup"
+    fn25 = u0:8371 sig26 ; Instance { def: Shim(DropGlue(DefId(2:3580 ~ core[7b1c]::ptr::drop_glue), Some(std::vec::Vec<f64, std::alloc::Global>))), args: [std::vec::Vec<f64, std::alloc::Global>] }
+    fn26 = u0:8253 sig27 ; "_RNvNtCsazjiGSRkgVH_4core9panicking16panic_in_cleanup"
+    fn27 = u0:8242 sig28 ; "_Unwind_Resume"
+
+                                block0(v0: i64, v1: i64, v2: i64, v3: i64, v4: i64):
+                                    nop 
+                                    v5 = stack_addr.i64 ss0
+                                    store notrap v3, v5
+                                    jump block1
+
+                                block1:
+                                    nop 
+@0000                               v6 = stack_addr.i64 ss0
+@0000                               v7 = load.i64 notrap v6
+@0000                               v8 = iconst.i64 696
+@0000                               v9 = iadd v7, v8  ; v8 = 696
+@0001                               nop 
+@0001                               v10, v11 = call fn0(v9)
+@0001                               jump block2
+
+                                block2:
+@0001                               nop 
+@0001                               nop 
+@0001                               v14 = call fn1(v10, v11)
+@0001                               jump block3
+
+                                block3:
+@0001                               nop 
+@0002                               v16 = stack_addr.i64 ss3
+@0002                               nop 
+@0002                               call fn2(v16, v9)
+@0002                               jump block4
+
+                                block4:
+@0002                               nop 
+@0002                               v17 = stack_addr.i64 ss2
+@0002                               v18 = stack_addr.i64 ss3
+@0002                               nop 
+@0002                               call fn3(v17, v18)
+@0002                               jump block5
+
+                                block5:
+@0002                               nop 
+@0002                               v19 = stack_addr.i64 ss1
+@0002                               v20 = stack_addr.i64 ss2
+@0002                               nop 
+@0002                               call fn4(v19, v20)
+@0002                               jump block6
+
+                                block6:
+@0002                               nop 
+@0003                               v21 = stack_addr.i64 ss1
+@0003                               nop 
+@0003                               try_call fn5(v21), sig5, block28(ret0, ret1), [ tag0: block29(exn0) ]
+
+                                block29(v22: i64) cold:
+@0003                               jump block26(v22)
+
+                                block28(v23: i64, v24: i64):
+@0003                               nop 
+@0003                               jump block7
+
+                                block7:
+@0003                               nop 
+@0004                               nop 
+@0004                               v30 = load.i64 notrap aligned readonly v2+40
+@0004                               nop 
+@0004                               try_call_indirect v30(v1, v14, v23, v24), sig6, block30(ret0, ret1), [ tag0: block31(exn0) ]
+
+                                block31(v31: i64) cold:
+@0004                               jump block26(v31)
+
+                                block30(v32: i64, v33: i64):
+@0004                               nop 
+@0004                               v34 = stack_addr.i64 ss4
+@0004                               store notrap v32, v34
+@0004                               v35 = stack_addr.i64 ss4+8
+@0004                               store notrap v33, v35
+@0004                               jump block8
+
+                                block8:
+@0004                               nop 
+@0005                               v36 = stack_addr.i64 ss1
+@0005                               nop 
+@0005                               try_call fn6(v36), sig7, block32(ret0, ret1), [ tag0: block33(exn0) ]
+
+                                block33(v37: i64) cold:
+@0005                               jump block26(v37)
+
+                                block32(v38: i64, v39: i64):
+@0005                               nop 
+@0005                               jump block9
+
+                                block9:
+@0005                               nop 
+@0006                               nop 
+@0006                               try_call fn7(v38, v39), sig8, block34(ret0, ret1), [ tag0: block35(exn0) ]
+
+                                block35(v42: i64) cold:
+@0006                               jump block26(v42)
+
+                                block34(v43: i64, v44: i64):
+@0006                               nop 
+@0006                               jump block10
+
+                                block10:
+@0006                               nop 
+@0007                               v45 = stack_addr.i64 ss5
+@0007                               nop 
+@0007                               try_call fn8(v45), sig9, block36, [ tag0: block37(exn0) ]
+
+                                block37(v46: i64) cold:
+@0007                               jump block26(v46)
+
+                                block36:
+@0007                               nop 
+@0007                               jump block11
+
+                                block11:
+@0007                               nop 
+@0008                               v47 = stack_addr.i64 ss5
+@0009                               v48 = symbol_value.i64 gv0
+@0009                               v49 = load.i64 notrap v48
+@0009                               v50 = load.i64 notrap v48+8
+@000a                               v51 = stack_addr.i64 ss6
+@000a                               nop 
+@000a                               try_call fn9(v51, v49, v50), sig10, block38, [ tag0: block39(exn0) ]
+
+                                block39(v52: i64) cold:
+@000a                               jump block25(v52)
+
+                                block38:
+@000a                               nop 
+@000a                               jump block12
+
+                                block12:
+@000a                               nop 
+@0008                               v54 = stack_addr.i64 ss6
+@0008                               nop 
+@0008                               try_call fn10(v47, v54), sig11, block40(ret0), [ tag0: block41(exn0) ]
+
+                                block41(v55: i64) cold:
+@0008                               jump block25(v55)
+
+                                block40(v56: i64):
+@0008                               nop 
+@0008                               jump block13
+
+                                block13:
+@0008                               nop 
+@000b                               v57 = symbol_value.i64 gv1
+@000b                               v58 = load.i64 notrap v57
+@000b                               v59 = load.i64 notrap v57+8
+@000b                               v60 = stack_addr.i64 ss8
+@000b                               store notrap v58, v60
+@000b                               v61 = stack_addr.i64 ss8+8
+@000b                               store notrap v59, v61
+@000c                               v62 = stack_addr.i64 ss14
+@000c                               v63 = load.i64 notrap aligned v4
+@000c                               v64 = load.i64 notrap aligned v4+8
+@000c                               v65 = load.i64 notrap aligned v4+16
+@000c                               store notrap aligned v63, v62
+@000c                               store notrap aligned v64, v62+8
+@000c                               store notrap aligned v65, v62+16
+@000c                               v66 = stack_addr.i64 ss14
+@000c                               v67 = stack_addr.i64 ss8
+@000c                               v68 = load.i64 notrap v67
+@000c                               v69 = stack_addr.i64 ss8+8
+@000c                               v70 = load.i64 notrap v69
+@000c                               nop 
+@000c                               try_call fn11(v66, v68, v70), sig12, block42(ret0, ret1), [ tag0: block43(exn0) ]
+
+                                block43(v71: i64) cold:
+@000c                               jump block25(v71)
+
+                                block42(v72: i64, v73: i64):
+@000c                               nop 
+@000c                               v74 = stack_addr.i64 ss7
+@000c                               store notrap v72, v74
+@000c                               v75 = stack_addr.i64 ss7+8
+@000c                               store notrap v73, v75
+@000c                               jump block14
+
+                                block14:
+@000c                               nop 
+@0008                               v77 = stack_addr.i64 ss7
+@0008                               v78 = load.i64 notrap v77
+@0008                               v79 = stack_addr.i64 ss7+8
+@0008                               v80 = load.i64 notrap v79
+@0008                               nop 
+@0008                               try_call fn12(v56, v78, v80), sig13, block44(ret0), [ tag0: block45(exn0) ]
+
+                                block45(v81: i64) cold:
+@0008                               jump block25(v81)
+
+                                block44(v82: i64):
+@0008                               nop 
+@0008                               jump block15
+
+                                block15:
+@0008                               nop 
+@000d                               v83 = iconst.i8 0
+@000d                               v84 = stack_addr.i64 ss9
+@000d                               store notrap v83, v84  ; v83 = 0
+@0008                               v86 = stack_addr.i64 ss9
+@0008                               v87 = load.i8 notrap v86
+@0008                               nop 
+@0008                               try_call fn13(v82, v87), sig14, block46(ret0), [ tag0: block47(exn0) ]
+
+                                block47(v88: i64) cold:
+@0008                               jump block25(v88)
+
+                                block46(v89: i64):
+@0008                               nop 
+@0008                               jump block16
+
+                                block16:
+@0008                               nop 
+@000e                               v90 = iconst.i8 1
+@000e                               v91 = stack_addr.i64 ss10
+@000e                               store notrap v90, v91  ; v90 = 1
+@000f                               v92 = stack_addr.i64 ss4
+@000f                               v93 = stack_addr.i64 ss11
+@000f                               store notrap v92, v93
+@0008                               v95 = stack_addr.i64 ss10
+@0008                               v96 = load.i8 notrap v95
+@0008                               v97 = stack_addr.i64 ss11
+@0008                               v98 = load.i64 notrap v97
+@0008                               nop 
+@0008                               try_call fn14(v89, v96, v98), sig15, block48(ret0), [ tag0: block49(exn0) ]
+
+                                block49(v99: i64) cold:
+@0008                               jump block25(v99)
+
+                                block48(v100: i64):
+@0008                               nop 
+@0008                               jump block17
+
+                                block17:
+@0008                               nop 
+@0010                               nop 
+@0010                               try_call fn15(v9), sig16, block50(ret0, ret1), [ tag0: block51(exn0) ]
+
+                                block51(v102: i64) cold:
+@0010                               jump block25(v102)
+
+                                block50(v103: i64, v104: i64):
+@0010                               nop 
+@0010                               jump block18
+
+                                block18:
+@0010                               nop 
+@0010                               nop 
+@0010                               try_call fn16(v103, v104), sig17, block52(ret0, ret1), [ tag0: block53(exn0) ]
+
+                                block53(v107: i64) cold:
+@0010                               jump block25(v107)
+
+                                block52(v108: i64, v109: i64):
+@0010                               nop 
+@0010                               jump block19
+
+                                block19:
+@0010                               nop 
+@0011                               v112 = iconst.i64 1
+@0011                               v113 = iadd.i64 v109, v112  ; v112 = 1
+@0011                               v114 = icmp ult v113, v109
+@0011                               brif v114, block54, block20
+
+                                block54 cold:
+@0011                               nop 
+@0011                               v115 = symbol_value.i64 gv2
+@0011                               nop 
+@0011                               try_call fn17(v115), sig18, block55, [ tag0: block56(exn0) ]
+
+                                block56(v116: i64) cold:
+@0011                               jump block25(v116)
+
+                                block55:
+@0011                               nop 
+@0011                               trap user1
+
+                                block20:
+@0011                               nop 
+@0012                               v118 = iconst.i64 1
+@0012                               v119 = stack_addr.i64 ss13
+@0012                               store notrap v118, v119  ; v118 = 1
+@0012                               v120 = stack_addr.i64 ss13+8
+@0012                               store.i64 notrap v113, v120
+@0013                               nop 
+@0013                               try_call fn18(v43, v44), sig19, block57(ret0, ret1), [ tag0: block58(exn0) ]
+
+                                block58(v123: i64) cold:
+@0013                               jump block25(v123)
+
+                                block57(v124: i64, v125: i64):
+@0013                               nop 
+@0013                               jump block21
+
+                                block21:
+@0013                               nop 
+@0013                               nop 
+@0013                               try_call fn19(v124, v125), sig20, block59(ret0, ret1), [ tag0: block60(exn0) ]
+
+                                block60(v128: i64) cold:
+@0013                               jump block25(v128)
+
+                                block59(v129: i64, v130: i64):
+@0013                               nop 
+@0013                               jump block22
+
+                                block22:
+@0013                               nop 
+@0014                               v131 = stack_addr.i64 ss13
+@0014                               v132 = load.i64 notrap v131
+@0014                               v133 = stack_addr.i64 ss13+8
+@0014                               v134 = load.i64 notrap v133
+@0014                               v135 = stack_addr.i64 ss12+8
+@0014                               store notrap v132, v135
+@0014                               v136 = stack_addr.i64 ss12+16
+@0014                               store notrap v134, v136
+@0014                               v139 = stack_addr.i64 ss12+24
+@0014                               store.i64 notrap v129, v139
+@0014                               v140 = stack_addr.i64 ss12+32
+@0014                               store.i64 notrap v130, v140
+@0014                               v141 = iconst.i64 4
+@0014                               v142 = stack_addr.i64 ss12
+@0014                               store notrap v141, v142  ; v141 = 4
+@0008                               v144 = stack_addr.i64 ss12
+@0008                               nop 
+@0008                               try_call fn20(v100, v144), sig21, block61(ret0), [ tag0: block62(exn0) ]
+
+                                block62(v145: i64) cold:
+@0008                               jump block25(v145)
+
+                                block61(v146: i64):
+@0008                               nop 
+@0008                               jump block23
+
+                                block23:
+@0008                               nop 
+@0015                               v147 = stack_addr.i64 ss5
+@0015                               v148 = iconst.i64 648
+@0015                               v149 = call fn21(v0, v147, v148)  ; v148 = 648
+@0016                               v150 = stack_addr.i64 ss1
+@0016                               call fn22(v150)
+@0016                               jump block24
+
+                                block24:
+@0016                               nop 
+@0017                               return
+
+                                block25(v157: i64) cold:
+@0017                               nop 
+@0016                               v151 = stack_addr.i64 ss5
+@0016                               try_call fn23(v151), sig24, block26(v157), [ tag0: block64(exn0) ]
+
+                                block64(v152: i64) cold:
+@0016                               nop 
+@0016                               call fn24()
+@0016                               trap user1
+
+                                block26(v156: i64) cold:
+@0016                               nop 
+@0016                               v153 = stack_addr.i64 ss1
+@0016                               try_call fn25(v153), sig26, block27, [ tag0: block66(exn0) ]
+
+                                block66(v154: i64) cold:
+@0016                               nop 
+@0016                               call fn26()
+@0016                               trap user1
+
+                                block27 cold:
+@0016                               nop 
+@0018                               call fn27(v156)
+@0018                               trap user1
+}
+
+; clifv-extnames 1
+; userextname0 = u0:3272
+; userextname1 = u0:2522
+; userextname2 = u0:7131
+; userextname3 = u0:4550
+; userextname4 = u0:2244
+; userextname5 = u0:5484
+; userextname6 = u0:8381
+; userextname7 = u0:3579
+; userextname8 = u0:8458
+; userextname9 = u1:1006
+; userextname10 = u0:7113
+; userextname11 = u0:8459
+; userextname12 = u1:1007
+; userextname13 = u0:6949
+; userextname14 = u0:8460
+; userextname15 = u0:4033
+; userextname16 = u0:7688
+; userextname17 = u0:2432
+; userextname18 = u1:8637
+; userextname19 = u0:8266
+; userextname20 = u0:3933
+; userextname21 = u0:6307
+; userextname22 = u0:8371
+; userextname23 = u0:5115
+; userextname24 = u0:8253
+; userextname25 = u0:8242
+; decl u0:2244 func export "_RNxC9criterion12H5iNMNjU2XGF"
+; decl u0:2432 func export "_RNxC9criterion12H6Dx4XBOYbKY"
+; decl u0:2522 func export "_RNxC9criterion12H6VQSmVmzYYK"
+; decl u0:3272 func export "_RNxC9criterion12H8UQHqpc4IoG"
+; decl u0:3579 func export "_RNxC9criterion12H9EcIvAfx3K4"
+; decl u0:3933 func local "_RNxC9criterion12HaByZGewfdI7"
+; decl u0:4033 func export "_RNxC9criterion12HaQMGPiOXNvs"
+; decl u0:4550 func export "_RNxC9criterion12HbrOWt5YNuSm"
+; decl u0:5115 func export "_RNxC9criterion12HdKbuyFhOnQV"
+; decl u0:5484 func export "_RNxC9criterion12HeKOqnDfD4W8"
+; decl u0:6307 func export "_RNxC9criterion12Hgi3EHJiqwBB"
+; decl u0:6949 func export "_RNxC9criterion12HiVpBfLmB9jh"
+; decl u0:7113 func local "_RNxC9criterion12HiylpbQlC0Qc"
+; decl u0:7131 func export "_RNxC9criterion12Hj1z7GS9MuPA"
+; decl u0:7688 func export "_RNxC9criterion12HkVbo6yhXV7n"
+; decl u0:8080 func local "_RNxC9criterion12HlUu8Ybc0PcA"
+; decl u0:8242 func import "_Unwind_Resume"
+; decl u0:8253 func import "_RNvNtCsazjiGSRkgVH_4core9panicking16panic_in_cleanup"
+; decl u0:8266 func import "_RNvNtNtCsazjiGSRkgVH_4core9panicking11panic_const24panic_const_add_overflow"
+; decl u0:8371 func import "_RNxC8textwrap12H5e7jzzzcB7B"
+; decl u0:8381 func import "_RNxC8textwrap12Hh2WeZNh3c82"
+; decl u0:8458 func import "_RNxC14criterion_plot12H5kkpCZRiTMP"
+; decl u0:8459 func import "_RNxC14criterion_plot11HlaBO3KYnJg"
+; decl u0:8460 func import "_RNxC14criterion_plot12H5vZzVFFS9Tv"
+; decl u1:1006 data hidden ro notls "_RNxC9criterion12HaGAAZfo6DyG"
+; decl u1:1007 data hidden ro notls "_RNxC9criterion12Ha4KFkgD5mZf"
+; decl u1:8637 data local ro notls ".Ldata21bd"
+; libcall %Memcpy "memcpy"
+; end clifv-extnames

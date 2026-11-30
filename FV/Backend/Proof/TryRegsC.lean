@@ -125,6 +125,16 @@ theorem sigIntB_of_externs {f : Clif.Function} (hx : f.externs.all (Compile.sigE
   simp only [sigIntB, Bool.and_eq_true, List.all_eq_true]
   exact ⟨fun p hp => (hs.1 p hp).1, fun p hp => (hs.2 p hp).1⟩
 
+/-- Integer externs (`Compile.sigE`) have `sigIntB` signatures. -/
+theorem externs_sigIntB {f : Clif.Function} (hx : f.externs.all (Compile.sigE ·.2.sig) = true) :
+    f.externs.all (sigIntB ·.2.sig) = true := by
+  rw [List.all_eq_true] at hx ⊢
+  intro e he
+  have hs := hx e he
+  simp only [Compile.sigE, Compile.tyE, Bool.and_eq_true, List.all_eq_true] at hs
+  simp only [sigIntB, Bool.and_eq_true, List.all_eq_true]
+  exact ⟨fun p hp => (hs.1 p hp).1, fun p hp => (hs.2 p hp).1⟩
+
 set_option maxRecDepth 20000 in
 /-- **The typed data is the integer data** for a function whose externs have integer signatures
 (a direct `try_call`'s signature is its callee's). -/
@@ -148,6 +158,56 @@ theorem tryCallData_of_C {f : Clif.Function} (hx : f.externs.all (Compile.sigE �
           exact h
         · simp [he, hxf, hs, bind, Except.bind] at h
   | _ => exact h
+
+set_option maxRecDepth 20000 in
+/-- **The typed indirect data** (`tryCallDataCI`, #419 slice 3): a `try_call_indirect`'s data
+from the typed operand `exnTableOpndC`. -/
+theorem tryCallDataCI_ind_eq {f : Clif.Function} {callee : Clif.ValueId} {args : List Clif.ValueId}
+    {et : Clif.ExnTable} {sig : Clif.Signature} {items : List (Option Nat)}
+    (he : exnTableOpndC f et = .ok (sig, items)) :
+    tryCallDataCI f (.tryCallIndirect callee args et) = .ok (.data 152 28 [.data 151 14 [],
+      .values (callee :: args), .op (.exnTable sig items)]) := by
+  simp only [tryCallDataCI, he, bind, Except.bind, pure, Except.pure]
+  rfl
+
+/-- A `try_call_indirect` the typed data accepts has a typed operand. -/
+theorem tryCallDataCI_ind_spec {f : Clif.Function} {callee : Clif.ValueId}
+    {args : List Clif.ValueId} {et : Clif.ExnTable} {data : V}
+    (h : tryCallDataCI f (.tryCallIndirect callee args et) = .ok data) :
+    ∃ sig items, exnTableOpndC f et = .ok (sig, items) := by
+  simp only [tryCallDataCI] at h
+  cases he : exnTableOpndC f et with
+  | error e => simp [he, bind, Except.bind] at h
+  | ok q => exact ⟨q.1, q.2, rfl⟩
+
+set_option maxRecDepth 20000 in
+/-- **The typed data extends `tryCallDataC`.** -/
+theorem tryCallDataCI_of_C {f : Clif.Function} {t : Clif.Terminator} {d : V}
+    (h : tryCallDataC f t = .ok d) : tryCallDataCI f t = .ok d := by
+  cases t with
+  | tryCallIndirect callee args et =>
+    have h' : tryCallData f (.tryCallIndirect callee args et) = .ok d := h
+    obtain ⟨sig, items, he⟩ := tryCallIndData_spec h'
+    rw [tryCallIndData_eq he] at h'
+    cases h'
+    exact tryCallDataCI_ind_eq (exnTableOpndC_of he)
+  | _ => exact h
+
+/-- **`lowerFunction`'s data extends `tryCallDataC`.** -/
+theorem tryCallDataL_of_C {f : Clif.Function} {ctx : Ctx} {t : Clif.Terminator} {d : V}
+    (h : tryCallDataC f t = .ok d) : tryCallDataL f ctx t = .ok d := by
+  unfold tryCallDataL
+  split
+  · exact tryCallDataCI_of_C h
+  · exact h
+
+/-- **`lowerFunction`'s data is typed data.** -/
+theorem tryCallDataCI_of_L {f : Clif.Function} {ctx : Ctx} {t : Clif.Terminator} {d : V}
+    (h : tryCallDataL f ctx t = .ok d) : tryCallDataCI f t = .ok d := by
+  unfold tryCallDataL at h
+  split at h
+  · exact h
+  · exact tryCallDataCI_of_C h
 
 /-- Folds agreeing on the list's elements agree. -/
 theorem foldl_congr_mem {α γ : Type} {g h : γ → α → γ} :

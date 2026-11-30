@@ -406,17 +406,49 @@ for it. The context premise of the scope's dispatchers (`LowerContractTFW.lean`)
 `CtxTW f ctx = ⟨CtxInvT f ctx, InstScopeTF ctx⟩`, the shape's two facts. -/
 
 /-- The integer-position operands of a `functionETCF` function's terminators other than the
-direct `try_call`s. -/
+direct `try_call`s and the `try_call_indirect`s of non-integer signatures (#419 slice 3: premise
+`hni`; without it the statement is false since `functionETCF` admits a `try_call_indirect` with
+`f32`/`f64` arguments, `FVTest/E2E/FloatTryIndWitness.lean`:
+`termIntPos_of_functionETCF_old_false`). -/
 theorem termIntPos_of_functionETCF {f : Clif.Function} (hT : Compile.functionETCF f = true)
     {ctx : Ctx} {ranges : Array (Nat × Nat)} {st0 : LState}
     (hb : buildCtx f = .ok (ctx, ranges, st0)) {B : Clif.Block} (hB : B ∈ f.blocks)
-    (hnt : ∀ fn args et, B.term ≠ .tryCall fn args et) : TermIntPos ctx B.term := by
+    (hnt : ∀ fn args et, B.term ≠ .tryCall fn args et)
+    (hni : ∀ c args et, B.term = .tryCallIndirect c args et →
+      ∃ s, f.sigDecls.lookup et.sig = some s ∧ sigIntB s = true) : TermIntPos ctx B.term := by
   intro x hx t ht
   refine (ctxSpec_of hb).eCTys_of_not_floatDef ht fun hfd => ?_
   simp only [Compile.functionETCF, Compile.opsTypedTCF, Bool.and_eq_true, List.all_eq_true] at hT
-  have hx' : x ∈ Compile.termIntOperandsC B.term := by
-    cases h : B.term <;> rw [h] at hx <;> first | exact absurd h (hnt _ _ _) | exact hx
+  have hx' : x ∈ Compile.termIntOperandsCF f B.term := by
+    cases h : B.term with
+    | tryCall fn args et => exact absurd h (hnt _ _ _)
+    | tryCallIndirect c args et =>
+      obtain ⟨s, hs, hi⟩ := hni c args et h
+      rw [h] at hx
+      have hi' : Compile.sigIntC s = true := hi
+      simp only [Compile.termIntOperandsCF, hs, hi', ite_true]
+      simpa [Compile.termIntOperands] using hx
+    | _ => rw [h] at hx; exact hx
   have := (hT.1.1.2 B hB).2 x hx'
+  simp [hfd] at this
+
+/-- The callee of a `try_call_indirect` of a `functionETCF` function is in an integer position
+(#419 slice 3). -/
+theorem calleeIntPos_of_functionETCF {f : Clif.Function} (hT : Compile.functionETCF f = true)
+    {ctx : Ctx} {ranges : Array (Nat × Nat)} {st0 : LState}
+    (hb : buildCtx f = .ok (ctx, ranges, st0)) {B : Clif.Block} (hB : B ∈ f.blocks)
+    {c : Nat} {args : List Nat} {et : Clif.ExnTable} (htc : B.term = .tryCallIndirect c args et) :
+    IntPos ctx c := by
+  intro t ht
+  refine (ctxSpec_of hb).eCTys_of_not_floatDef ht fun hfd => ?_
+  simp only [Compile.functionETCF, Compile.opsTypedTCF, Bool.and_eq_true, List.all_eq_true] at hT
+  have hx' : c ∈ Compile.termIntOperandsCF f B.term := by
+    rw [htc]
+    simp only [Compile.termIntOperandsCF]
+    split
+    · split <;> simp
+    · simp
+  have := (hT.1.1.2 B hB).2 c hx'
   simp [hfd] at this
 
 end Backend.Proof.Driver

@@ -107,11 +107,13 @@ theorem bodyPart_ok {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Nat)
     split at h
     · cases h
     rename_i data hd
+    rw [tryCallDataL_eq_C_of_externs (externs_sigIntB hx)] at hd
     exact ⟨data, hS, by simp only [DataOk, ht]; rw [← ht]; exact tryCallData_of_C hx hd, h⟩
   · rename_i c args et ht
     split at h
     · cases h
     rename_i data hd
+    rw [tryCallDataL_eq_C_of_externs (externs_sigIntB hx)] at hd
     exact ⟨data, hS, by simp only [DataOk, ht]; rw [← ht]; exact tryCallData_of_C hx hd, h⟩
   · rename_i hn1 hn2
     split at h

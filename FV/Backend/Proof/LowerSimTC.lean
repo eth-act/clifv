@@ -78,17 +78,32 @@ variable {f : Clif.Function} {vc : VCode} {ctx : Ctx} {st0 : LState} {R : Reg �
   {sem : ISem CV W} {MR : MemRelTW W} {env : Clif.Env} {p : Clif.Program}
   {slots : List (Clif.SlotId × Nat)}
 
+theorem DriverHypTC.blow (H : DriverHypTC f vc ctx st0 R gn bl A sem MR env p) {bi : Nat}
+    {B : Clif.Block} (hB : f.blocks[bi]? = some B) : ∃ L, bl[bi]? = some L := by
+  have hlt : bi < f.blocks.length := (List.getElem?_eq_some_iff.mp hB).1
+  exact ⟨bl[bi]'(by rw [H.shape.len]; exact hlt), List.getElem?_eq_getElem _⟩
+
+/-- A `try_call_indirect` of `f` has an integer signature (the shape's `tryCallDataC` is the
+integer data on it). -/
+theorem DriverHypTC.tryIndInt (H : DriverHypTC f vc ctx st0 R gn bl A sem MR env p)
+    {B : Clif.Block} (hB : B ∈ f.blocks) : ∀ c args et, B.term = .tryCallIndirect c args et →
+      ∃ s, f.sigDecls.lookup et.sig = some s ∧ sigIntB s = true := by
+  intro c args et ht
+  obtain ⟨bi, hbi⟩ := List.mem_iff_getElem?.mp hB
+  obtain ⟨L, hL⟩ := H.blow hbi
+  obtain ⟨vb, -, -, -, -, -, -, htry, -⟩ := H.shape.blk bi B L hbi hL
+  obtain ⟨T, -, hd, -⟩ := htry et (.inr ⟨c, args, ht⟩)
+  rw [ht] at hd
+  have hd' : tryCallData f (.tryCallIndirect c args et) = .ok L.data := hd
+  obtain ⟨sig, items, he⟩ := tryCallIndData_spec hd'
+  exact ⟨sig, exnTableOpnd_sig he, exnTableOpnd_int he⟩
+
 /-- The integer-position operands of `f`'s terminators other than its direct `try_call`s
 (`termIntPos_of_functionETCF`). -/
 theorem DriverHypTC.termIntPos (H : DriverHypTC f vc ctx st0 R gn bl A sem MR env p)
     {B : Clif.Block} (hB : B ∈ f.blocks) (hnt : ∀ fn args et, B.term ≠ .tryCall fn args et) :
     TermIntPos ctx B.term :=
-  termIntPos_of_functionETCF H.subETC H.shape.hctx.choose_spec hB hnt
-
-theorem DriverHypTC.blow (H : DriverHypTC f vc ctx st0 R gn bl A sem MR env p) {bi : Nat}
-    {B : Clif.Block} (hB : f.blocks[bi]? = some B) : ∃ L, bl[bi]? = some L := by
-  have hlt : bi < f.blocks.length := (List.getElem?_eq_some_iff.mp hB).1
-  exact ⟨bl[bi]'(by rw [H.shape.len]; exact hlt), List.getElem?_eq_getElem _⟩
+  termIntPos_of_functionETCF H.subETC H.shape.hctx.choose_spec hB hnt (H.tryIndInt hB)
 
 /-- **Statement step.** -/
 theorem stmt_stepTC (H : DriverHypTC f vc ctx st0 R gn bl A sem MR env p)

@@ -136,13 +136,42 @@ def intOperandsFC : Inst → List Nat
 theorem intOperandsFC_sub {i : Inst} {x : Nat} (h : x ∈ intOperandsFC i) : x ∈ intOperandsF i := by
   cases i <;> simp_all [intOperandsFC]
 
+/-- A signature whose parameters and returns are integers (`Backend.sigIntB`). -/
+def sigIntC (s : Signature) : Bool :=
+  s.params.all (·.ty.isInt) && s.returns.all (·.ty.isInt)
+
+/-- The terminator operands in integer positions with typed `try_call_indirect`s (#419 slice 3):
+`termIntOperandsC`, and only the callee of a `try_call_indirect` whose declared signature is not
+an integer one (its arguments are passed in their values' classes). -/
+def termIntOperandsCF (f : Function) : Terminator → List Nat
+  | .tryCallIndirect c args et =>
+    match f.sigDecls.lookup et.sig with
+    | some s => if sigIntC s then c :: args else [c]
+    | none => c :: args
+  | t => termIntOperandsC t
+
+theorem termIntOperandsCF_sub (f : Function) (t : Terminator) :
+    ∀ x ∈ termIntOperandsCF f t, x ∈ termIntOperandsC t := by
+  intro x hx
+  cases t with
+  | tryCallIndirect c args et =>
+    simp only [termIntOperandsCF] at hx
+    simp only [termIntOperandsC, termIntOperands]
+    split at hx
+    · split at hx
+      · exact hx
+      · simp only [List.mem_singleton] at hx; simp [hx]
+    · exact hx
+  | _ => exact hx
+
 /-- `opsTypedTC` with `intOperandsFC` (S11g: it was `intOperandsF`, which lists a `call`'s
-arguments). -/
+arguments) and `termIntOperandsCF` (#419 slice 3: it was `termIntOperandsC`, which lists the
+arguments of every `try_call_indirect`). -/
 def opsTypedTCF (f : Function) : Bool :=
   let fd := floatDefs f
   f.blocks.all fun b =>
     b.body.all (fun s => (intOperandsFC s.inst).all fun x => !fd.contains x) &&
-      (termIntOperandsC b.term).all fun x => !fd.contains x
+      (termIntOperandsCF f b.term).all fun x => !fd.contains x
 
 /-- **The typed scope with the proven float operations and float calls** (`functionETC` with
 `instETF`; S11g: without `callsE`, a `call`'s arguments in their classes, `opsTypedTCF`; #1002
@@ -167,7 +196,7 @@ theorem functionETCF_of_functionETC {f : Function} (h : functionETC f = true) :
       (hi s hs')))⟩, ht⟩
   · simp only [opsTypedTC, opsTypedTCF, Bool.and_eq_true, List.all_eq_true] at ho ⊢
     intro b hb'
-    refine ⟨fun s hs' x hx => ?_, (ho b hb').2⟩
+    refine ⟨fun s hs' x hx => ?_, fun x hx => (ho b hb').2 x (termIntOperandsCF_sub f _ x hx)⟩
     have hx' := intOperandsFC_sub hx
     rw [intOperandsF_eq ((hb b hb').1.2 s hs')] at hx'
     exact (ho b hb').1 s hs' x hx'
