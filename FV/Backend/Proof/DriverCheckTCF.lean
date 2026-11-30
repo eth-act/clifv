@@ -1,6 +1,6 @@
 import FV.Backend.Proof.DriverCheckTyC
 import FV.Backend.Proof.DriverCheckCF
-import FV.Backend.Proof.ShapeSI
+import FV.Backend.Proof.ShapeSM
 
 /-!
 # The typed lowering validator with the proven float operations (S11f, #35)
@@ -194,18 +194,32 @@ theorem lowerShapeTCSI_of_okF {f : Clif.Function} {vc : VCode} {ctx : Ctx}
       exact ⟨h1, h2, h3, hsj j sl hslj, h4⟩
 
 /-- **Soundness of the validator with the float operations**: `lowerCheckTCF f vc = true` gives
-the typed structure of the VCode (`LowerShapeTCSI InstScope.tflo`: an `f64const` from the literal
-pool, an `fcopysign` or an `fma` among the instructions, and `lowerFunction`'s try data; #419
-slice 3, it was `LowerShapeTCS InstScope.tflo`, false since the validator admits a
-`try_call_indirect` with `f32`/`f64` arguments, `FVTest/E2E/FloatTryIndWitness.lean`:
-`loweringTCF_of_check_tryInd_old_false`; #35 `InstScope.tfl`, before #1002 part 2
-`LowerShapeTC`), an SSA availability certificate and the `br_table` index typing. -/
+the typed structure of the VCode (`LowerShapeTCSM InstScope.tflo`: an `f64const` from the literal
+pool, an `fcopysign` or an `fma` among the instructions, `lowerFunction`'s try data and masked
+float `call_indirect`s; #419 slice B, it was `LowerShapeTCSI InstScope.tflo`, false since the
+validator admits a context `buildCtx` does not build, `FVTest/E2E/FloatCallIndWitness.lean`:
+`loweringTCF_of_check_callInd_old_false`; #419 slice 3 `LowerShapeTCS InstScope.tflo`,
+`FVTest/E2E/FloatTryIndWitness.lean`: `loweringTCF_of_check_tryInd_old_false`; #35
+`InstScope.tfl`, before #1002 part 2 `LowerShapeTC`), an SSA availability certificate and the
+`br_table` index typing. -/
 theorem loweringTCF_of_check {f : Clif.Function} {vc : VCode} (h : lowerCheckTCF f vc = true) :
-    ∃ ctx st0 R gn bl A, LowerShapeTCSI InstScope.tflo f vc ctx st0 R gn bl ∧
+    ∃ ctx st0 R gn bl A, LowerShapeTCSM InstScope.tflo f vc ctx st0 R gn bl ∧
       Cert f ctx st0 gn bl A ∧ ∀ B ∈ f.blocks, BrIdxTyped ctx B.term := by
   unfold lowerCheckTCF at h
   split at h
-  · cases h
+  · unfold lowerCheckTCM at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i ctx ranges st0 hb
+        split at h
+        · cases h
+        · rename_i bl hl
+          simp only [Bool.and_eq_true] at h
+          have hS := lowerShapeTCSM_of_okM (gn := gnAt (gnTable st0.nextVreg (aliasOf f bl))) hl
+            (fun n hn => gnAt_temp hn) h.1.1.1.1.1 h.1.1.1.1.2
+          exact ⟨ctx, st0, _, _, bl, _, hS, cert_of_ok hS.len h.1.1.1.2, brIdx_of_ok h.1.1.2⟩
   · rename_i ctx ranges st0 hb
     split at h
     · cases h
@@ -213,7 +227,7 @@ theorem loweringTCF_of_check {f : Clif.Function} {vc : VCode} (h : lowerCheckTCF
       simp only [Bool.and_eq_true] at h
       have hS := lowerShapeTCSI_of_okF (gn := gnAt (gnTable st0.nextVreg (aliasOf f bl))) hb hl
         (fun n hn => gnAt_temp hn) h.1.1.1.1
-      exact ⟨ctx, st0, _, _, bl, _, hS, cert_of_ok hS.len h.1.1.1.2, brIdx_of_ok h.1.1.2⟩
+      exact ⟨ctx, st0, _, _, bl, _, hS.toM, cert_of_ok hS.len h.1.1.1.2, brIdx_of_ok h.1.1.2⟩
 
 /-- The tail of `lowerCheckTCF` (its conjuncts after the shape and certificate). -/
 theorem lowerCheckTCF_tail {f : Clif.Function} {vc : VCode} (h : lowerCheckTCF f vc = true) :
@@ -221,7 +235,15 @@ theorem lowerCheckTCF_tail {f : Clif.Function} {vc : VCode} (h : lowerCheckTCF f
       callsStackOkB f vc.outgoing = true ∧ entryOkBT f = true := by
   unfold lowerCheckTCF at h
   split at h
-  · cases h
+  · unfold lowerCheckTCM at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · split at h
+        · cases h
+        · simp only [Bool.and_eq_true] at h
+          exact ⟨by simp only [Bool.and_eq_true]; exact h.1.2, h.2.1, h.2.2⟩
   · split at h
     · cases h
     · simp only [Bool.and_eq_true] at h

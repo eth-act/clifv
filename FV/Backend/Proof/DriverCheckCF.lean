@@ -1,5 +1,4 @@
-import FV.Backend.Proof.DriverCheckCI
-import FV.Backend.Proof.InstScopeTF
+import FV.Backend.Proof.DriverCheckCM
 
 /-!
 # The typed lowering validator with the proven float operations (S11f, #35)
@@ -42,10 +41,12 @@ def shapeOkTF (f : Clif.Function) (vc : VCode) (ctx : Ctx) (st0 : LState) (gn : 
   decide (st0.nextVreg ≤ f.freshValue)
 
 /-- **The typed lowering validator with the proven float operations** (`lowerCheckTC` with
-`shapeOkTF`, over `lowBlocksCI`). -/
+`shapeOkTF`, over `lowBlocksCI`). #419 slice B: where `buildCtx` fails, `lowerCheckTCM` (the
+context `buildCtxM` with masked float `call_indirect`s, which `lowerFunction` lowers in there;
+it was `false`). -/
 def lowerCheckTCF (f : Clif.Function) (vc : VCode) : Bool :=
   match buildCtx f with
-  | .error _ => false
+  | .error _ => lowerCheckTCM f vc
   | .ok (ctx, _, st0) =>
     match lowBlocksCI f ctx (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
         f.blocks.length with
@@ -69,7 +70,7 @@ theorem shapeOkTF_lite (f : Clif.Function) (vc : VCode) (ctx : Ctx) (st0 : LStat
 /-- **`lowerCheckTCF` in linear memory** (`lowerCheckTCF_eq_lite`). -/
 def lowerCheckTCFLite (f : Clif.Function) (vc : VCode) : Bool :=
   match buildCtx f with
-  | .error _ => false
+  | .error _ => lowerCheckTCM f vc
   | .ok (ctx, _, st0) =>
     match lowBlocksCILite f ctx (stmtCall ctx) (termCallF ctx) (tryCallF ctx) 0 f.blocks st0
         f.blocks.length with
