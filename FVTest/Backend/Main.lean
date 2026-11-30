@@ -38,6 +38,8 @@ import FV.E2E.I128IncomingPair
 import FV.E2E.HalfwordPlanCorrect
 import FV.E2E.MixedSpillCorrect
 import FV.Backend.MixedSpill
+import FV.E2E.PreserveAllCorrect
+import FV.Backend.PreserveAll
 import FV.E2E.I128LiteralBits
 import FV.E2E.I128AmodesLeaf
 import FV.E2E.I128CmpImm
@@ -770,6 +772,24 @@ def runCore (input output : String) (o : Opts) (src : String)
           guard (q.machine.size == af.frameSize)
           pure (n, (asm, "E2E.MixedSpill.backend_correct_mixed_spill"))
     | none => []
+  let preserveAllPatches : List (String × (FnAsm × String)) ← match proved with
+    | some c =>
+      if c.unwind || mid.isSome then pure [] else
+        fa.funcs.filterMapM fun a => do
+          let original : Option (Clif.Function × List Nat) := do
+            guard (!fa.unverified.any (·.1 == a.name) && !fa.unvalidated.any (·.1 == a.name))
+            let [p] := source.funcs.filter (fun (p : Clif.ParsedFunction) => p.name == a.name) | none
+            let f ← p.func.toOption
+            let q ← E2E.PreserveAll.checkSource f
+            pure (f, q.calls)
+          let some (f, calls) := original | return none
+          let some (vc, af) ← Backend.PreserveAll.candidate alloc f calls | return none
+          return do
+            let admitted ← (StockConfig.admit c (clif a.name) vc af).toOption
+            let asm ← (emitFunc a.k admitted).toOption
+            let _ ← E2E.PreserveAll.check f asm
+            pure (a.name, (asm, "E2E.PreserveAll.backend_correct_preserve_all"))
+    | none => pure []
   let probePatches : List (String × (FnAsm × String)) := match proved with
     | some c =>
       if c.unwind || !o.deadCleanup || mid.isSome then [] else
@@ -806,7 +826,7 @@ def runCore (input output : String) (o : Opts) (src : String)
           guard ((StockConfig.admit c (clif n) vcp af).isOk)
           pure (n, (asm, thm))
     | none => []
-  let probePatches := probePatches ++ halfwordPatches ++ mixedSpillPatches
+  let probePatches := probePatches ++ halfwordPatches ++ mixedSpillPatches ++ preserveAllPatches
   let rs0 := rs0.filter fun (n, _) => (probePatches.lookup n).isNone
   let fa := if probePatches.isEmpty then fa else
     { fa with funcs := fa.funcs.map fun a => ((probePatches.lookup a.name).map (·.1)).getD a }

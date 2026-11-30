@@ -11,7 +11,8 @@ preparation/source/completeness proofs and the original full-goal gates. -/
 namespace Backend
 open Lean
 
-def vcodeJsonAt (vc : VCode) (edges : Array (Array (Array Reg))) : Except String String := do
+def vcodeJsonAtWithClobbers (clobbers : MInst → List Reg)
+    (vc : VCode) (edges : Array (Array (Array Reg))) : Except String String := do
   let (succs, preds) ← vc.cfg
   if edges.size != vc.blocks.size then throw "per-successor block count differs"
   for (row, bi) in edges.zipIdx do
@@ -40,17 +41,21 @@ def vcodeJsonAt (vc : VCode) (edges : Array (Array (Array Reg))) : Except String
           let per := xs.toList.map fun args => jlist (args.toList.map toString)
           pure s!",\"args\":{jlist per}"
         else pure ""
-      let clob := jlist (i.clobbers.map fun r => jstr r.pregName)
+      let clob := jlist ((clobbers i).map fun r => jstr r.pregName)
       insts := insts.push <| s!"\{\"ops\":{jlist (ops.toList.map Operand.json)}," ++
         s!"\"clobbers\":{clob},\"kind\":\"{kind}\"{args}}"
   pure <| s!"\{\"name\":{jstr vc.name},\"entry\":0,\"vregs\":\"{classes}\"," ++
     s!"\"blocks\":{jlist blocks.toList},\"insts\":{jlist insts.toList}}"
 
-def runLeanRegallocAt (bin : String) (env : MachineEnv) (vcs : Array EdgeVCode) : IO (Except String (Array (Except String RAResult))) := do
+def vcodeJsonAt (vc : VCode) (edges : Array (Array (Array Reg))) : Except String String :=
+  vcodeJsonAtWithClobbers MInst.clobbers vc edges
+
+def runLeanRegallocAtWithClobbers (clobbers : MInst → List Reg) (bin : String)
+    (env : MachineEnv) (vcs : Array EdgeVCode) : IO (Except String (Array (Except String RAResult))) := do
   if vcs.isEmpty then return .ok #[]
   let mut funcs : Array String := #[]
   for vc in vcs do
-    match vcodeJsonAt vc.code vc.edges with
+    match vcodeJsonAtWithClobbers clobbers vc.code vc.edges with
     | .ok j => funcs := funcs.push j
     | .error e => return .error s!"%{vc.code.name}: {e}"
   let input := s!"\{\"env\":{envJson env},\"functions\":[" ++ ",".intercalate funcs.toList ++ "]}\n"
@@ -72,6 +77,10 @@ def runLeanRegallocAt (bin : String) (env : MachineEnv) (vcs : Array EdgeVCode) 
       let o ← parseRAOut fj
       let rf ← buildRFunc vc.code o
       pure { prepared := vc.code, rf, rustChecker := o.checker }
+
+def runLeanRegallocAt (bin : String) (env : MachineEnv) (vcs : Array EdgeVCode) :
+    IO (Except String (Array (Except String RAResult))) :=
+  runLeanRegallocAtWithClobbers MInst.clobbers bin env vcs
 
 
 /-- The fallback is checked just like the external oracle. -/
