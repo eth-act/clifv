@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Run the full pipeline; CI success means a complete, valid measurement.
 
-The summary lists every exact output and hashes the measuring code. Given a baseline summary
-from `main` (`stock-comparison-baseline.py`), it also lists the outputs gained and lost since
-then; `stock-comparison-ratchet.py` fails on lost ones. The same holds for the honest metric
-(`proved_matched`): the outputs of the proved compiler (`lean-backend --settings`) identical to
-stock for functions `backend_correct` covers.
+The gate ratchets exact, proved settings outputs against the previous main summary.
+The historical `matched` field is retained so a pre-cutover baseline still requires
+every artifact it counted.
 """
 import argparse
 from collections import Counter
@@ -34,7 +32,8 @@ HARNESS = ["scripts/stock-compiler-compare.py", "scripts/stock-comparison-ci.py"
 LISTED = 200  # gained/lost entries kept in the summary; the counts are always complete
 FILE_STATUSES = {"binary_test", "non_binary_test", "no_lean_target", "stock_parser_warning_skip"}
 FUNCTION_STATUSES = {"identical_code_artifact", "different_code_artifact", "unsupported_configuration",
-                     "lean_unsupported", "expected_stock_rejection_no_binary"}
+                     "identical_code_artifact_not_covered", "lean_unsupported",
+                     "expected_stock_rejection_no_binary"}
 # The proved compiler's statuses: a failed or crashed compilation is not a measurement.
 PROVED_STATUSES = {"identical_code_artifact", "different_code_artifact", "unsupported_configuration",
                    "lean_unsupported"}
@@ -216,8 +215,10 @@ def main():
         raise SystemExit(result.returncode or 1)
     report = json.loads((out / "results.json").read_text())
     totals = validate_report(report)
-    matched, harness = matched_entries(report), harness_hashes()
-    proved_matched = proved_matched_entries(report)
+    matched = proved_matched_entries(report)
+    if matched != matched_entries(report):
+        raise ValueError("gate matches disagree with proved settings matches")
+    harness = harness_hashes()
     if args.baseline is None:
         found = {"available": False, "failed": False, "reason": "no baseline lookup"}
     elif not args.baseline.exists():
@@ -237,8 +238,8 @@ def main():
             "cpu_seconds": round(after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, 3),
             "peak_runner_memory_used_bytes": max(samples),
             "pipeline_exit_code": result.returncode,
-            "matched": matched, "proved_matched": proved_matched, "harness_sha256": harness,
-            "baseline_comparison": compare_with_baseline(matched, harness, found, proved_matched)}
+            "matched": matched, "proved_matched": matched, "harness_sha256": harness,
+            "baseline_comparison": compare_with_baseline(matched, harness, found, matched)}
     summary.write_text(json.dumps(data, indent=2) + "\n")
     print("Complete CI measurement:", summary, flush=True)
     return 0

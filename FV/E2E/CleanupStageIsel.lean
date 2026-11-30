@@ -23,11 +23,11 @@ section
 variable {f : Clif.Function} {vc vcK : VCode} {ctx : Ctx} {st0 : LState} {R : Reg → Reg}
   {gn : Nat → Nat} {bl : List BLow} {A : Nat → Nat → List Clif.ValueId} {sem : Sem}
   {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {slots : List (Clif.SlotId × Nat)}
-  {drop : Nat → Nat → Bool}
+  {drop : Nat → Nat → Bool} {includeNotrap : Bool}
 
 /-- **The driver lemma with the ABI return values for `vc` or its kept code.** -/
 theorem driver_correct_abi_stage (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
-    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK) (hds : DriverSem sem)
+    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK includeNotrap) (hds : DriverSem sem)
     {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     (hMem : MemRefines F sb syms sem) (hMR : MRStable F MR)
     {cs : Clif.State} {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0)
@@ -49,7 +49,7 @@ theorem driver_correct_abi_stage (H : DriverHyp f vc ctx st0 R gn bl A sem MR en
 
 /-- **The driver lemma for `vc` or its kept code.** -/
 theorem driver_correct_stage (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
-    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK) (hds : DriverSem sem)
+    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK includeNotrap) (hds : DriverSem sem)
     {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     (hMem : MemRefines F sb syms sem) (hMR : MRStable F MR)
     {cs : Clif.State} {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0)
@@ -80,8 +80,9 @@ open Backend Backend.Proof Backend.Proof.Driver
 theorem iselSim_of_driver_stage {f : Clif.Function} {vc vcK : VCode} {ctx : Ctx} {st0 : LState}
     {R : Reg → Reg} {gn : Nat → Nat} {bl : List BLow} {A : Nat → Nat → List Clif.ValueId}
     {drop : Nat → Nat → Bool} {sem : Sem} {Γ : Rel} {env : Clif.Env} {p : Clif.Program}
+    {includeNotrap : Bool}
     (H : DriverHyp f vc ctx st0 R gn bl A sem (fun sl cm w => Γ.holds f sl cm w) env p)
-    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK)
+    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK includeNotrap)
     (hds : DriverSem sem) {sb : Nat} (hMem : MemRefines Γ.F sb Γ.syms sem) :
     IselSim sem Γ env p f vcK := by
   intro args cs w₀ ρ₀ hce hrel hargs htr fuel
@@ -103,9 +104,9 @@ theorem iselSim_of_driver_stage {f : Clif.Function} {vc vcK : VCode} {ctx : Ctx}
 theorem iselSimAbi_of_driver_stage {f : Clif.Function} {vc vcK : VCode} {ctx : Ctx}
     {st0 : LState} {R : Reg → Reg} {gn : Nat → Nat} {bl : List BLow}
     {A : Nat → Nat → List Clif.ValueId} {drop : Nat → Nat → Bool}
-    {sem : Sem} {Γ : Rel} {env : Clif.Env} {p : Clif.Program}
+    {sem : Sem} {Γ : Rel} {env : Clif.Env} {p : Clif.Program} {includeNotrap : Bool}
     (H : DriverHyp f vc ctx st0 R gn bl A sem (fun sl cm w => Γ.holds f sl cm w) env p)
-    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK)
+    (hsk : vcK = vc ∨ SkipHyp f vc R bl drop vcK includeNotrap)
     (hds : DriverSem sem) {sb : Nat} (hMem : MemRefines Γ.F sb Γ.syms sem)
     (hS : sretStableB f = true) :
     IselSimAbi sem Γ env p f vcK := by

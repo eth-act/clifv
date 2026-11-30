@@ -74,18 +74,39 @@ structure CompiledCleanupL (f : Clif.Function) (k : Nat) (vc vcp : VCode) (rf : 
   emit : emitFunc k af = .ok fa
   layout : fa.layout = .ok fb
 
-/-- `CompiledCleanupL` with the allocation premise `AllocChecked` (as `CompiledCleanupA`). -/
+/-- `CompiledCleanupL` with `AllocChecked` (as `CompiledCleanupA`) and an optional stock
+`notrap` skip policy. The default `false` is the legacy `CompiledCleanupL` pipeline. -/
 structure CompiledCleanupAL (f : Clif.Function) (k : Nat) (vc vcp : VCode) (rf : RFunc) (af : AFunc)
-    (fa : FnAsm) (fb : FnBin) : Prop where
+    (fa : FnAsm) (fb : FnBin) (includeNotrap : Bool := false) : Prop where
   lower : lowerFunction f = .ok vc
   lowerOk : lowerCheck f vc = true
-  prepare : prepare (cleanupStage f vc) = .ok vcp
-  prepOk : prepCheck (cleanupStage f vc) vcp = true
+  prepare : prepare (cleanupStageWith includeNotrap f vc) = .ok vcp
+  prepOk : prepCheck (cleanupStageWith includeNotrap f vc) vcp = true
   check : AllocChecked vcp rf
   alloc : AllocAF vcp rf af
   leaf : af.frame = false → fa.leafChk = true ∧ regArgsB f.sig = true
   emit : emitFunc k af = .ok fa
   layout : fa.layout = .ok fb
+
+/-- The compiler's successful checked preparation supplies both preparation fields. The
+stages after preparation are tied to the allocated, emitted and laid-out objects. -/
+theorem CompiledCleanupAL.of_prepareChecked {includeNotrap : Bool} {f : Clif.Function} {k : Nat}
+    {vc vcp : VCode} {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin}
+    (hl : lowerFunction f = .ok vc) (hc : lowerCheck f vc = true)
+    (hp : prepareChecked (cleanupStageCheckedWith includeNotrap true f vc) = .ok vcp)
+    (hr : AllocChecked vcp rf) (ha : AllocAF vcp rf af)
+    (hf : af.frame = false → fa.leafChk = true ∧ regArgsB f.sig = true)
+    (he : emitFunc k af = .ok fa) (hb : fa.layout = .ok fb) :
+    CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap := by
+  rw [cleanupStageCheckedWith_true (fun _ => hc)] at hp
+  unfold prepareChecked at hp
+  obtain ⟨v, hv, hp⟩ := Except.bind_ok hp
+  cases hcheck : prepCheck (cleanupStageWith includeNotrap f vc) v with
+  | false => simp [hcheck, throw, throwThe, MonadExceptOf.throw] at hp
+  | true =>
+    simp only [hcheck, Bool.not_true, ite_false, pure, Except.pure, Except.ok.injEq] at hp
+    cases hp
+    exact ⟨hl, hc, hv, hcheck, hr, ha, hf, he, hb⟩
 
 theorem CompiledCleanupL.toA {f : Clif.Function} {k : Nat} {vc vcp : VCode} {rf : RFunc} {af : AFunc}
     {fa : FnAsm} {fb : FnBin} (hc : CompiledCleanupL f k vc vcp rf af fa fb) :
@@ -128,8 +149,8 @@ theorem argsAtEntry_bodyL {f : Clif.Function} {args : List Clif.Val} {af : AFunc
 
 
 theorem backend_correct_cleanup_exL {p : Clif.Program} {f : Clif.Function} {k : Nat} {vc vcp : VCode}
-    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin}
-    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb)
+    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap)
     {sem : Arm.ArmState → Sem} {F : Arm.ArmState → BitVec 64 → Prop}
     {syms : String → Option Nat} {slotOff out K : Nat} {astep : Arm.ArmState → Arm.ArmState}
     {env : Clif.Env}
@@ -172,10 +193,11 @@ theorem backend_correct_cleanup_exL {p : Clif.Program} {f : Clif.Function} {k : 
     (hrel : Rel.holds ⟨F s, syms, slotOff, out⟩ f cs.frame.slots cs.mem w₀)
     (htr : TrapsExplicit env p cs) (fuel : Nat) :
     ArmRefines fb base ra astep s (Clif.runLoop env p fuel cs) := by
-  obtain ⟨ctx, st0, R, gn, bl, A, hshape, hcert, hbr, hsk⟩ := skipStage_spec hc.lowerOk
+  obtain ⟨ctx, st0, R, gn, bl, A, drop, hshape, hcert, hbr, hsk⟩ :=
+    skipStageWith_spec (includeNotrap := includeNotrap) hc.lowerOk
   refine backend_correct_of_layers_ex (fun s' => iselSim_of_driver_stage (ctx := ctx) (st0 := st0)
     (R := R) (gn := gn) (bl := bl) (A := A) ?_ hsk (hds s') (hmem s')) (fun s' a w => by
-      obtain ⟨hr, ht⟩ := prune_correct (vc := skipStage f vc) (hPure s') (hCmp s') a w
+      obtain ⟨hr, ht⟩ := prune_correct (vc := skipStageWith includeNotrap f vc) (hPure s') (hCmp s') a w
       obtain ⟨pr, pt⟩ := prepareCorrect_of_check (hds s') hc.prepOk a w
       exact ⟨fun _ _ _ h => pr _ _ _ (hr _ _ _ h), fun _ h => pt _ (ht _ h)⟩)
     hM6 hent hres hbe
@@ -204,7 +226,7 @@ theorem backend_correct_cleanup_exL {p : Clif.Program} {f : Clif.Function} {k : 
     tryIndSig := tryIndSig_of_subset hsub
     cfg := by
       obtain ⟨ss, ps, he⟩ := cfg_of_prepare hc.prepare
-      exact ⟨ss, ps, (cleanupStage_cfg f vc).symm.trans he⟩ }
+      exact ⟨ss, ps, (cleanupStageWith_cfg (includeNotrap := includeNotrap) hc.lowerOk).symm.trans he⟩ }
 
 theorem backend_correct_cleanup_ex {p : Clif.Program} {f : Clif.Function} {k : Nat} {vc vcp : VCode}
     {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin}
@@ -246,8 +268,8 @@ theorem backend_correct_cleanup_ex {p : Clif.Program} {f : Clif.Function} {k : N
 
 
 theorem backend_correct_of_rules_cleanup_exL {p : Clif.Program} {f : Clif.Function} {k : Nat} {vc vcp : VCode}
-    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin}
-    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb)
+    {rf : RFunc} {af : AFunc} {fa : FnAsm} {fb : FnBin} {includeNotrap : Bool}
+    (hsub : InSubset p f) (hc : CompiledCleanupAL f k vc vcp rf af fa fb includeNotrap)
     {sem : Arm.ArmState → Sem} {F : Arm.ArmState → BitVec 64 → Prop}
     {syms : String → Option Nat} {slotOff out K : Nat} {astep : Arm.ArmState → Arm.ArmState}
     {env : Clif.Env}

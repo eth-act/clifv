@@ -1,5 +1,6 @@
 import FV.Backend.Proof.VCodeDelete
 import FV.Backend.Proof.DriverCheckSound
+import FV.Clif.NotrapLoad
 
 /-!
 # The driver simulation of the VCode without unused statements (`skipDead`)
@@ -14,10 +15,10 @@ segments of `skippable` statements whose results no kept code reads (Cranelift's
 * a kept statement, a terminator and the entry run only kept instructions (`stmt_run`,
   `term_step_abiP`, `term_step_tryP`, `entry_stepP`), so their runs move to the kept code
   (`starP_deletes`);
-* a deleted statement is pure: the CLIF step only binds its results, and the deleted segment's
-  run in `vc` (which `Match` asks for) writes only vregs outside the correspondence; the kept code
-  takes no step, and the world stays the one of the kept run (`Match` relates the world only
-  through `MR slots mem w`, and the memory is unchanged).
+* a deleted statement is pure, or an ordinary `notrap` load under the optional proof policy.
+  On a successful source step the memory is unchanged. A witness for the deleted segment's
+  full-code run writes only vregs outside the correspondence; the kept code takes no step,
+  and the world stays the one of the kept run (`Match` relates the world through `MR slots mem w`).
 
 No flag reasoning is involved: the deleted compares are never executed in the kept run.
 `driver_correct_skip` is `driver_correct` for `skipDead f vc`; `skipDead_spec` provides its
@@ -215,19 +216,19 @@ variable {f : Clif.Function} {vc vcK : VCode} {ctx : Ctx} {st0 : LState} {R : Re
   {sem : ISem CV W} {MR : MemRelTW W} {env : Clif.Env} {p : Clif.Program}
   {slots : List (Clif.SlotId × Nat)} {drop : Nat → Nat → Bool}
 
-/-- The statement `j` of block `b` exists and is `skippable` when `drop b j`. -/
-def SkipOk (f : Clif.Function) (drop : Nat → Nat → Bool) : Prop :=
+/-- Every deleted statement satisfies the chosen source policy. -/
+def SkipOk (f : Clif.Function) (drop : Nat → Nat → Bool) (includeNotrap : Bool := false) : Prop :=
   ∀ b j B stm, drop b j = true → f.blocks[b]? = some B → B.body[j]? = some stm →
-    skippable stm.inst = true
+    skipAllowed includeNotrap stm.inst = true
 
 /-- **The hypotheses of the skipped-statement simulation**: `vcK` is `vc` with the segments of
 `drop` deleted (`skipMask`), the deletion check passes, and the deleted statements are
-`skippable`. -/
+`skippable` (also ordinary `notrap` loads with `includeNotrap`). -/
 structure SkipHyp (f : Clif.Function) (vc : VCode) (R : Reg → Reg) (bl : List BLow)
-    (drop : Nat → Nat → Bool) (vcK : VCode) : Prop where
+    (drop : Nat → Nat → Bool) (vcK : VCode) (includeNotrap : Bool := false) : Prop where
   eq : vcK = deleteWith vc (skipMask f R bl vc drop)
   check : deleteCheck vc (skipMask f R bl vc drop) = true
-  skip : SkipOk f drop
+  skip : SkipOk f drop includeNotrap
 
 /-- **The relation of the kept code**: `Match` of a corresponding configuration of `vc`. -/
 def MatchK (f : Clif.Function) (ctx : Ctx) (R : Reg → Reg) (gn : Nat → Nat) (bl : List BLow)
@@ -269,7 +270,36 @@ theorem skip_step_mem {s s' : Clif.State} {stm : Clif.Stmt} {rest : List Clif.St
   | trap c => rw [hO] at hs; cases hs
   | stuck m => rw [hO] at hs; cases hs
 
-variable (hK : SkipHyp f vc R bl drop vcK)
+private theorem skipAllowed_step {includeNotrap : Bool} {s : Clif.State} {stm : Clif.Stmt}
+    {rest : List Clif.Stmt} (hbody : s.frame.body = stm :: rest)
+    (ha : skipAllowed includeNotrap stm.inst = true) :
+    (∀ s', Clif.step env p s = .next s' → s'.mem = s.mem) ∧
+      (∀ c, Clif.step env p s = .trapped c → explicitTrapInst stm.inst = true → False) := by
+  have hor : skippable stm.inst = true ∨ notrapLoadInst stm.inst = true := by
+    cases includeNotrap
+    · exact .inl ha
+    · exact Bool.or_eq_true_iff.mp ha
+  rcases hor with hsk | hn
+  · exact ⟨fun _ => skip_step_mem hbody hsk, fun _ _ ht =>
+      Bool.noConfusion ((explicitTrapInst_of_skippable hsk).symm.trans ht)⟩
+  · have hload : ∃ op ty fl q off, stm.inst = .load op ty fl q off ∧ fl.trapCode = none := by
+      cases hi : stm.inst <;> simp_all [notrapLoadInst, Clif.MemFlags.notrap]
+      exact ⟨_, _, _, ⟨rfl, rfl, rfl⟩, hn⟩
+    obtain ⟨op, ty, fl, q, off, hi, hfl⟩ := hload
+    rcases Clif.step_notrap_load (env := env) (p := p) hbody hi hfl with ⟨s', hs, hm⟩ | ⟨m, hs⟩
+    · refine ⟨fun t ht => ?_, fun c ht _ => by rw [hs] at ht; cases ht⟩
+      rw [hs] at ht
+      cases ht
+      exact hm
+    · constructor
+      · intro _ ht
+        rw [hs] at ht
+        cases ht
+      · intro _ ht _
+        rw [hs] at ht
+        cases ht
+
+variable {includeNotrap : Bool} (hK : SkipHyp f vc R bl drop vcK includeNotrap)
 include hK
 
 theorem SkipHyp.deletes :
@@ -353,14 +383,15 @@ theorem stmt_stepK (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
         ⟨b, _, ρ₁, w₁, vb, i, ops, outs, w₂, hstar, ⟨k', hk', ρ₁, w₁, rfl⟩, hvb, hi, hops, hsem,
           htc⟩ hC
   | true =>
-    have hsk := hK.skip b j B stm hdrop hB hstm
-    refine ⟨fun s' hs => ?_, fun c _ hexp => ?_⟩
+    obtain ⟨hmem, hnt⟩ := skipAllowed_step (env := env) (p := p) hbody
+      (hK.skip b j B stm hdrop hB hstm)
+    refine ⟨fun s' hs => ?_, fun c hs hexp => ?_⟩
     · obtain ⟨ρ', w', hsr, hM'⟩ := hnext s' hs
-      have hmem := skip_step_mem hbody hsk hs
+      have hm := hmem s' hs
       obtain ⟨hb, hk, hw, hρ⟩ := hC
       simp only at hb hk hw hρ
       refine ⟨vsK, .refl _, ⟨b, pos f R bl b (j + 1), ρ', w⟩, ⟨hb, ?_, hw, ?_⟩,
-        match_world hM' (by rw [hmem]; exact hM.2.2.2.1)⟩
+        match_world hM' (by rw [hm]; exact hM.2.2.2.1)⟩
       · rw [hk, pos_succ]
         exact (kidx_false_range (fun t ht => by
           have := skipMask_seg (vc := vc) (drop := drop) hB hjlt ht
@@ -372,7 +403,7 @@ theorem stmt_stepK (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
         refine deadDef_of hvb (hsegat t ht) ?_ hnm
         have := skipMask_seg (vc := vc) (drop := drop) hB hjlt ht
         rw [hdrop] at this; exact this
-    · rw [explicitTrapInst_of_skippable hsk] at hexp; cases hexp
+    · exact (hnt c hs hexp).elim
 
 /-- **Terminator step of the kept code** (with the ABI return values). -/
 theorem term_step_abiK (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
@@ -545,7 +576,7 @@ section
 variable {f : Clif.Function} {vc vcK : VCode} {ctx : Ctx} {st0 : LState} {R : Reg → Reg}
   {gn : Nat → Nat} {bl : List BLow} {A : Nat → Nat → List Clif.ValueId} {sem : Sem}
   {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {slots : List (Clif.SlotId × Nat)}
-  {drop : Nat → Nat → Bool}
+  {drop : Nat → Nat → Bool} {includeNotrap : Bool}
 
 /-- The position after the entry code is the entry code's length. -/
 theorem pos_of_drop_eq {b j : Nat} {B : Clif.Block} (hB : f.blocks[b]? = some B)
@@ -588,7 +619,7 @@ theorem Deletes.exact {G : Nat → Prop} {mask : Nat → List Bool} (hD : Delete
 load is deleted): a run of `vc` through the entry code is a run of `vcK` to the kept index, with
 the same vreg file and world. (Until #586 the entry code was always kept whole and the statement
 had no `hpre`; `entry_matchK`, `entry_matchK2` are the entry of the kept code in general.) -/
-theorem entry_runK {W : Type} {sw : ISem CV W} (hK : SkipHyp f vc R bl drop vcK)
+theorem entry_runK {W : Type} {sw : ISem CV W} (hK : SkipHyp f vc R bl drop vcK includeNotrap)
     {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0) {k : Nat} (hk : k = (pre f R 0).length)
     (hpre : ∀ t < (pre f R 0).length, (preMask f R 0)[t]? = some true)
     {ρ₀ ρ₁ : Nat → CV} {w₀ w₁ : W}
@@ -661,7 +692,8 @@ the stack-passed parameters with a CLIF use (`entryLoadsK` of `irUsedB f`), and 
 the kept index of the entry code's end is the length of that kept entry code; the vreg of a
 deleted load is a `DeadDef`. -/
 theorem entry_shapeK {W : Type} {sw : ISem CV W} {MRW : MemRelTW W}
-    (H : DriverHyp f vc ctx st0 R gn bl A sw MRW env p) (hK : SkipHyp f vc R bl drop vcK)
+    (H : DriverHyp f vc ctx st0 R gn bl A sw MRW env p)
+    (hK : SkipHyp f vc R bl drop vcK includeNotrap)
     {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0) :
     ∃ vbK, vcK.blocks[0]? = some vbK ∧
       SegAt vbK 0 (.args (entryRegs f R B0) :: entryLoadsK f R (irUsedB f) B0) ∧
@@ -738,7 +770,7 @@ worlds as in `entry_step2Z`, the kept code reaches the kept index of the entry c
 both with the same vreg file `ρK`; `Match` holds of the vreg file `ρF`, which agrees with `ρK`
 outside the vregs the deleted instructions write (`CorrC`'s condition). -/
 theorem entry_matchK2 (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
-    (hK : SkipHyp f vc R bl drop vcK) (hds : DriverSem sem)
+    (hK : SkipHyp f vc R bl drop vcK includeNotrap) (hds : DriverSem sem)
     {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     (hMem : MemRefines F sb syms sem) (hMR : MRStable F MR)
     {cs : Clif.State} {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0)
@@ -778,7 +810,7 @@ the run to the kept code, where the entry code was kept whole. Now the kept entr
 load of a stack-passed parameter without a CLIF use, so it is run here, under `entry_stepP`'s
 premises; `Match` is of the vreg file that also has the values those loads would have read.) -/
 theorem entry_matchK (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
-    (hK : SkipHyp f vc R bl drop vcK) (hds : DriverSem sem)
+    (hK : SkipHyp f vc R bl drop vcK includeNotrap) (hds : DriverSem sem)
     {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     (hMem : MemRefines F sb syms sem) (hMR : MRStable F MR)
     {cs : Clif.State} {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0)
@@ -800,7 +832,7 @@ theorem entry_matchK (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
 /-- **The driver lemma for the kept code, with the ABI return values** (`driver_correct_abi` for
 `vcK`, the VCode without the unused statements). -/
 theorem driver_correct_abi_skip (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
-    (hK : SkipHyp f vc R bl drop vcK) (hds : DriverSem sem)
+    (hK : SkipHyp f vc R bl drop vcK includeNotrap) (hds : DriverSem sem)
     {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     (hMem : MemRefines F sb syms sem) (hMR : MRStable F MR)
     {cs : Clif.State} {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0)
@@ -820,7 +852,7 @@ theorem driver_correct_abi_skip (H : DriverHyp f vc ctx st0 R gn bl A sem MR env
 
 /-- **The driver lemma for the kept code** (`driver_correct` for `vcK`). -/
 theorem driver_correct_skip (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
-    (hK : SkipHyp f vc R bl drop vcK) (hds : DriverSem sem)
+    (hK : SkipHyp f vc R bl drop vcK includeNotrap) (hds : DriverSem sem)
     {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     (hMem : MemRefines F sb syms sem) (hMR : MRStable F MR)
     {cs : Clif.State} {B0 : Clif.Block} (hB0 : f.blocks[0]? = some B0)
@@ -841,19 +873,23 @@ end
 /-! ## `skipDead` provides the hypotheses -/
 
 
-theorem skipOk_skipAt (f : Clif.Function) (drop : Nat → Nat → Bool) : SkipOk f (skipAt f drop) := by
+private theorem skipOk_skipAtUsing (includeNotrap : Bool) (f : Clif.Function)
+    (drop : Nat → Nat → Bool) :
+    SkipOk f (skipAtUsing includeNotrap f drop) includeNotrap := by
   intro b j B stm h hB hstm
-  simp only [skipAt, hB, hstm, Bool.and_eq_true] at h
+  simp only [skipAtUsing, hB, hstm, Bool.and_eq_true] at h
   exact h.2
 
-/-- **`skipDead` provides the hypotheses**: if the lowering validator accepts `vc`, the lowering
-obligations hold for `vc`, and `skipDead f vc` is `vc` or the deletion `SkipHyp` describes it,
-for the same renaming and lowering record. -/
-theorem skipDead_spec {f : Clif.Function} {vc : VCode} (h : lowerCheck f vc = true) :
+theorem skipOk_skipAt (f : Clif.Function) (drop : Nat → Nat → Bool) : SkipOk f (skipAt f drop) :=
+  skipOk_skipAtUsing false f drop
+
+private theorem skipDeadImplUsing_spec (includeNotrap : Bool)
+    {f : Clif.Function} {vc : VCode} (h : lowerCheck f vc = true) :
     ∃ ctx st0 R gn bl A, LowerShape f vc ctx st0 R gn bl ∧ Cert f ctx st0 gn bl A ∧
       (∀ B ∈ f.blocks, BrIdxTyped ctx B.term) ∧
-      (skipDead f vc = vc ∨
-        SkipHyp f vc R bl (skipAt f (skipDrops f R bl vc)) (skipDead f vc)) := by
+      let drop := skipAtUsing includeNotrap f fun b j => (skipDropSet f R bl vc includeNotrap).contains (b, j)
+      (skipDeadImplUsing includeNotrap f vc = vc ∨
+        SkipHyp f vc R bl drop (skipDeadImplUsing includeNotrap f vc) includeNotrap) := by
   unfold lowerCheck at h
   split at h
   · cases h
@@ -865,15 +901,35 @@ theorem skipDead_spec {f : Clif.Function} {vc : VCode} (h : lowerCheck f vc = tr
       have hS := lowerShape_of_ok (gn := gnAt (gnTable st0.nextVreg (aliasOf f bl))) hb hl
         (fun n hn => gnAt_temp hn) h.1.1.1.1
       refine ⟨ctx, st0, _, _, bl, _, hS, cert_of_ok hS.len h.1.1.1.2, brIdx_of_ok h.1.1.2, ?_⟩
-      unfold skipDead
+      unfold skipDeadImplUsing
       rw [hb]
-      simp only
-      rw [hl]
-      simp only
+      simp only [lowBlocksLite_eq, hl, Option.map_some, aliasOf_lite, skipDropSet_lite, skipMask_lite]
       split
       · rename_i hc
-        exact .inr ⟨rfl, hc, skipOk_skipAt f _⟩
+        exact .inr ⟨rfl, hc, skipOk_skipAtUsing includeNotrap f _⟩
       · exact .inl rfl
+
+/-- **`skipDead` provides the hypotheses**: if the lowering validator accepts `vc`, the lowering
+obligations hold for `vc`, and `skipDead f vc` is `vc` or the deletion `SkipHyp` describes it,
+for the same renaming and lowering record. -/
+theorem skipDead_spec {f : Clif.Function} {vc : VCode} (h : lowerCheck f vc = true) :
+    ∃ ctx st0 R gn bl A, LowerShape f vc ctx st0 R gn bl ∧ Cert f ctx st0 gn bl A ∧
+      (∀ B ∈ f.blocks, BrIdxTyped ctx B.term) ∧
+      (skipDead f vc = vc ∨
+        SkipHyp f vc R bl (skipAt f (skipDrops f R bl vc)) (skipDead f vc)) := by
+  rw [skipDead_eq_impl]
+  exact skipDeadImplUsing_spec false h
+
+/-- The optional stock deletion produces a checked segment deletion of pure statements and
+ordinary `notrap` loads, or leaves the VCode unchanged. In the deletion case,
+`driver_correct_abi_skip` applies to the original CLIF run and the new VCode. -/
+theorem skipDeadNotrap_spec {f : Clif.Function} {vc : VCode} (h : lowerCheck f vc = true) :
+    ∃ ctx st0 R gn bl A drop, LowerShape f vc ctx st0 R gn bl ∧ Cert f ctx st0 gn bl A ∧
+      (∀ B ∈ f.blocks, BrIdxTyped ctx B.term) ∧
+      (skipDeadNotrap f vc = vc ∨
+        SkipHyp f vc R bl drop (skipDeadNotrap f vc) true) := by
+  obtain ⟨ctx, st0, R, gn, bl, A, hs, hc, hb, hskip⟩ := skipDeadImplUsing_spec true h
+  exact ⟨ctx, st0, R, gn, bl, A, _, hs, hc, hb, hskip⟩
 
 section
 variable {f : Clif.Function} {vc : VCode} {ctx : Ctx} {st0 : LState} {R : Reg → Reg}

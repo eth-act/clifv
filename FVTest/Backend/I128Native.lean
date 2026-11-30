@@ -2,6 +2,8 @@ import FV.Backend.Lowering.StockI128
 import FV.Backend.Lowering.StockArithmetic
 import FV.Backend.EdgeSplit
 import FV.Opt.Legalize128Pass
+import FV.Backend.Proof.IselContract
+import FV.Opt.Proof.LegalExt
 
 /-!
 # Native `i128` functions in the stock-configured driver (#554, AG-2a)
@@ -66,12 +68,100 @@ def abiAgrees (f g : Clif.Function) : Bool :=
     regroup pg lp.flatten == some np && regroup rg lr.flatten == some nr
   | _, _, _, _, _, _ => false
 
+deriving instance ReflBEq, LawfulBEq for RegClass, Reg, ArgLoc
+
+/-- A successful ABI check exposes the argument and return regrouping equations, including
+the byte widths attached to argument locations. -/
+theorem abiAgrees_sound {f g : Clif.Function} (h : abiAgrees f g = true) :
+    ∃ pg rg np lp n m nr lr,
+      Opt.Legalize128.expandGroups f.sig.params = .ok pg ∧
+      Opt.Legalize128.expandGroups f.sig.returns = .ok rg ∧
+      Stock.sigArgLocs128 f.sig = .ok (np, n) ∧
+      Stock.sigArgLocs128 g.sig = .ok (lp, m) ∧
+      Stock.retLocs128 f.sig = .ok nr ∧ Stock.retLocs128 g.sig = .ok lr ∧
+      regroup pg lp.flatten = some np ∧ regroup rg lr.flatten = some nr := by
+  unfold abiAgrees at h
+  split at h
+  next pg rg np n lp m nr lr hp hr hnp hlp hnr hlr =>
+    simp only [Bool.and_eq_true] at h
+    exact ⟨pg, rg, np, lp, n, m, nr, lr, hp, hr, hnp, hlp, hnr, hlr,
+      eq_of_beq h.1, eq_of_beq h.2⟩
+  next => contradiction
+
+/-- Two register values represent one `i128` by their low 64 bits, in ABI order. -/
+def pairHolds (v : Clif.Val) (lo hi : Proof.CV) : Prop :=
+  v = ⟨.i128, hi.setWidth 64 ++ lo.setWidth 64⟩
+
+/-- Reading the legalized halves in the native pair gives the original value. -/
+theorem pairHolds_of_halves {v a b : Clif.Val} {lo hi : Proof.CV}
+    (h : Opt.Legal.Halves v a b) (hl : Proof.VHolds a lo) (hh : Proof.VHolds b hi) :
+    pairHolds v lo hi := by
+  obtain ⟨l, u, rfl, rfl, rfl⟩ := h
+  change lo.setWidth 64 = l at hl
+  change hi.setWidth 64 = u at hh
+  simp [pairHolds, hl, hh]
+
+/-- Stock `ireduce` returns the low register, without reading the high register. -/
+theorem pairHolds_ireduce {v : Clif.Val} {lo hi : Proof.CV} (h : pairHolds v lo hi)
+    {ty : Clif.Ty} (hw : ty.width ≤ 64) :
+    Proof.VHolds ⟨ty, Clif.Sem.ireduce ty.width v.bits⟩ lo := by
+  unfold pairHolds at h
+  subst v
+  change lo.setWidth ty.width = (hi.setWidth 64 ++ lo.setWidth 64).setWidth ty.width
+  have he : (hi.setWidth 64 ++ lo.setWidth 64).setWidth 64 = lo.setWidth 64 :=
+    BitVec.setWidth_append_eq_right
+  simpa only [BitVec.setWidth_setWidth_of_le _ hw] using
+    congrArg (fun b : BitVec 64 => b.setWidth ty.width) he.symm
+
+/-- The native constructor demands both halves in low-to-high order and marks the value live. -/
+theorem put_in_regs_pair (ctx : Ctx) (hi : Stock.HiRegs) (t : Isle.Term)
+    (st : Stock.State) (v : Nat) (lo high : Reg)
+    (ht : t.id = Isle.Aarch64.TId.put_in_regs)
+    (hl : ctx.valueReg? v = some lo) (hh : Stock.hiReg? hi v = some high)
+    (hs : (ctx.defInst? v).any (fun i => st.sunk[i]!) = false) :
+    Stock.externCtor128 ctx hi t [.value v] st = .ok (.regs [lo, high], st.mark v) := by
+  simp [Stock.externCtor128, ht, Stock.valueRegs128?, hl, hh, hs]
+
+/-- The allocation request writes distinct consecutive registers to the low and high tables. -/
+theorem allocate128Step_pair (tys : Array (Option CTy)) (q : Stock.Allocation × Stock.HiRegs)
+    (x : Nat) (ht : (tys[x]?).join = some (.int 128))
+    (hl : x < q.1.valReg.size) (hh : x < q.2.size) :
+    let out := Stock.allocate128Step tys q (.value x)
+    out.1.valReg[x]? = some (some (.vreg q.1.base.nextVreg .int)) ∧
+      out.2[x]? = some (some (.vreg (q.1.base.nextVreg + 1) .int)) ∧
+      out.1.base.nextVreg = q.1.base.nextVreg + 2 := by
+  have he : (CTy.int 128 == CTy.int 128) = true := rfl
+  simp [Stock.allocate128Step, ht, he, LState.fresh, Array.set!_eq_setIfInBounds, hl, hh]
+
+/-- Allocating a pair preserves all previously allocated entries except its own value. -/
+theorem allocate128Step_pair_other (tys : Array (Option CTy)) (q : Stock.Allocation × Stock.HiRegs)
+    (x y : Nat) (ht : (tys[x]?).join = some (.int 128)) (hxy : x ≠ y) :
+    let out := Stock.allocate128Step tys q (.value x)
+    out.1.valReg[y]? = q.1.valReg[y]? ∧ out.2[y]? = q.2[y]? := by
+  have he : (CTy.int 128 == CTy.int 128) = true := rfl
+  simp [Stock.allocate128Step, ht, he, LState.fresh, Array.set!_eq_setIfInBounds, hxy]
+
 /-- The VCode that the allocator gets for the native lowering of `f`: the edge split of
 `lower128`'s code, then the dead cleanup of the stock routes (`cleanup`). -/
 def code (cleanup : Bool) (f : Clif.Function) : Except String VCode := do
   let r ← Stock.lower128 f
   let split ← splitEdgesChecked r.code r.edgeArgs
   pure (Stock.Arithmetic.stage cleanup split.code)
+
+/-- Identify the actual lowering and edge split behind a native VCode accepted by the driver. -/
+theorem code_provenance {cleanup : Bool} {f : Clif.Function} {vc : VCode}
+    (h : code cleanup f = .ok vc) :
+    ∃ r split, Stock.lower128 f = .ok r ∧
+      splitEdgesChecked r.code r.edgeArgs = .ok split ∧
+      Stock.Arithmetic.stage cleanup split.code = vc := by
+  unfold code at h
+  cases hr : Stock.lower128 f with
+  | error e => simp [hr, bind, Except.bind] at h
+  | ok r =>
+    cases hs : splitEdgesChecked r.code r.edgeArgs with
+    | error e => simp [hr, hs, bind, Except.bind] at h
+    | ok split =>
+      exact ⟨r, split, rfl, hs, by simpa [hr, hs] using h⟩
 
 /-- The native VCodes of a file, by function name. `source` is the parsed file before
 `Opt.Legalize128`, `legalized` the file the driver compiles. A function is native when it is
