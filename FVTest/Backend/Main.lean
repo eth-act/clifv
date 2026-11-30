@@ -35,6 +35,7 @@ import FV.E2E.I128SelectConst
 import FV.E2E.I128BranchLeaf
 import FV.E2E.I128SplitLeaf
 import FV.E2E.I128IncomingPair
+import FV.E2E.HalfwordPlanCorrect
 import FV.E2E.I128LiteralBits
 import FV.E2E.I128AmodesLeaf
 import FV.E2E.I128CmpImm
@@ -728,6 +729,28 @@ def runCore (input output : String) (o : Opts) (src : String)
   let recs ← records.get
   let allocRecord (name : String) := (recs.find? (·.1 == name)).bind (·.2)
   let rs0 ← rejected.get
+  -- Admit the stock selector's allocation only when the emitted code implements
+  -- the original ordered reads and result, as checked directly on the artifact.
+  let halfwordPatches : List (String × (FnAsm × String)) ← match proved with
+    | some c =>
+      if c.unwind || c.preserveFramePointers || mid.isSome then pure [] else
+        fa.funcs.filterMapM fun a => do
+          let candidate : Option (Clif.Function × Stock.Result) := do
+            guard (!fa.unverified.any (·.1 == a.name) && !fa.unvalidated.any (·.1 == a.name))
+            let [p] := source.funcs.filter (fun (p : Clif.ParsedFunction) => p.name == a.name) | none
+            let f ← p.func.toOption
+            let _ ← E2E.HalfwordPlan.checkSource f
+            let result ← (Stock.lower f).toOption
+            pure (f, result)
+          let some (f, result) := candidate | return none
+          let allocated ← alloc.runAt #[⟨result.code, result.edgeArgs⟩]
+          return do
+            let original ← allocated[0]?.bind Except.toOption
+            let af ← (StockConfig.admit c (clif a.name) result.code original).toOption
+            let asm ← (emitFunc a.k af).toOption
+            let _ ← E2E.HalfwordPlan.check f asm
+            pure (a.name, (asm, "E2E.HalfwordPlan.backend_correct_halfword_plan"))
+    | none => pure []
   let probePatches : List (String × (FnAsm × String)) := match proved with
     | some c =>
       if c.unwind || !o.deadCleanup || mid.isSome then [] else
@@ -764,6 +787,7 @@ def runCore (input output : String) (o : Opts) (src : String)
           guard ((StockConfig.admit c (clif n) vcp af).isOk)
           pure (n, (asm, thm))
     | none => []
+  let probePatches := probePatches ++ halfwordPatches
   let rs0 := rs0.filter fun (n, _) => (probePatches.lookup n).isNone
   let fa := if probePatches.isEmpty then fa else
     { fa with funcs := fa.funcs.map fun a => ((probePatches.lookup a.name).map (·.1)).getD a }
