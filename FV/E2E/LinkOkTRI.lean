@@ -1,5 +1,6 @@
 import FV.E2E.LinkArmTR
 import FV.E2E.LinkOwnFramesDefs
+import FV.E2E.ClifEnvOnly
 
 /-!
 # The typed link premises over the externs a function invokes (#1086, #1124, #1152)
@@ -92,8 +93,9 @@ theorem invokedA_of_frame {P : Clif.Program} {g : Clif.Function} (hfree : Clif.L
 
 theorem onlyFn_returned {A : String → List Clif.Val → Clif.Mem → Prop} {n : String}
     {g : List Clif.Val → Clif.Mem → Clif.Outcome} {vals : List Clif.Val} {m : Clif.Mem}
-    {rv : List Clif.Val} {m' : Clif.Mem} (h : Clif.onlyFn A n g vals m = .returned rv m') :
-    A n vals m ∧ g vals m = .returned rv m' := by
+    {rv : List Clif.Val} {m' : Clif.Mem}
+    (h : Clif.onlyFn A n g vals m = Clif.Outcome.returned rv m') :
+    A n vals m ∧ g vals m = Clif.Outcome.returned rv m' := by
   by_cases hA : A n vals m
   · rw [Clif.onlyFn_of hA] at h
     exact ⟨hA, h⟩

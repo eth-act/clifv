@@ -1342,13 +1342,14 @@ theorem xCallsIndOkTRI (hL : L.OkTRI) [L.CrunOk] (hκ : L.Budget κ) {M : Nat} (
       obtain ⟨hli, hvi⟩ := hi
       obtain ⟨p, hp⟩ : ∃ p, sig.params[i]? = some p := by
         have := congrArg (·[i]?) hty
-        simp only [List.getElem?_map, hvi, Option.map_some] at this
+        simp only [Clif.AbiParam.tys, List.getElem?_map, hvi, Option.map_some] at this
         cases hp : sig.params[i]? with
         | none => rw [hp] at this; cases this
         | some p => exact ⟨p, rfl⟩
       have hvp : v.ty = p.ty := by
         have := congrArg (·[i]?) hty
-        simp only [List.getElem?_map, hvi, hp, Option.map_some, Option.some.injEq] at this
+        simp only [Clif.AbiParam.tys, List.getElem?_map, hvi, hp, Option.map_some,
+          Option.some.injEq] at this
         exact this
       have hfit := hL.indOutFits g hg sig hsig i off p hli hp
       rw [hvp] at hk
@@ -1663,10 +1664,93 @@ theorem runLoop_onlyTRI (hL : L.OkTRI) [L.CrunOk] {M : Nat} {g : Clif.Function}
       have hs' := L.step_envOf_linkTRI hL hg hJ hs (fun _ h => nomatch h)
       exact runLoop_onlyTRI hL hg A hA n s1 (L.actInv_stepTRI hL hg hJ hs')
     | _ => rfl
+
+theorem reach_onlyTRI (hL : L.OkTRI) [L.CrunOk] {M : Nat} {g : Clif.Function}
+    (hg : g ∈ L.P.funcs) {c : BitVec 64} (A : String → List Clif.Val → Clif.Mem → Prop)
+    (hA : ∀ s, L.ActInv g c s → ∀ n vals m,
+      Clif.Invoked (L.envOf M g c) L.P.bare s n vals m → A n vals m)
+    {cs s : Clif.State} (hr : Reach ((L.envOf M g c).only A) L.P.bare cs s)
+    (hJ : L.ActInv g c cs) :
+    Reach (L.envOf M g c) L.P.bare cs s ∧ L.ActInv g c s := by
+  induction hr with
+  | refl => exact ⟨.refl _, hJ⟩
+  | step hs _ ih =>
+    rw [Clif.step_only (hA _ hJ)] at hs
+    have hs' := L.step_envOf_linkTRI hL hg hJ hs (fun _ h => nomatch h)
+    obtain ⟨h1, h2⟩ := ih (L.actInv_stepTRI hL hg hJ hs')
+    exact ⟨.step hs h1, h2⟩
+
+/-- The run premises of `P.bare` under `envOf` answering only `A` are those under `envOf`. -/
+theorem trapsExplicit_onlyTRI (hL : L.OkTRI) [L.CrunOk] {M : Nat} {g : Clif.Function}
+    (hg : g ∈ L.P.funcs) {c : BitVec 64} (A : String → List Clif.Val → Clif.Mem → Prop)
+    (hA : ∀ s, L.ActInv g c s → ∀ n vals m,
+      Clif.Invoked (L.envOf M g c) L.P.bare s n vals m → A n vals m)
+    {cs : Clif.State} (hJ : L.ActInv g c cs)
+    (h : TrapsExplicit (L.envOf M g c) L.P.bare cs) :
+    TrapsExplicit ((L.envOf M g c).only A) L.P.bare cs where
+  stmt := fun s c st rest hr hs hb => by
+    obtain ⟨hr', hJs⟩ := L.reach_onlyTRI hL hg A hA hr hJ
+    exact h.stmt s c st rest hr' (by rw [← Clif.step_only (hA s hJs)]; exact hs) hb
+  tryCall := fun s c fn args et hr hs hb ht => by
+    obtain ⟨hr', hJs⟩ := L.reach_onlyTRI hL hg A hA hr hJ
+    exact h.tryCall s c fn args et hr' (by rw [← Clif.step_only (hA s hJs)]; exact hs) hb ht
+  tryCallInd := fun s c callee args et hr hs hb ht => by
+    obtain ⟨hr', hJs⟩ := L.reach_onlyTRI hL hg A hA hr hJ
+    exact h.tryCallInd s c callee args et hr' (by rw [← Clif.step_only (hA s hJs)]; exact hs) hb ht
+  indirect := fun s st rest sig callee args hr hb hi hst =>
+    h.indirect s st rest sig callee args (L.reach_onlyTRI hL hg A hA hr hJ).1 hb hi hst
+  tryIndirect := fun s callee args et hr hb ht hB =>
+    h.tryIndirect s callee args et (L.reach_onlyTRI hL hg A hA hr hJ).1 hb ht hB
 end LinkSys
 namespace LinkSys
 variable (L : LinkSys)
 variable {κ : Nat → Clif.Function → Nat}
+
+/-- An activation's steps invoke only what `InvokedA g` answers. -/
+theorem invokedA_actTRI (hL : L.OkTRI) {M : Nat} {g : Clif.Function} (hg : g ∈ L.P.funcs)
+    {c : BitVec 64} : ∀ s, L.ActInv g c s → ∀ n vals m,
+      Clif.Invoked (L.envOf M g c) L.P.bare s n vals m → InvokedA g n vals m :=
+  fun _ hJs _ _ _ hinv => invokedA_of_frame (hL.free g hg) hJs.1.1 hinv
+
+/-- **The run of an activation at the environment answering only what `g` invokes.** -/
+theorem runLoop_invokedTRI (hL : L.OkTRI) [L.CrunOk] {M : Nat} {g : Clif.Function}
+    (hg : g ∈ L.P.funcs) {c : BitVec 64} (n : Nat) (s : Clif.State) (hJ : L.ActInv g c s) :
+    Clif.runLoop ((L.envOf M g c).only (InvokedA g)) L.P.bare n s =
+      Clif.runLoop (L.envOf M g c) L.P.bare n s :=
+  L.runLoop_onlyTRI hL hg (InvokedA g) (L.invokedA_actTRI hL hg) n s hJ
+
+/-- `xCallsOkTRI` for every declared extern, at the environment answering only what `g`
+invokes (`xCallsOk_only`). -/
+theorem xCallsOkOnlyTRI (hL : L.OkTRI) [L.CrunOk] (hκ : L.Budget κ) {M : Nat} (ih : 0 < M → L.ThmT κ (M - 1)) {g : Clif.Function}
+    (hg : g ∈ L.P.funcs) {F : BitVec 64 → Prop} (himgF : ∀ a, L.Img a → F a) {c : BitVec 64}
+    (hroom : κ M g ≤ c.toNat)
+    (hdead : ∀ a, StackBelow (κ M g) c a → F a ∧ ¬ L.Img a) (halign : c.toNat % 16 = 0) :
+    XCallsOk ((L.envOf M g c).only (InvokedA g)) (g.externs.map (·.2))
+      (RelW ⟨F, L.syms, (L.A g).af.slotBase, (RAFrame.compute (L.A g).vcp (L.A g).rf).intBase⟩
+        g c) (L.XT κ M g F) :=
+  xCallsOk_only fun ext hin ⟨_, _, hA⟩ =>
+    L.xCallsOkTRI hL hκ ih hg himgF hroom hdead halign ext hin hA
+
+theorem xCallsIndOkOnlyTRI (hL : L.OkTRI) [L.CrunOk] (hκ : L.Budget κ) {M : Nat} (ih : 0 < M → L.ThmT κ (M - 1)) {g : Clif.Function}
+    (hg : g ∈ L.P.funcs) {F : BitVec 64 → Prop} (himgF : ∀ a, L.Img a → F a) {c : BitVec 64}
+    (hroom : κ M g ≤ c.toNat)
+    (hdead : ∀ a, StackBelow (κ M g) c a → F a ∧ ¬ L.Img a) (halign : c.toNat % 16 = 0) :
+    XCallsIndOk ((L.envOf M g c).only (InvokedA g)) (indSigs g)
+      (RelW ⟨F, L.syms, (L.A g).af.slotBase, (RAFrame.compute (L.A g).vcp (L.A g).rf).intBase⟩
+        g c) (L.XT κ M g F) :=
+  xCallsIndOk_only (L.xCallsIndOkTRI hL hκ ih hg himgF hroom hdead halign)
+
+theorem regCompatIndOnlyRI (hL : L.OkTRI) {g : Clif.Function} (hg : g ∈ L.P.funcs) (M : Nat)
+    (c : BitVec 64) : RegCompatInd L.PR ((L.envOf M g c).only (InvokedA g)) (indSigs g) L.syms :=
+  regCompatInd_only (L.regCompatIndRI hL hg M c)
+
+theorem xniOnlyTRI (hL : L.OkTRI) [L.CrunOk] (hN : L.NeedNI) (hκ : L.Budget κ) {M : Nat} (ih : 0 < M → L.ThmT κ (M - 1))
+    {g : Clif.Function} (hg : g ∈ L.P.funcs) {F : BitVec 64 → Prop}
+    (himgF : ∀ a, L.Img a → F a) (c : BitVec 64) :
+    XNI F L.syms (g.externs.map (·.2)) (indSigs g) c
+      (CallLg ((L.envOf M g c).only (InvokedA g)) (g.externs.map (·.2)) (indSigs g))
+      (L.XT κ M g F) :=
+  xni_mono (fun _ _ _ _ h => callLg_only h) (L.xniTRI hL hN hκ ih hg himgF c)
 
 /-- **The induction step**: the linking statement at depth `M` from the one at depth `M - 1`. The
 world theorems are applied at the environment answering only what `g` invokes
@@ -1866,16 +1950,24 @@ theorem backend_correct_program_coreTRI (L : LinkSys) (hL : L.OkTRI) [L.CrunOk]
     have hJ : L.ActInv f (spv w₀) cs := ⟨hIf, hcs.callers, hpl⟩
     have hm' : Clif.runLoop (L.envOf M f (spv w₀)) L.P.bare m cs = .trapped c := by
       rw [L.runLoop_envOfTRI hL hf m cs hJ]; exact hm
+    have hA : ∀ s, L.ActInv f (spv w₀) s → ∀ n vals m,
+        Clif.Invoked (L.envOf M f (spv w₀)) L.P.bare s n vals m → InvokedA f n vals m :=
+      fun _ hJs _ _ _ hinv => invokedA_of_frame (hL.free f hf) hJs.1.1 hinv
+    have hm1 : Clif.runLoop ((L.envOf M f (spv w₀)).only (InvokedA f)) L.P.bare m cs = .trapped c := by
+      rw [L.runLoop_onlyTRI hL hf (InvokedA f) hA m cs hJ]; exact hm'
     have h := backend_correct_world_pipelineAnyTSRM6 (hL.subset f hf) (hL.compiled f hf)
       typedRules_program
       (X := L.XT κ M f L.F) (syms := L.syms)
-      (env := L.envOf M f (spv w₀)) (K := κ M f) (F := L.F) (c := spv w₀) (hL.covered f hf)
-      (L.xCallsOkTRI hL hκ ih hf hL.imgF hWE.room hWE.dead hWE.align) (L.regCompatGotRI hL hf)
-      (L.xCallsIndOkTRI hL hκ ih hf hL.imgF hWE.room hWE.dead hWE.align)
-      (L.regCompatIndRI hL hf M (spv w₀))
+      (env := (L.envOf M f (spv w₀)).only (InvokedA f)) (K := κ M f) (F := L.F) (c := spv w₀)
+      (hL.covered f hf)
+      (xCallsOk_only (A := InvokedA f) fun ext hin ⟨_, _, hA'⟩ =>
+        L.xCallsOkTRI hL hκ ih hf hL.imgF hWE.room hWE.dead hWE.align ext hin hA')
+      (L.regCompatGotRI hL hf)
+      (xCallsIndOk_only (L.xCallsIndOkTRI hL hκ ih hf hL.imgF hWE.room hWE.dead hWE.align))
+      (regCompatInd_only (L.regCompatIndRI hL hf M (spv w₀)))
       (fun n b hn => hL.symOk n b hn) rfl hWE.clif hWE.rel hWE.args
-      (L.trapsExplicit_envOfTRI hL hf hJ htr) m
-    exact h.2 c hm' (L.hooks M) L.Img (L.A f).base ra s ⟨hME.abi, hME.stack, hME.gfree, hME.hF,
+      (L.trapsExplicit_onlyTRI hL hf (InvokedA f) hA hJ (L.trapsExplicit_envOfTRI hL hf hJ htr)) m
+    exact h.2 c hm1 (L.hooks M) L.Img (L.A f).base ra s ⟨hME.abi, hME.stack, hME.gfree, hME.hF,
       L.calleeOkTRI hL hκ ih hf hME,
       fun _ => L.calleeTryOkTRI hL hκ ih hf hME,
       fun ht => L.tlsOk_hooksT (hL.baseTls f hf (hasTls_of_vcode_pipelineAnyTS hc ht) L.F (κ M f)), hME.body⟩
