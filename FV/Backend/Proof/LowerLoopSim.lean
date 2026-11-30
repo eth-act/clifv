@@ -495,6 +495,8 @@ theorem loop_run {f : Clif.Function} {vc : VCode} (hE : Compile.functionE f = tr
       vc = finishVC f d (slotLayout f.slots).2 := by
   rw [lowerFunction_eq] at h
   unfold lowerFunction' at h
+  rw [buildCtxL_eq_of_externs (by
+    simp only [Compile.functionE, Bool.and_eq_true] at hE; exact hE.1.2)] at h
   split at h
   · cases h
   simp only [bind, Except.bind] at h

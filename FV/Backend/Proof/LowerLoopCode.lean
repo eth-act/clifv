@@ -245,7 +245,7 @@ def lowerFunction' (f : Clif.Function) : Except String VCode :=
       throw "sret parameter together with return values (Cranelift rejects this)"
     else if (abiRetRegs f.sig).isNone = true then throw "more than 8 return values of a register class"
     else do
-      let (ctx, ranges, st0) ← buildCtx f
+      let (ctx, ranges, st0) ← buildCtxL f
       let d ← forIn f.blocks.zipIdx ({ st := st0, alias := #[], nextLabel := f.blocks.length } : DState)
         (blockBody f ctx ranges paramBytes)
       match slotLayout f.slots with
@@ -255,6 +255,43 @@ set_option maxRecDepth 100000 in
 set_option maxHeartbeats 2000000 in
 /-- `lowerFunction` is `lowerFunction'` (definitionally). -/
 theorem lowerFunction_eq (f : Clif.Function) : lowerFunction f = lowerFunction' f := rfl
+
+/-- `sigEB` is subset E's integer signature `Compile.sigE`. -/
+theorem sigEB_eq (s : Clif.Signature) : sigEB s = Compile.sigE s := rfl
+
+/-- Where `buildCtx` succeeds, `lowerFunction`'s context is its. -/
+theorem buildCtxL_of_ok {f : Clif.Function} {r : Ctx × Array (Nat × Nat) × LState}
+    (h : buildCtx f = .ok r) : buildCtxL f = .ok r := by
+  simp [buildCtxL, h]
+
+/-- With `i8..i64` externs, `lowerFunction`'s context is `buildCtx`'s. -/
+theorem buildCtxL_eq_of_externs {f : Clif.Function}
+    (hx : f.externs.all (Compile.sigE ·.2.sig) = true) : buildCtxL f = buildCtx f := by
+  have hx' : f.externs.all (sigEB ·.2.sig) = true := hx
+  unfold buildCtxL
+  split
+  · rename_i r h; rw [h]
+  · rename_i e h; rw [h, hx']; rfl
+
+/-- `lowerFunction`'s context is `buildCtx`'s or, on a function with an extern outside `sigEB`,
+`buildCtxM`'s. -/
+theorem buildCtxL_cases {f : Clif.Function} {r : Ctx × Array (Nat × Nat) × LState}
+    (h : buildCtxL f = .ok r) :
+    buildCtx f = .ok r ∨ (f.externs.all (Compile.sigE ·.2.sig) = false ∧ buildCtxM f = .ok r) := by
+  unfold buildCtxL at h
+  split at h
+  · exact .inl (by rename_i r' h'; rw [h']; exact h)
+  · rename_i e he
+    split at h
+    · cases h
+    · rename_i hx
+      refine .inr ⟨?_, ?_⟩
+      · cases h' : f.externs.all (Compile.sigE ·.2.sig)
+        · rfl
+        · exact absurd h' hx
+      · split at h
+        · rename_i r' h'; rw [h']; exact h
+        · cases h
 
 /-- `floatTryArgs` is false when every argument of a `try_call_indirect` has an integer class. -/
 theorem floatTryArgs_eq_false_of_args {ctx : Ctx} {c : Clif.ValueId} {args : List Clif.ValueId}

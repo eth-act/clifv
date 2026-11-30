@@ -310,6 +310,7 @@ theorem loop_runT {f : Clif.Function} {vc : VCode} (hxe : f.externs.all (Compile
       vc = finishVC f d (slotLayout f.slots).2 := by
   rw [lowerFunction_eq] at h
   unfold lowerFunction' at h
+  rw [buildCtxL_eq_of_externs hxe] at h
   split at h
   · cases h
   simp only [bind, Except.bind] at h

@@ -815,7 +815,7 @@ theorem lowerFunction_ok {f : Clif.Function} (hE : Compile.functionE f = true)
   unfold lowerFunction'
   simp only [hcc, Bool.not_true, Bool.false_eq_true, ite_false, bind, Except.bind, sigParamBytes,
     hbytes, h2, h3, abiRetRegs_returns_int (functionE_sig_int hE).2, retRegs, sigRets_le h8,
-    ite_true, Option.isNone_some, hb]
+    ite_true, Option.isNone_some, buildCtxL_of_ok hb]
   obtain ⟨dF, hF⟩ := forIn_ok' (blockBody f ctx ranges bytes) f.blocks.zipIdx
     ({ st := st0, alias := #[], nextLabel := f.blocks.length } : DState) (fun x hx d => by
       obtain ⟨B, bi⟩ := x

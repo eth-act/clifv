@@ -1532,6 +1532,91 @@ def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × L
                        classes := (Array.range maxV).map fun v => (((valTy[v]?).join).map CTy.valClass).getD .int }
   pure (ctx, ranges, st)
 
+/-- **The data of a float `call_indirect`** (#419 slice B): the `CallIndirect` data `instData`
+builds for a `call_indirect`, for one whose declared signature is not an integer one (`sigIntB`,
+which `instData` rejects) and has an AAPCS64 calling convention; `none` on anything else. -/
+def floatCallIndData (f : Clif.Function) : Clif.Inst → Option V
+  | .callIndirect sig callee args =>
+    match f.sigDecls.lookup sig with
+    | some s =>
+      if !sigIntB s && aapcsConv s.callConv then
+        some (instDataV "CallIndirect" [opcodeV "CallIndirect", .values (callee :: args), .op (.sig s)])
+      else none
+    | none => none
+  | _ => none
+
+/-- A signature of `i8..i64` parameters and returns (`Compile.sigE`, `sigEB_eq`). -/
+def sigEB (s : Clif.Signature) : Bool :=
+  s.params.all (fun p => p.ty.isInt && p.ty != .i128) &&
+    s.returns.all (fun p => p.ty.isInt && p.ty != .i128)
+
+/-- **The lowering context with masked float `call_indirect`s** (#419 slice B): `buildCtx`, where
+a statement `instData` rejects but `floatCallIndData` gives data for (a `call_indirect` of a
+non-integer declared signature) is recorded with that data, its results and their types, and no
+CLIF instruction (`clif := none`), and its results get no defining instruction (`valDef`). The
+ISLE `lower` of the call reads only the data, results and types; no rule matches through the
+defining instruction of a call's result. -/
+def buildCtxM (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × LState) := do
+  let sigOf (r : Nat) : Option Clif.Signature := (f.extern? r).map (·.sig)
+  let mut maxV := 0
+  for b in f.blocks do
+    for (v, _) in b.params do maxV := max maxV (v + 1)
+    for s in b.body do
+      for r in s.results do maxV := max maxV (r + 1)
+  let mut valTy : Array (Option CTy) := Array.replicate maxV none
+  let mut valDef : Array (Option Nat) := Array.replicate maxV none
+  let mut insts : Array IInfo := #[]
+  let mut ranges : Array (Nat × Nat) := #[]
+  for b in f.blocks do
+    for (v, ty) in b.params do
+      if !valTyOk ty then throw s!"block parameter v{v} is {ty.name}"
+      valTy := valTy.set! v (some (CTy.ofClif ty))
+    let start := insts.size
+    for s in b.body do
+      let (data, clif) ← match instData f s.inst with
+        | .ok d => pure (d, some s.inst)
+        | .error e => match floatCallIndData f s.inst with
+          | some d => pure (d, none)
+          | none => throw e
+      let some tys := s.inst.resultTypes sigOf (f.sigDecls.lookup ·) |
+        throw "ill-typed instruction"
+      if tys.length != s.results.length then throw "result count mismatch"
+      for (r, ty) in s.results.zip tys do
+        if !valTyOk ty then throw s!"value v{r} is {ty.name}"
+        valTy := valTy.set! r (some (CTy.ofClif ty))
+        if clif.isSome then valDef := valDef.set! r (some insts.size)
+      insts := insts.push ⟨data, s.results, tys.map CTy.ofClif, clif⟩
+    insts := insts.push ⟨.op .unit, [], [], none⟩
+    ranges := ranges.push (start, insts.size)
+  for info in insts do
+    let addr? : Option Nat := match info.clif with
+      | some (.load _ _ _ p _) | some (.store _ _ _ _ p _) => some p
+      | _ => none
+    if let some p := addr? then
+      if (valTy[p]?).join != some (.int 64) then
+        throw s!"`{instText info.clif.get!}`: address v{p} is not i64 (pointer width 64)"
+  let valReg : Array (Option Reg) := (Array.range maxV).map fun v =>
+    ((valTy[v]?).join).map fun t => .vreg v t.valClass
+  let (slotOff, _) := slotLayout f.slots
+  let ctx : Ctx := { func := f, insts, valTy, valDef, valReg, slotOff }
+  let st : LState := { nextVreg := maxV,
+                       classes := (Array.range maxV).map fun v => (((valTy[v]?).join).map CTy.valClass).getD .int }
+  pure (ctx, ranges, st)
+
+/-- **The context `lowerFunction` lowers in** (#419 slice B): `buildCtx`'s; where `buildCtx` fails
+on a function with an extern of a signature outside `sigEB`, `buildCtxM`'s (float
+`call_indirect`s masked), with `buildCtx`'s error if that fails too. The guard keeps
+`lowerFunction` unchanged on the functions with `i8..i64` externs (`LowerLoopSimT.loop_runT`'s
+domain, and `Compile.functionE`'s, `LowerScopeT`'s, `LowerScopeTF`'s). -/
+def buildCtxL (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × LState) :=
+  match buildCtx f with
+  | .ok r => .ok r
+  | .error e =>
+    if f.externs.all (sigEB ·.2.sig) then .error e
+    else match buildCtxM f with
+      | .ok r => .ok r
+      | .error _ => .error e
+
 /-- Run the ISLE term `term` on `args`. -/
 def runTerm (ctx : Ctx) (term : String) (args : List V) (st : LState) :
     Except String (Option V × LState × List RuleId) :=
@@ -1596,7 +1681,7 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
   if f.sig.params.any (·.purpose == .sret) && !f.sig.returns.isEmpty then
     throw "sret parameter together with return values (Cranelift rejects this)"
   if (abiRetRegs f.sig).isNone then throw "more than 8 return values of a register class"
-  let (ctx, ranges, st0) ← buildCtx f
+  let (ctx, ranges, st0) ← buildCtxL f
   let blockIdx (b : Nat) : Except String Nat :=
     match f.blocks.findIdx? (·.id == b) with
     | some i => pure i
