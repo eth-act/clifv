@@ -110,7 +110,52 @@ def deleteCheck (vc : VCode) (mask : Nat → List Bool) : Bool :=
       | .error _ => true) &&
   cfgSame (deleteWith vc mask) vc
 
+/-- `deleteCheck` with each block's mask computed once (`deleteCheck` asks `mask b` four times
+per block, and each `skipMask` call re-walks the block) and the dead vregs as a hash set
+(`deleteCheck_eq_fast`). -/
+def deleteCheckFast (vc : VCode) (mask : Nat → List Bool) : Bool :=
+  let ms : Array (List Bool) := Array.ofFn (n := vc.blocks.size) fun b => mask b.1
+  let mask' : Nat → List Bool := fun b => if h : b < ms.size then ms[b] else mask b
+  let dead : Std.HashSet Nat := Std.HashSet.ofList (deadDefs vc mask')
+  (vc.blocks.toList.zipIdx.all fun (vb, b) =>
+    (mask' b).length == vb.insts.size &&
+    (vb.insts.size == 0 || (mask' b).getLast? == some true) &&
+    ((vb.insts.toList.zip (mask' b)).all fun (m, k) =>
+      if k then (useNums m).all (!dead.contains ·) else skipDel m) &&
+    vb.branchArgs.toList.all fun r => match vregNum r with
+      | .ok n => !dead.contains n
+      | .error _ => true) &&
+  cfgSame (deleteWith vc mask') vc
+
+/-- The compiler runs `deleteCheckFast` in place of `deleteCheck`. -/
+@[csimp] theorem deleteCheck_eq_fast : @deleteCheck = @deleteCheckFast := by
+  funext vc mask
+  have hm : ∀ b, (if h : b < (Array.ofFn (n := vc.blocks.size) fun i => mask i.1).size then
+      (Array.ofFn (n := vc.blocks.size) fun i => mask i.1)[b] else mask b) = mask b := by
+    intro b
+    split <;> simp
+  unfold deleteCheckFast
+  simp only [hm, Std.HashSet.contains_ofList]
+  rfl
+
 /-! ## Which statements to skip -/
+
+/-- `seg f R bl b j` from block `b`'s CLIF block `oB = f.blocks[b]?` and record `oL = bl[b]?`
+(the same match): the skip's sweeps look both up once per block instead of once per statement
+(`f.blocks` and `bl` are lists, so `seg` costs `b` steps; statements × blocks in all). -/
+def segAt (R : Reg → Reg) (oB : Option Clif.Block) (oL : Option BLow) (j : Nat) : List MInst :=
+  match oB, oL with
+  | some B, some L =>
+    match B.body[j]?, L.sl[j]? with
+    | some stm, some sl => (sl.st'.emitted.toList ++ extraOf stm.results sl.rss).map (·.mapRegs R)
+    | _, _ => []
+  | _, _ => []
+
+/-- `tseg R bl b` from block `b`'s record `oL = bl[b]?` (the same match). -/
+def tsegAt (R : Reg → Reg) (oL : Option BLow) : List MInst :=
+  match oL with
+  | some L => (fixTry L.tl L.tst'.emitted.toList).map (·.mapRegs R)
+  | none => []
 
 section
 variable (f : Clif.Function) (R : Reg → Reg) (bl : List BLow) (vc : VCode)
@@ -144,6 +189,21 @@ def skipMask (drop : Nat → Nat → Bool) (b : Nat) : List Bool :=
       List.replicate (tseg R bl b).length true
   | none => List.replicate ((vc.blocks[b]?.map (·.insts.size)).getD 0) true
 
+/-- `skipMask` with block `b`'s CLIF block and record looked up once (`skipMask_eq_fast`). -/
+def skipMaskFast (drop : Nat → Nat → Bool) (b : Nat) : List Bool :=
+  let oB := f.blocks[b]?
+  let oL := bl[b]?
+  match oB with
+  | some B =>
+    preMask f R b ++
+      ((List.range B.body.length).map fun j =>
+        List.replicate (segAt R oB oL j).length (!drop b j)).flatten ++
+      List.replicate (tsegAt R oL).length true
+  | none => List.replicate ((vc.blocks[b]?.map (·.insts.size)).getD 0) true
+
+/-- The compiler runs `skipMaskFast` in place of `skipMask`. -/
+@[csimp] theorem skipMask_eq_fast : @skipMask = @skipMaskFast := rfl
+
 /-- A statement that may be skipped: its block, index, the vregs its segment writes and reads. -/
 structure SkipCand where
   b : Nat
@@ -162,6 +222,23 @@ def skipCands (includeNotrap : Bool := false) : List SkipCand :=
       | none => none
     | none => []).reverse
 
+/-- `skipCands` with each block's CLIF block and record looked up once (`skipCands_eq_fast`). -/
+def skipCandsFast (includeNotrap : Bool := false) : List SkipCand :=
+  ((List.range f.blocks.length).flatMap fun b =>
+    let oB := f.blocks[b]?
+    let oL := bl[b]?
+    match oB with
+    | some B => (List.range B.body.length).filterMap fun j =>
+      let ms := segAt R oB oL j
+      match B.body[j]? with
+      | some stm => if skipAllowed includeNotrap stm.inst && !ms.isEmpty then
+          some ⟨b, j, ms.flatMap defNums, ms.flatMap useNums⟩ else none
+      | none => none
+    | none => []).reverse
+
+/-- The compiler runs `skipCandsFast` in place of `skipCands`. -/
+@[csimp] theorem skipCands_eq_fast : @skipCands = @skipCandsFast := rfl
+
 /-- The vregs the code outside the candidates reads: the entry code, the other statements'
 segments, the terminators' code, the edge blocks, and every branch argument. -/
 def fixedUses (cands : List SkipCand) : Std.HashSet Nat :=
@@ -177,6 +254,26 @@ def fixedUses (cands : List SkipCand) : Std.HashSet Nat :=
       | .ok n => some n
       | .error _ => none
   Std.HashSet.ofList (code.flatMap useNums ++ args)
+
+/-- `fixedUses` with each block's CLIF block and record looked up once (`fixedUses_eq_fast`). -/
+def fixedUsesFast (cands : List SkipCand) : Std.HashSet Nat :=
+  let cs : Std.HashSet (Nat × Nat) := Std.HashSet.ofList (cands.map fun c => (c.b, c.j))
+  let isCand (b j : Nat) : Bool := cs.contains (b, j)
+  let code : List MInst := (List.range vc.blocks.size).flatMap fun b =>
+    let oB := f.blocks[b]?
+    let oL := bl[b]?
+    match oB with
+    | some B => pre f R b ++ ((List.range B.body.length).flatMap fun j =>
+        if isCand b j then [] else segAt R oB oL j) ++ tsegAt R oL
+    | none => ((vc.blocks[b]?.map (·.insts.toList)).getD [])
+  let args : List Nat := vc.blocks.toList.flatMap fun vb =>
+    vb.branchArgs.toList.filterMap fun r => match vregNum r with
+      | .ok n => some n
+      | .error _ => none
+  Std.HashSet.ofList (code.flatMap useNums ++ args)
+
+/-- The compiler runs `fixedUsesFast` in place of `fixedUses`. -/
+@[csimp] theorem fixedUses_eq_fast : @fixedUses = @fixedUsesFast := rfl
 
 /-- One pass over the pending candidates: a candidate whose segment writes a needed vreg is kept
 and its reads become needed. Returns the needed set, the still pending candidates (in order) and

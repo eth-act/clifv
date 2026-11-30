@@ -533,22 +533,29 @@ and, for frames that must run code during unwinding, a landing pad and an LSDA.
   `try_call`s `E2E.backend_correct_final_try_witness`).
 * **Validation budget.** "verified" needs the lowering validator (`lowerCheck`, whose
   acceptance the theorem assumes) to accept the function. Its time grows, in the worst case,
-  with the number of instructions times the number of values (its dataflow keeps a
-  blocks × values table of bytes); its memory is near-linear since #1057 (it re-runs the
-  lowering recording the states without their vreg class arrays, `lowerCheck_eq_lite`, and
-  earlier kept one copy of that array per statement: 13 GB on sha2's sha512 round function).
-  The largest functions of std and `examples/` (sha2's fully unrolled SHA-512 round function,
-  604 M instructions × values; `proc_macro::quote::quote`, 403 M) validate in 30-60 s at
-  0.5-1 GB. As a guard against pathological inputs, `lean-backend` does not run it on a
-  function with more than 1000000000 instructions × values (`Backend.validationBudget`):
-  such a function is compiled and reported **compiled, unverified** with the reason
-  `validation budget: N instructions × values > 1000000000, lowerCheck not run`
+  with the number of blocks times the number of values (its dataflow computes every block's
+  entry values; when the sparse computation does not settle, #1090, the dense fallback keeps a
+  blocks × values table of bytes); the rest of it is near-linear in the instructions, and its
+  memory is near-linear since #1057 (it re-runs the lowering recording the states without their
+  vreg class arrays, `lowerCheck_eq_lite`, and earlier kept one copy of that array per
+  statement: 13 GB on sha2's sha512 round function). The largest function measured,
+  ark-ff's `MontConfig::into_bigint::<FqConfig, 4>` in ark-bn254 0.6.0's debug build (13,034
+  blocks, 67,037 statements, 52,420 values: 683 M blocks × values), validates in 38 s; the
+  skip of unused instructions after it (`skipDead`) takes 46 s and the whole `lean-backend`
+  run 4 min 50 s, at 0.29 GB. As a guard against pathological inputs, `lean-backend` does not
+  run it on a function with more than 1000000000 blocks × values (`Backend.validationBudget`;
+  the measure was instructions × values before, which kept that function and two more of
+  ark-bn254 out at 4.2 × 10⁹): such a function is
+  compiled and reported **compiled, unverified** with the reason
+  `validation budget: N blocks × values > 1000000000, lowerCheck not run`
   (`lean-backend` prints `compiled, unverified (validation budget): …`). The `i128`
-  legalisation's validator (`Opt.Legal.checkW`) has the same budget on the legalised function
-  (`Opt.Legalize128.overCheckBudget?`): over it, the function is reported unverified with
+  legalisation's validator (`Opt.Legal.checkW`) has a budget of the same size on the legalised
+  function, measured in instructions × values (`Opt.Legalize128.overCheckBudget?`): over it,
+  the function is reported unverified with
   `i128 legalized (outside backend_correct: validation budget: N instructions × values >
-  1000000000, Opt.Legal.checkW not run)`. No function of std or `examples/` reaches it; ruint's
-  macro-generated `bits::tests::test_primitive_shifts` (105,241 instructions, 7.4 × 10⁹) does.
+  1000000000, Opt.Legal.checkW not run)`. No function of std or `examples/` reaches either;
+  ruint's macro-generated `bits::tests::test_primitive_shifts` reached the lowering budget's old
+  measure (105,241 instructions, 7.4 × 10⁹) and is not measured under the new one.
   Both verdicts are known before the function is compiled, and in plain mode and under
   `--lean-link` (which keep cg_clif's code for every unverified function) `cargo fv` passes
   `--skip-unverified`: `lean-backend` does not compile such a function (`not compiled
