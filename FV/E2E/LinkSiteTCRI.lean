@@ -1,11 +1,12 @@
 import FV.E2E.LinkOkTRI
+import FV.E2E.OutFitsIDefs
 
 /-! # The typed link checks over the externs a function invokes (#1086)
 
 The link checks of `LinkSys.OkTRI` (`LinkOkTRI`): `linkChksTSR` (`LinkSiteTCR`) with
-* `outFitsIWithB`: the `outFits` check for the program functions `g` calls directly
-  (`calledNames`: its `call`/`try_call` declarations, `LinkCheck.calledRefs`), or for every one it
-  declares when `g` has an indirect call (`indFreeB g = false`) (`outFitsIWithB_sound`);
+* `outFitsIWithB` (`OutFitsIDefs`): the `outFits` check for the program functions `g` calls
+  directly (`calledNames`: its `call`/`try_call` declarations, `LinkCheck.calledRefs`), or for
+  every one it declares when `g` has an indirect call (`indFreeB g = false`) (`outFitsIWithB_sound`);
 * `indBCI`: `indBC` admitting a function with stack-passed parameters when every indirect-call
   signature of `g` with its parameter types has its parameter purposes (so the same locations,
   `locsOf_of_tys_purposes`; `indSigBI`, `indBCI_sound`);
@@ -19,22 +20,9 @@ open Backend Backend.Proof
 
 set_option autoImplicit false
 
-/-- The names of the declarations `g` calls directly (`call`, `try_call`). -/
-def calledNames (g : Clif.Function) : List String :=
-  (calledRefs g).filterMap fun fn => (g.extern? fn).map (·.name)
-
 theorem mem_calledNames {g : Clif.Function} {n : String} :
     n ∈ calledNames g ↔ CallsN g n := by
   simp only [calledNames, List.mem_filterMap, Option.map_eq_some_iff, CallsN]
-
-/-- **The `outFits` check over the invoked externs**: every declaration of `g` naming a
-function of `P` (`F`) that `g` calls directly, or every one when `g` has an indirect call, has
-its stack-passed parameters in an outgoing area of `ib` bytes. -/
-def outFitsIWithB (F : String → Option Clif.Function) (g : Clif.Function) (ib : Nat) : Bool :=
-  let cn := calledNames g
-  let ind := indFreeB g
-  g.externs.all fun e => !(F e.2.name).isSome || (ind && !decide (e.2.name ∈ cn)) ||
-    outFitsB e.2.sig ib
 
 theorem outFitsIWithB_sound {F : String → Option Clif.Function} {g : Clif.Function} {ib : Nat}
     (h : outFitsIWithB F g ib = true) :

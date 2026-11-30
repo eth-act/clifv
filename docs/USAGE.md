@@ -747,9 +747,16 @@ binary check 48 of 48 both ways, 121,767 verified both ways, left out 1 → 1, t
 same as stock's on all 9 both ways; validated 107,461 → 110,220 (88.3 % → 90.5 %; up on every
 crate); byte-identical to stock 89,929 → 92,018 of 121,767 (73.9 % → 75.6 %); `cargo fv test` wall
 summed 2,790 → 2,622 s. `lean-backend --midval-opt` compiles `g` only when link-check's `outFits`
-input condition is no worse for it than for `f` (`outScopeLeB`): without that test, 41
+check is no worse for it than for `f` (`outScopeLeB`): without that test, 41
 crypto-bigint functions whose folded `g` no longer calls a stack-argument extern it still declares
-left the executable's region (left out 1 → 42; #1152).
+left the executable's region (left out 1 → 42; #1152). Since #1152 the test is over the externs
+`g` invokes (link-check's `okRWithTSRI`, #1086), so such a `g` is compiled. Measured 2026-11-30 on
+clifv-remote, plain `cargo fv test --release`, main 9f5c052fb → #1152 at the same paths:
+crypto-bigint 0.7.11 compiles 39 more functions from `g` (validated 41,810 → 41,849,
+byte-identical to stock 35,544 → 35,583 of 43,194), k256 0.14.0 15 more (34,345 → 34,360; 28,675
+→ 28,690 of 35,555), blake3 1.8.7 and serde_json 1.0.154 none; binary check 12/12, 2/2, 1/1, 8/8
+both ways with every Lean-compiled function covered (none left out), tests the same as stock's
+both ways; only the 54 recovered functions' bytes change, each to stock's.
 
 Division by a constant (`skeleton-removed div`; docs/contracts/midval.md; measured 2026-11-21 on
 clifv-remote, main with #1154's tools against this one's, the same 9 crates and command): binary

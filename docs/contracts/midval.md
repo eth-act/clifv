@@ -495,13 +495,21 @@ counterfactual.)
     tests the same as stock's on all 9 both ways, validated 107,461 → 110,220 (88.3 → 90.5 %, up
     on every crate), byte-identical to stock 89,929 → 92,018 (73.9 → 75.6 %).
   - Selection (`lean-backend --midval-opt`, `FVTest/Backend/Main.lean`): a validated `g` is
-    compiled only if link-check's `outFits` input condition is no worse for it than for `f`
-    (`outScopeLeB f g`: every extern whose stack arguments fit `f`'s stack-argument area fits
-    `g`'s; `outScopeB_of_le`: then `outScopeB P f → outScopeB P g` for every program `P`, which
-    `lean-backend` does not know); otherwise `f`, as without `--midval-opt`. A fold can drop `g`'s
-    only call of an extern with stack arguments that `g` still declares; without the test 41
-    crypto-bigint functions left the executable's region (left out 1 → 42, validated 110,259,
-    byte-identical 92,057; #1152, which would recover them).
+    compiled only if link-check's `outFits` check over the invoked externs (`okRWithTSRI`,
+    `LinkSys.OkTRI`, #1086) is no worse for it than for `f` (`outScopeLeB f g`: every extern `g`
+    invokes, that is calls directly or, when `g` has an indirect call, declares, either fits
+    `g`'s stack-argument area or is invoked by `f` and does not fit `f`'s; `outScopeB_of_le`:
+    then `outFitsIWithB F f (callStack f) → outFitsIWithB F g (callStack g)` for every program
+    `F`, which `lean-backend` does not know); otherwise `f`, as without `--midval-opt`. A fold
+    can drop `g`'s only call of an extern with stack arguments that `g` still declares. Until
+    #1152 the test was over every declared extern (`outScopeB`), and such a `g` fell back to `f`
+    (crypto-bigint release: 41 functions on 2026-11-21, 39 on main 9f5c052fb; without any test
+    they left the executable's region, left out 1 → 42). With the check over the invoked
+    externs, link-check keeps them in the region and `lean-backend` compiles `g` (measured
+    2026-11-30, plain `cargo fv test --release`,
+    main 9f5c052fb → #1152 at the same paths: crypto-bigint 0.7.11 39 → 0 such fallbacks, k256
+    0.14.0 15 → 0, blake3 and serde_json 0 → 0; the 54 functions' code is now byte-identical to
+    stock's and no other function's bytes change; binary check, coverage and tests unchanged).
 * **Division by a constant (`skeleton-removed div`)** (agent MidendCfg1; classification #1119
   issuecomment-7063434831). Cranelift's mid-end rewrites a `udiv`/`sdiv`/`urem` whose divisor is
   a constant (`opts/arithmetic.isle`, and the magic-number lowering); the statement skeleton of
