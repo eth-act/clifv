@@ -57,6 +57,7 @@ import FV.Link.MidPair
 import FV.Link.MidPairSyms
 import FV.E2E.SrcScopeDefs
 import FV.E2E.LinkOwnFramesDefs
+import FV.E2E.OutFitsIDefs
 
 /-!
 `lake exe lean-backend <in.clif> <out.o|out.s> [--traps <out.json>] [--rules <out.txt>]
@@ -155,9 +156,10 @@ same-named function `g` of that file, `lean-backend` runs `Opt.MidVal.emitC (Opt
 and decides `Opt.MidVal.checkCertC (Opt.ConstPhi.run f) g cert hints` itself, and `Link.midPairB`
 on the two functions after constant-phi removal and the `i128` legalisation (`FnInput.cp`: the
 pair `link-check` re-decides for its binary theorem `…_mid`). When both hold, and link-check's
-`outFits` input condition is no worse for `g` than for `f` (`outScopeLeB`, below: a fold of the
-validator can drop `g`'s only call of an extern with stack arguments that `g` still declares,
-#1152, which would leave `g` out of the executable's region), `g` is
+`outFits` check over the invoked externs (`LinkSys.OkTRI`, `outFitsIWithB`, #1086) is no worse
+for `g` than for `f` (`outScopeLeB`, below: an extern `g` invokes whose stack arguments do not fit
+`g`'s area is one `f` invokes and whose arguments do not fit `f`'s; a fold that drops `g`'s only
+call of a stack-argument extern it still declares keeps it, #1152), `g` is
 compiled in place of `f`, and when `g`'s verdict is a theorem that composes with the validator
 (`FVTest.Backend.FnVerdict.midvalVerdict`; with a `try_call`, also its unwinding theorem) the
 function is reported verified by the theorem through the validator
@@ -1184,24 +1186,42 @@ def runCore (input output : String) (o : Opts) (src : String)
     say s!"lean-backend: {input}: %{name}: {FVTest.Backend.FnVerdict.line v true unw}"
   return (0, midFail)
 
-/-- link-check's `outFits` input condition (`E2E.LinkCheck.outScopeB P _`) is no worse for `g`
-than for `f`, whatever the program `P` (`lean-backend` compiles one function and does not know
-it): every extern whose stack arguments fit `f`'s stack-argument area fits `g`'s
-(`outScopeB_of_le`). -/
+/-- link-check's `outFits` check over the invoked externs (`E2E.LinkCheck.outFitsIWithB F _`, the
+typed Stock checker `okRWithTSRI` of `LinkSys.OkTRI`, #1086) at the stack-argument area of the
+calls made (`callStack`) is no worse for `g` than for `f`, whatever the program's functions `F`
+(`lean-backend` compiles one function and does not know them): every extern `g` invokes (calls
+directly, or any when `g` has an indirect call) either fits `g`'s stack-argument area or is
+invoked by `f` and does not fit `f`'s (`outScopeB_of_le`). An extern `g` declares but no longer
+calls, `g` having no indirect call, does not count (#1152). -/
 def outScopeLeB (f g : Clif.Function) : Bool :=
-  g.externs.all fun e => E2E.LinkCheck.outFitsB e.2.sig (E2E.LinkCheck.callStack g) ||
-    !E2E.LinkCheck.outFitsB e.2.sig (E2E.LinkCheck.callStack f)
+  let cf := E2E.LinkCheck.calledNames f
+  let cg := E2E.LinkCheck.calledNames g
+  let indf := E2E.LinkCheck.indFreeB f
+  let indg := E2E.LinkCheck.indFreeB g
+  let sf := E2E.LinkCheck.callStack f
+  let sg := E2E.LinkCheck.callStack g
+  g.externs.all fun e => (indg && !decide (e.2.name ∈ cg)) || E2E.LinkCheck.outFitsB e.2.sig sg ||
+    ((!indf || decide (e.2.name ∈ cf)) && !E2E.LinkCheck.outFitsB e.2.sig sf)
 
+/-- **`outScopeLeB` keeps link-check's `outFits` check over the invoked externs**: for every
+program (`F`), `f` passing it at its stack-argument area gives `g` passing it at its own. The
+text before #1152 concluded `outScopeB P g` from `outScopeB P f` (the check over every declared
+extern), false for the narrowed `outScopeLeB` (`E2E.OutScopeLeWitness.outScopeB_of_le_old_false`). -/
 theorem outScopeB_of_le {f g : Clif.Function} (h : outScopeLeB f g = true)
-    (hx : f.externs = g.externs) {P : Clif.Program} (hf : E2E.LinkCheck.outScopeB P f = true) :
-    E2E.LinkCheck.outScopeB P g = true := by
-  unfold outScopeLeB at h
-  unfold E2E.LinkCheck.outScopeB at hf ⊢
-  rw [List.all_eq_true] at h hf ⊢
+    (hx : f.externs = g.externs) {F : String → Option Clif.Function}
+    (hf : E2E.LinkCheck.outFitsIWithB F f (E2E.LinkCheck.callStack f) = true) :
+    E2E.LinkCheck.outFitsIWithB F g (E2E.LinkCheck.callStack g) = true := by
+  simp only [outScopeLeB, E2E.LinkCheck.outFitsIWithB, List.all_eq_true] at h hf ⊢
   intro e he
   have h1 := h e he
   have h2 := hf e (hx ▸ he)
-  cases hp : (P.func? e.2.name).isSome <;> simp_all
+  revert h1 h2
+  cases (F e.2.name).isSome <;> cases E2E.LinkCheck.indFreeB g <;>
+    cases E2E.LinkCheck.indFreeB f <;>
+    cases E2E.LinkCheck.outFitsB e.2.sig (E2E.LinkCheck.callStack g) <;>
+    cases E2E.LinkCheck.outFitsB e.2.sig (E2E.LinkCheck.callStack f) <;>
+    cases decide (e.2.name ∈ E2E.LinkCheck.calledNames g) <;>
+    cases decide (e.2.name ∈ E2E.LinkCheck.calledNames f) <;> decide
 
 /-- The decision of `--midval-opt` for the source text `src` and the optimised text `srcOpt`:
 the function's name, `g` and `false` when `Opt.MidVal.checkCertC (Opt.ConstPhi.run f) g cert
@@ -1211,10 +1231,10 @@ input after constant-phi removal and the `i128` legalisation, `FnInput.cp`/`FnIn
 program its binary theorem is about); `true` instead when one of those fails but each of the two
 pairs the tools re-decide, link-check's (`FnInput.cp`) and lean-link's (the raw dumps, `f` and `g`),
 passes `Link.midPairB` or the hoisting mode (`Link.hoistCopy`, which `link-check` and `lean-link`
-complete at the executable's symbol table, `Link.midPairSymsB`); in both cases link-check's `outFits` input
-condition must be no worse for `g` than for `f` after constant-phi removal (`outScopeLeB`;
-otherwise compiling `g` could leave the function out of the executable's region where `f` stays
-in it, #1152); else why not (the function's name when there is one). -/
+complete at the executable's symbol table, `Link.midPairSymsB`); in both cases link-check's `outFits`
+check over the invoked externs must be no worse for `g` than for `f` after constant-phi removal
+(`outScopeLeB`; otherwise compiling `g` could leave the function out of the executable's region
+where `f` stays in it, #1152); else why not (the function's name when there is one). -/
 def midvalDecide (src srcOpt : String) :
     Except (Option String × String) (String × Clif.Function × Bool) := do
   let fs := (Clif.parseFile src).funcs
@@ -1256,10 +1276,10 @@ def midvalDecide (src srcOpt : String) :
     | .error why =>
       if (midCp || (Link.hoistCopy a b).isSome) && pairOk f g then pure true
       else throw (some p.name, why)
-  -- link-check's `outFits` input condition: never trade a function in the region for one out
-  -- of it (#1152: a fold can drop `g`'s only call of a stack-argument extern it still declares)
+  -- link-check's `outFits` check over the invoked externs (`okRWithTSRI`, #1086): never trade a
+  -- function in the region for one out of it (#1152)
   if !outScopeLeB f' g then
-    throw (some p.name, "g fails link-check's outFits input condition for an extern f meets it for (outScopeLeB: a stack-argument extern g declares but no longer calls, #1152)")
+    throw (some p.name, "g fails link-check's outFits check over the invoked externs for an extern f meets it for (outScopeLeB, #1152)")
   -- `g`'s printed CLIF parsing back to it (`Front.mkInput`: else `link-check` cannot assemble the
   -- bundle)
   let fiP : E2E.LinkCheck.FnInput := { clif := Link.clifHeader srcOpt ++ g.print, ra := "" }
