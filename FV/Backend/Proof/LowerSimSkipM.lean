@@ -42,8 +42,7 @@ theorem stmt_memtrapK (H : DriverHyp f vc ctx st0 R gn bl A sem MR env p)
     cases hd : drop b j
     · rfl
     · have hsk := hK.skip b j B stm hd hB hstm
-      rw [skippable_of_memTrapInst hmt] at hsk
-      cases hsk
+      simp [skipAllowed, skippable_of_memTrapInst hmt] at hsk
   have hmk : (skipMask f R bl vc drop b)[pos f R bl b j]? = some true := by
     have := skipMask_seg (vc := vc) (drop := drop) hB hjlt hpos
     rw [Nat.add_zero, hdrop] at this
