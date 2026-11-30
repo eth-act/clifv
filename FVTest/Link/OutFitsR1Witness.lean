@@ -81,16 +81,18 @@ block0(v0: i64):
 /-- The Stock route of the fixture. -/
 def lower : ProductionLowering := Stock.Arithmetic.lowerValidated
 
-def specOf (fs : List String) : LinkSpec :=
+/-- The fixture's functions `fs` placed by the Stock route, the functions `syms` with addresses (a
+function of the program an indirect call may enter, `LinkCheck.mayB`). -/
+def specOf (fs syms : List String) : LinkSpec :=
   ({ funcs := fs.map fun s => { clif := s, ra := "{}" },
-     names := [], sizes := [], outside := [], symNames := [], R := 0x1000000 } : LinkSpec).placedProductionWith
+     names := [], sizes := [], outside := [], symNames := syms, R := 0x1000000 } : LinkSpec).placedProductionWith
     lower true
 
 def fileOf (S : LinkSpec) : ByteArray :=
   placeholder S.R S.size (S.addrs.map fun p => (BinCheck.symName p.1, p.2))
 
 /-- The Stock route's placement of the fixture. -/
-def spec : LinkSpec := specOf [srcHM, srcF, srcG]
+def spec : LinkSpec := specOf [srcHM, srcF, srcG] ["hm", "f", "g"]
 def file0 : ByteArray := fileOf spec
 def input : SemanticStackBound.CompilerInput := SemanticCompilerWith.input lower spec true
 /-- The route's results (`attemptTFast`'s). -/
@@ -227,7 +229,7 @@ block0(v0: i64):
 }
 "
 
-def specOF : LinkSpec := specOf [srcHM, srcG3, srcG4]
+def specOF : LinkSpec := specOf [srcHM, srcG3, srcG4] ["hm", "g3", "g4"]
 def fileOF : ByteArray := fileOf specOF
 def inputOF : SemanticStackBound.CompilerInput := SemanticCompilerWith.input lower specOF true
 def resOF : Res := specOF.input0.resultsProductionWith lower true
@@ -294,7 +296,7 @@ block0(v0: i64, v1: i64):
 }
 "
 
-def specIS : LinkSpec := specOf [srcHS, srcF2]
+def specIS : LinkSpec := specOf [srcHS, srcF2] ["hs", "f2"]
 def fileIS : ByteArray := fileOf specIS
 def inputIS : SemanticStackBound.CompilerInput := SemanticCompilerWith.input lower specIS true
 def resIS : Res := specIS.input0.resultsProductionWith lower true
@@ -317,11 +319,21 @@ set_option maxRecDepth 100000 in
 set_option maxHeartbeats 10000000 in
 theorem checksIS_true : checksIS = true := by native_decide -- witness: native_decide
 
+/-- The offsets of the stack-passed parameters among `locs`. -/
+def stackOffs (locs : List ArgLoc) : List Nat :=
+  locs.filterMap fun | .stack o => some o | .reg _ => none
+
 /-- **`%f2`'s indirect call may enter `%hs`** (same parameter types, `%hs` declared), **and their
 argument locations differ**: x8, x0-x7 and one stack slot against x0-x7 and two. -/
 theorem locs_differ : LinkSys.IndTyMatch sig1 { name := "hs", sig := sigHS, blocks := [] } ∧
+    stackOffs (locsOf sig1) = [0, 8] ∧ stackOffs (locsOf sigHS) = [0] ∧
     locsOf sig1 ≠ locsOf sigHS := by
-  refine ⟨by decide, fun h => absurd h (by native_decide)⟩ -- witness: native_decide
+  have h1 : stackOffs (locsOf sig1) = [0, 8] := by native_decide -- witness: native_decide
+  have h2 : stackOffs (locsOf sigHS) = [0] := by native_decide -- witness: native_decide
+  refine ⟨by decide, h1, h2, fun h => ?_⟩
+  rw [h] at h1
+  rw [h1] at h2
+  cases h2
 
 /-- **`indSig` rejects a callee whose stack-parameter locations differ from the site's**: the typed
 route fails (`attemptT` errs) and its failures (`stockFailsRI`) name `%f2` with
