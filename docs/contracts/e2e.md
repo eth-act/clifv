@@ -5038,6 +5038,16 @@ Witnesses (`FVTest/Link/OutFitsR1Witness.lean`):
   one stack slot, against x0–x7 and two (`locs_differ`). `attemptT` fails and `stockFailsRI`
   names `%f2` with `indScope/indSig` (`indSig_negative`).
 
+The real functions (`FVTest/Link/OutFitsR1RealWitness.lean`) come from cg_clif's decoded dumps
+of blake3's test executable (debug). They are `neon::test::test_hash_many#1`,
+`test::test_hash_many_fn` and the two `neon::hash_many`s, with their other callees and data
+outside the program.
+* `stockFailsR` names `test_hash_many#1` with `outFits`, and `test_hash_many_fn` with
+  `indScope/indSig` and `subset: indirect-call signatures`.
+* `okBTSRI` holds and `attemptT` succeeds.
+* `attemptT_correct` applies to `test_hash_many_fn` (`correct_applies_fn`) and to
+  `test_hash_many#1` (`correct_applies_t1`).
+
 Audit: `scripts/audit/out-fits-r1.lean`. Generated code is unchanged.
 
 **Plain `call`s with float signatures (S11g, #1015).** `Compile.functionETCF` no longer requires

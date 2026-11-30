@@ -167,23 +167,29 @@ theorem attemptTFrom_stockFails_old_false : ¬ ∀ (SP : LinkSpec) (file0 : Byte
   rw [hf, hs] at this
   cases this
 
-/-- The correctness theorem of `attemptT` at a function `n` of the fixture. -/
-def Applies (n : String) : Prop := ∃ file g,
-    SemanticCompilerWith.attemptT lower spec file0 = .ok file ∧
-    (prog input).func? n = some g ∧
-    ∀ (B : BaseEnv), BaseOk (sys input B) → HooksSim input B →
-    ¬ SemanticStackBound.CycleFrom (SemanticStackBound.Calls input input.results) g →
+/-- The conclusion of `attemptT_correct` at the function `n` of the spec `S` on the Stock route
+`lw` (`attemptT lw S file0` succeeds, and every outside call of `n` is refined by the
+executable's run). -/
+def AppliesAt (lw : ProductionLowering) (S : LinkSpec) (file0 : ByteArray) (n : String) : Prop :=
+  let I := SemanticCompilerWith.input lw S true
+  ∃ file g,
+    SemanticCompilerWith.attemptT lw S file0 = .ok file ∧
+    (prog I).func? n = some g ∧
+    ∀ (B : BaseEnv), BaseOk (sys I B) → HooksSim I B →
+    ¬ SemanticStackBound.CycleFrom (SemanticStackBound.Calls I I.results) g →
     ∀ (M : Nat) {r : Arm.ArmState} {args : List Clif.Val} {cs : Clif.State},
     (imageOf file).Intact r →
-    OutsideCall input (BinCheck.roByte input spec.data) g
-      (SemanticStackBound.stackFn input g) r args cs.mem →
-    ClifRun input B g r args cs →
-    TrapsExplicit (Clif.linkEnvN (prog input) B.env M) (prog input).bare cs →
-    ExecBytes.ExecRefinesT (art input g).fb (art input g).base (xreg 30 r) (step input B file) r
-      (RelocAtWithResults input input.results) (Clif.runLoop B.env (prog input) (M + 1) cs)
+    OutsideCall I (BinCheck.roByte I S.data) g (SemanticStackBound.stackFn I g) r args cs.mem →
+    ClifRun I B g r args cs →
+    TrapsExplicit (Clif.linkEnvN (prog I) B.env M) (prog I).bare cs →
+    ExecBytes.ExecRefinesT (art I g).fb (art I g).base (xreg 30 r) (step I B file) r
+      (RelocAtWithResults I I.results) (Clif.runLoop B.env (prog I) (M + 1) cs)
 
-theorem applies_of {n : String} (hs : ((prog input).func? n).isSome = true) : Applies n := by
-  obtain ⟨-, -, -, ⟨file, hf⟩, -⟩ := parts
+/-- `attemptT_correct` instantiated at a function of the program. -/
+theorem applies_at {lw : ProductionLowering} {S : LinkSpec} {file0 file : ByteArray} {n : String}
+    (hf : SemanticCompilerWith.attemptT lw S file0 = .ok file)
+    (hs : ((prog (SemanticCompilerWith.input lw S true)).func? n).isSome = true) :
+    AppliesAt lw S file0 n := by
   obtain ⟨g, eg⟩ := Option.isSome_iff_exists.mp hs
   exact ⟨file, g, hf, eg, fun B hB hH hc M r args cs hX ho hr htr =>
     SemanticCompilerWith.attemptT_correct hf B hB hH eg hc M hX ho hr htr⟩
@@ -191,13 +197,15 @@ theorem applies_of {n : String} (hs : ((prog input).func? n).isSome = true) : Ap
 /-- **`attemptT_correct` applies to `%g`**, which takes the address of `%hm` (stack-passed
 parameters) without calling it: every run of `%g`, through its call of `%f`, is refined by the
 executable's. -/
-theorem correct_applies_g : Applies "g" :=
-  applies_of (by native_decide) -- witness: native_decide
+theorem correct_applies_g : AppliesAt lower spec file0 "g" :=
+  have ⟨_, hf⟩ := parts.2.2.2.1
+  applies_at hf (by native_decide) -- witness: native_decide
 
 /-- **`attemptT_correct` applies to `%f`**, whose indirect call passes two arguments on the stack
 and may enter `%hm`. -/
-theorem correct_applies_f : Applies "f" :=
-  applies_of (by native_decide) -- witness: native_decide
+theorem correct_applies_f : AppliesAt lower spec file0 "f" :=
+  have ⟨_, hf⟩ := parts.2.2.2.1
+  applies_at hf (by native_decide) -- witness: native_decide
 
 /-- **The crate statement under `okRWithTSRI`** (`crate_correct_productionRI`) holds of `%g` of the
 fixture, whose results `okRWithTSR` rejects (`parts`: `okBTSR input = false`). -/

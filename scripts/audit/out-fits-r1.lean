@@ -4,7 +4,7 @@ import FV.Link.TypedCompileSourceCp
 import FV.E2E.MidValExecProvenRI
 import FV.E2E.StaticShareRI
 import FV.E2E.TypedProductionChecksRI
-import FVTest.Link.OutFitsR1Witness
+import FVTest.Link.OutFitsR1RealWitness
 
 -- #1086: the typed checks over the externs a function invokes. The link contract `LinkSys.OkTRI`
 -- (`outFits` for the externs a function calls directly, or all when it has an indirect call;
@@ -118,6 +118,7 @@ import FVTest.Link.OutFitsR1Witness
 #print axioms E2E.OutFitsR1Witness.attemptT_spec_old_false -- witness: native_decide
 #print axioms E2E.OutFitsR1Witness.attempt_spec_old_false -- witness: native_decide
 #print axioms E2E.OutFitsR1Witness.attemptTFrom_stockFails_old_false -- witness: native_decide
+#print axioms E2E.OutFitsR1Witness.applies_at
 #print axioms E2E.OutFitsR1Witness.correct_applies_g -- witness: native_decide
 #print axioms E2E.OutFitsR1Witness.correct_applies_f -- witness: native_decide
 #print axioms E2E.OutFitsR1Witness.crate_correctRI_applies -- witness: native_decide
@@ -127,3 +128,10 @@ import FVTest.Link.OutFitsR1Witness
 #print axioms E2E.OutFitsR1Witness.checksIS_true -- witness: native_decide
 #print axioms E2E.OutFitsR1Witness.locs_differ -- witness: native_decide
 #print axioms E2E.OutFitsR1Witness.indSig_negative -- witness: native_decide
+
+-- blake3's real `test_hash_many_fn` and `test_hash_many#1` (debug dumps): left out before #1086,
+-- `attemptT_correct` applies to them since.
+#print axioms E2E.OutFitsR1RealWitness.checks_true -- witness: native_decide
+#print axioms E2E.OutFitsR1RealWitness.parts -- witness: native_decide
+#print axioms E2E.OutFitsR1RealWitness.correct_applies_fn -- witness: native_decide
+#print axioms E2E.OutFitsR1RealWitness.correct_applies_t1 -- witness: native_decide
