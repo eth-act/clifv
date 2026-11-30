@@ -1,9 +1,7 @@
 # Upstream bugs found by this project
 
 Bugs in pinned upstream components found by differential testing or proof work. Each entry has
-a self-contained reproduction. Filing upstream is the owner's decision (public trackers). The fixes
-are prepared as PRs on the owner's fork (`kevaundray/wasmtime`) for review first; nothing has
-been reported to bytecodealliance yet.
+a self-contained reproduction and links to its report or fix where available.
 
 ## Cranelift aarch64: `atomic_cas.i32` compares all 64 bits of the expected value
 
@@ -45,6 +43,10 @@ been reported to bytecodealliance yet.
 - **PR (owner's fork, for review):** https://github.com/kevaundray/wasmtime/pull/1, branch
   `fix-aarch64-atomic-cas-i32`. Commit 1 adds a runtest and a precise-output test showing the
   bug (the runtest fails under qemu on aarch64); commit 2 is the fix.
+- **Upstream:** [#14525](https://github.com/bytecodealliance/wasmtime/pull/14525) proposed the
+  fix after our discovery. [#14712](https://github.com/bytecodealliance/wasmtime/pull/14712) fixed
+  it with `cmp w27, w26` and is included in Wasmtime v51.0.0. Our v49.0.1 oracle still has the
+  bug; the supported i32 CAS output remains a visible byte mismatch, not a skipped test.
 - **Impact:** any `atomic_cas.i32` whose expected operand comes from a value with dirty upper
   bits. Rust code compiled with rustc_codegen_cranelift (`AtomicU32::compare_exchange`) can hit
   it when the expected value is produced by a truncation.

@@ -20,7 +20,7 @@ usage() {
 
 OUT="target/stock-compiler-comparison-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 # The Lean executables measured; scripts/stock-comparison-lean-build.py lists the same ones.
-LEAN_EXES=(lean-backend lean-backend-lowering-trace lean-stock-lowering-compare lean-stock-lowering-test)
+LEAN_EXES=(lean-backend lean-backend-lowering-trace lean-stock-lowering-test)
 JOBS=2
 INPUTS=()
 while [[ $# -gt 0 ]]; do

@@ -276,104 +276,6 @@ def admitWith (c : Config) (clif : String → List Clif.Function)
         rejected.modify (·.push (vc.name, why))
       pure (.ok af')
 
-/-! ## Unused `notrap` loads (#970)
-
-Stock does not lower a `load` whose flags are `notrap` when none of its results is used
-(`must_lower_even_if_unused`, `inst_predicates.rs:113`, wasmtime v49.0.1; the filetest
-`isa/aarch64/dead-notrap-load.clif`). Lean's lowering emits it, and neither cleanup stage drops it
-(`Proof.Driver.skippable` and `DeadCleanup.pureForm` exclude loads). `dropDeadNotrapLoads` drops
-such loads in this stock-configured driver only. It is NOT proved: like `argLoadsFromSp`, it is
-outside `backend_correct`, and every function of this mode is reported unverified. The default
-mode and `cargo fv` do not run it: cg_clif's Cranelift, the reference of `cargo fv`, is 0.135.0
-(nightly-2026-09-26), which keeps these loads; stock here is 0.136.1 (#970, #588).
-
-The CLIF justification is `Clif.evalInst_notrap_load` (`FV/Clif/NotrapLoad.lean`): a `notrap` load
-reads without changing the memory, or it is stuck; it never traps. So a source run either continues
-past the load with the same memory (its value is unused) or is stuck, which the backend theorems
-do not constrain (`E2E.ArmRefines`). A load that can trap is never dropped. -/
-
-/-- The loads `dropDeadNotrapLoads` may drop: an integer, float or `i128`-pair load whose flags are
-`notrap` (so not a trapping load), whose defs and register uses are all virtual, and whose address
-mode has no writeback (`sp` pre/post-index) and is not an ABI access (`fpOffset`/`incomingArg`: the
-incoming stack arguments, `Backend.stackArgLoad`; `spOffset`). Atomic loads (`ldar`,
-`MInst.loadAcquire`) are other instructions and are never dropped. -/
-def notrapLoad (m : MInst) : Bool :=
-  m.defs.all Reg.isVirtual && m.uses.all Reg.isVirtual && match m with
-    | .load _ _ am fl | .fpuLoad _ _ am fl => fl.notrap && plain am
-    | .loadP64 _ _ _ _ fl => fl.notrap
-    | _ => false
-where plain : AMode → Bool
-  | .spPostIndexed _ | .spPreIndexed _ | .fpOffset _ | .incomingArg _ | .spOffset _ => false
-  | _ => true
-
-/-- `DeadCleanup.discard`, and a `notrapLoad` with no clobbers whose defs are all dead. -/
-def dropDiscard (m : MInst) (live : List Nat) : Bool :=
-  DeadCleanup.discard m live ||
-    (notrapLoad m && m.clobbers.isEmpty && !(DeadCleanup.defs m).isEmpty &&
-      (DeadCleanup.defs m).all (fun n => !live.contains n))
-
-/-- `DeadCleanup.scan` with `dropDiscard`: backwards; a dropped instruction's inputs do not
-become live. -/
-def dropScan (nregs : Nat) : List MInst → List Nat → List MInst × List Nat
-  | [], live => ([], live)
-  | m :: ms, exit =>
-    let (kept, live) := dropScan nregs ms exit
-    if dropDiscard m live then (kept, live)
-    else (m :: kept, DeadCleanup.uses nregs m ++
-      live.filter (fun n => !(DeadCleanup.defs m).contains n))
-
-/-- One pass over every block (`DeadCleanup.clean` with `dropScan`). -/
-def dropPass (vc : VCode) : VCode :=
-  { vc with blocks := vc.blocks.mapIdx fun i b =>
-      { b with insts :=
-          (dropScan vc.classes.size b.insts.toList (DeadCleanup.exitLive vc i b)).1.toArray } }
-
-def instCount (vc : VCode) : Nat := vc.blocks.foldl (fun n b => n + b.insts.size) 0
-
-def notrapLoadCount (vc : VCode) : Nat :=
-  vc.blocks.foldl (fun n b => n + (b.insts.filter notrapLoad).size) 0
-
-/-- **Drop the unused `notrap` loads** (unproved, stock-configured driver only; see above).
-`dropPass` until nothing changes: `DeadCleanup.exitLive` counts the reads of a dropped load, so a
-chain of loads, and the producers of a dropped load's address, go one per pass. The result is used
-only if it drops a `notrapLoad`; otherwise (and for an invalid CFG) `vc` is unchanged. -/
-def dropDeadNotrapLoads (vc : VCode) : VCode :=
-  if notrapLoadCount vc == 0 then vc else
-  match vc.cfg with
-  | .error _ => vc
-  | .ok _ =>
-    let out := go (instCount vc + 1) vc
-    if notrapLoadCount out < notrapLoadCount vc then out else vc
-where go : Nat → VCode → VCode
-  | 0, vc => vc
-  | n + 1, vc =>
-    let vc' := dropPass vc
-    if instCount vc' == instCount vc then vc else go n vc'
-
-/-- Drop the unused `notrap` loads (`dropDeadNotrapLoads`, unproved), allocate, then apply
-`configure`, which decides the frame from the VCode before the drop. `clif name` is the CLIF of
-function `name`. Each rejection is recorded in `rejected` as (name, reason), for the receipt. -/
-def allocateWith (c : Config) (clif : String → List Clif.Function)
-    (rejected : IO.Ref (Array (String × String)))
-    (run : Array VCode → IO (Array (Except String AFunc))) (vcs : Array VCode) :
-    IO (Array (Except String AFunc)) := do
-  let results ← run (vcs.map dropDeadNotrapLoads)
-  (vcs.zip results).mapM fun (vc, result) => do
-    match result with
-    | .error e => pure (.error e)
-    | .ok af =>
-      match configure c (clif vc.name) vc af with
-      | .ok af => pure (.ok af)
-      | .error why =>
-        rejected.modify (·.push (vc.name, why))
-        pure (.error (rejectionPrefix ++ why))
-
-/-- Retain the original allocator entry point for existing comparison consumers. -/
-def allocate (c : Config) (clif : String → List Clif.Function)
-    (rejected : IO.Ref (Array (String × String))) (a : Allocator) (vcs : Array VCode) :
-    IO (Array (Except String AFunc)) :=
-  allocateWith c clif rejected a.run vcs
-
 /-- Allocate Stock code together with its actual per-successor vectors. -/
 def allocateAt (c : Config) (clif : String → List Clif.Function)
     (rejected : IO.Ref (Array (String × String))) (a : Allocator) (vcs : Array EdgeVCode) :
@@ -388,20 +290,6 @@ def allocateAt (c : Config) (clif : String → List Clif.Function)
       | .error why =>
         rejected.modify (·.push (vc.code.name, why))
         pure (.error (rejectionPrefix ++ why))
-
-/-- The configuration receipt. `functionRejections` is written after compilation: the
-functions that `configure` rejected, by name, with the reason. -/
-def receipt (request : Json) (error : Option String)
-    (functionRejections : Option (List (String × String)) := none)
-    (deadCleanup : Bool := false) : Json :=
-  Json.mkObj ([("schema", toJson (1 : Nat)), ("request", request),
-    ("dead_instruction_cleanup", toJson deadCleanup),
-    ("configuration_accepted", toJson error.isNone), ("error", toJson error),
-    ("proof_scope", toJson "experimental stock-configured driver; not covered by backend_correct"),
-    ("policy", toJson "exact requested flags; a setting Lean does not implement is accepted only for functions whose code it cannot change (enable_llvm_abi_extensions, enable_multi_ret_implicit_sret, has_fp16, has_dotprod, has_i8mm: all functions; has_lse: no LSE atomic; use_csdb: no select_spectre_guard or br_table; sign_return_address, sign_return_address_with_bkey, has_pauth: unsigned functions); enable_probestack, probestack_strategy and probestack_size_log2 followed per function (no probes when disabled or below the guard size; inline probes of a 4 KiB guard; a function that the outline strategy or another guard size would probe is rejected); use_bti and other unsupported settings rejected for the whole request; is_pic=false far symbols and tls_model=none TLS rejected per function; per-function rejections listed in function_rejections; optional leaf frame omitted before emission; no binary normalization")] ++
-    match functionRejections with
-    | some rs => [("function_rejections", Json.mkObj (rs.map fun (n, why) => (n, toJson why)))]
-    | none => [])
 
 /-- The receipt of the proved settings mode (`lean-backend --settings`). `functions` gives, per
 function of the file, whether it was compiled, why not (`setting_rejection`: `admit`;

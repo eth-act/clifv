@@ -20,12 +20,11 @@ This comparison is one of the two stock-parity metrics. Both count (`AGENTS.md`)
 
 A parity PR reports both results and loses no match on either.
 
-The filetest comparison reports two counts. **Exact function outputs** are measured through the
-stock-configured driver (`--stock-config`), which runs unproved steps after allocation (the frame
-decision, `argLoadsFromSp`, `dropDeadNotrapLoads`, native `i128`). The **honest metric** counts
-the outputs of the proved compiler, with the test's settings as compiler input and no unproved
-step, that are identical to stock for functions `backend_correct` covers ("The honest metric"
-below). Both have a lost-match check.
+The filetest comparison counts **exact proved function outputs**: artifacts from the proved
+compiler with the test's settings, identical to the independent stock export and covered by a
+correctness theorem. The CI summary's `matched` and `proved_matched` fields contain the same
+identities for compatibility with older baselines. The lost-match check compares identities,
+not just counts.
 
 ## Reproduce
 
@@ -295,16 +294,14 @@ original test files, compilation commands, stdout/stderr and artifacts are retai
 
 ## Lean configuration support and proof scope
 
-`lean-backend --stock-config request.json --config-receipt receipt.json` is an
-experimental, fail-closed adapter. Unknown, missing, duplicate and unimplemented
-settings are rejected explicitly. Supported targets are generic/ELF AArch64 and
-AArch64 Linux; optimization is `none`. The complete policy lives in
-`FVTest/Backend/StockConfig.lean`.
+`lean-backend INPUT OUTPUT --settings request.json --settings-receipt receipt.json` is the
+comparison's sole Lean candidate. Unknown, missing, duplicate, and unimplemented settings
+are rejected explicitly. Supported targets are generic/ELF AArch64 and AArch64 Linux;
+optimization is `none`. The policy lives in `FVTest/Backend/StockConfig.lean`.
 
-Some settings change stock's code only for some functions. Lean accepts such a
-setting for a function only if the setting cannot change that function's code.
-Each other function is rejected for that setting. Lean records it in the receipt's
-`function_rejections`, and the report counts it as `unsupported_configuration`.
+Settings that can affect only some functions are checked per function. A function whose emitted
+artifact cannot be admitted is recorded in the receipt's `functions` with `setting_rejection`;
+the report counts it as `unsupported_configuration`, separately from unsupported lowering.
 References are to `cranelift/codegen/src` at the pinned commit.
 
 | Setting (when `true`) | What it changes in stock code | Lean accepts it for |
@@ -331,56 +328,16 @@ lowering; it does not silently compile those as PIC. `tls_model=none` rejects
 functions needing the existing fixed TLSDESC lowering. `unwind_info=false` removes
 unwind emission. Unsupported configurations are not weakened to improve results.
 
-Before allocation, the adapter drops each `notrap` load whose results are unused
-(`StockConfig.dropDeadNotrapLoads`, #970), as stock does
-(`must_lower_even_if_unused`, `inst_predicates.rs:113`). This pass is unproved.
-The CLIF fact it relies on is `Clif.evalInst_notrap_load`: such a load reads
-without changing memory, or the run is stuck; it never traps. Trapping, atomic
-and incoming stack-argument loads stay. (The load of an incoming stack argument
-without a CLIF use is deleted before this pass, by the verified skip stage where
-that stage runs: #586, `docs/contracts/dead-cleanup.md`.) The default mode and
-`cargo fv` keep the unused `notrap` loads, as cg_clif's Cranelift does: the cg_clif
-of nightly-2026-09-26 carries cranelift-codegen 0.135.0, which lowers every load;
-`must_lower_even_if_unused` is in 0.136.1, the stock compiler of this comparison
-(#588).
+Each compilation group runs through the proved settings compiler once (`--proved-compiler`,
+default `lean-backend`). The receipt records whether an applicable theorem covers the emitted
+function. The report preserves bytes, relocations, alignment, and trap comparisons even for
+non-matches. An identical artifact outside proof coverage is not a match; a damaged or
+incomplete measurement cannot pass the CI gate.
 
-This adapter is **not covered by `backend_correct`**. Configured compilations are
-explicitly marked unverified; register allocation retains its existing checker.
-The original fixed-configuration compiler/proof path is unchanged. Equal output
-is empirical evidence, not a Lean proof of equivalence to stock Cranelift.
-
-## The honest metric
-
-`lean-backend --settings request.json --settings-receipt receipt.json` is the proved
-settings mode: the request (the `--stock-config` schema) is compiler input, and the proved
-compiler (`cargo fv`'s default mode: regalloc2 checked by `checkAlloc`, dead cleanup, no
-`--opt`) compiles every function exactly as without the option. No stock-configured step runs:
-no `StockConfig.configure`, `argLoadsFromSp`, `dropDeadNotrapLoads` or `I128Native`.
-Settings the proved compiler does not implement reject the request (exit 3), as with
-`--stock-config`, or per function the function's output (`StockConfig.admit`: the checks of
-the table above); such a function stays compiled, because its callers' code does not depend on
-it. `preserve_frame_pointers` is compiler input: without it, a leaf that needs no frame is
-compiled without one (`Backend.frameless`, stock's decision `Backend.frameRequired`,
-`isa/aarch64/abi.rs:1265`). Such a function is covered by `E2E.backend_correct_final_cleanup_leaf`
-(#1028) when its compiled code passes `FnAsm.leafChk` (no line but `ret` names `x29`/`x30`, so it
-makes no call) and every argument is in a register (`E2E.regArgsB`), with dead cleanup and without
-`i128` legalisation; it has no call, so the theorem's normal-return form covers it. `lean-backend`
-says so on stderr (`frameless leaf, backend_correct_final_cleanup_leaf (normal-return form: …)`)
-and in the receipt (`theorem`, `frameless_leaf`); a leaf outside the theorem is reported
-unverified with the failed check. The receipt's `functions` gives per function
-`setting_rejection`, `unsupported`, or `backend_correct` (with `unverified`/`unvalidated`: why
-not). `--opt`, `--regalloc`, `--personality`, `--pipeline-t` and `--stock-config` are refused.
-
-`scripts/stock-compiler-compare.py` compiles every compilation group a second time in this mode
-(`--proved-compiler`, default `lean-backend`) and stores per function a compact `proved` row:
-its status as `compare_function` decides it, `backend_correct`, and `honest` (identical and
-covered). The totals give `proved_exact_code_artifacts` and `proved_function_statuses`
-(`identical_code_artifact_not_covered`: identical, outside `backend_correct`). CI fails on a
-failed proved compilation, as on a failed stock-configured one.
-
-First value: 76 of the 4,455 stock outputs at `41e51746d` (all 76 are among the 1,970 exact
-outputs). Of the others, 1,793 are leaves rejected for `preserve_frame_pointers=false`, 108 are
-identical but outside subset E, and 20 differ (#44, thread C).
+The pinned Cranelift i32 CAS still compares the full expected register on its LL/SC path.
+Lean compares only the low 32 bits, so this supported, proved output remains an intentional
+byte mismatch until the upstream fix reaches the pin. See
+[upstream bugs](research/upstream-bugs.md#cranelift-aarch64-atomic_casi32-compares-all-64-bits-of-the-expected-value).
 
 ## What counts as agreement
 
