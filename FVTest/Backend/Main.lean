@@ -36,6 +36,8 @@ import FV.E2E.I128BranchLeaf
 import FV.E2E.I128SplitLeaf
 import FV.E2E.I128IncomingPair
 import FV.E2E.HalfwordPlanCorrect
+import FV.E2E.MixedSpillCorrect
+import FV.Backend.MixedSpill
 import FV.E2E.I128LiteralBits
 import FV.E2E.I128AmodesLeaf
 import FV.E2E.I128CmpImm
@@ -751,6 +753,23 @@ def runCore (input output : String) (o : Opts) (src : String)
             let _ ← E2E.HalfwordPlan.check f asm
             pure (a.name, (asm, "E2E.HalfwordPlan.backend_correct_halfword_plan"))
     | none => pure []
+  let mixedSpillPatches : List (String × (FnAsm × String)) := match proved with
+    | some c =>
+      if c.unwind || mid.isSome then [] else
+        fa.funcs.filterMap fun a => do
+          let n := a.name
+          guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
+          let [p] := source.funcs.filter (fun (p : Clif.ParsedFunction) => p.name == n) | none
+          let f ← p.func.toOption
+          let _ ← E2E.MixedSpill.checkSource f
+          let (vc, rf, original, _) ← allocRecord n
+          let moved ← Backend.MixedSpill.candidate vc rf original
+          let af ← (StockConfig.admit c (clif n) vc moved).toOption
+          let asm ← (emitFunc a.k af).toOption
+          let q ← E2E.MixedSpill.check f asm
+          guard (q.machine.size == af.frameSize)
+          pure (n, (asm, "E2E.MixedSpill.backend_correct_mixed_spill"))
+    | none => []
   let probePatches : List (String × (FnAsm × String)) := match proved with
     | some c =>
       if c.unwind || !o.deadCleanup || mid.isSome then [] else
@@ -787,7 +806,7 @@ def runCore (input output : String) (o : Opts) (src : String)
           guard ((StockConfig.admit c (clif n) vcp af).isOk)
           pure (n, (asm, thm))
     | none => []
-  let probePatches := probePatches ++ halfwordPatches
+  let probePatches := probePatches ++ halfwordPatches ++ mixedSpillPatches
   let rs0 := rs0.filter fun (n, _) => (probePatches.lookup n).isNone
   let fa := if probePatches.isEmpty then fa else
     { fa with funcs := fa.funcs.map fun a => ((probePatches.lookup a.name).map (·.1)).getD a }
