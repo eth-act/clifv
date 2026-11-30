@@ -74,9 +74,8 @@ private def candidate (ptr : Clif.ValueId) (slot : Clif.SlotId) (disp : Nat) : L
       some { act := .verify, slot, disp, ptr, arg := a, result := r, ptr' := p, loaded := v }
   | _ => none
 
-/-- Check SSA operands, exact memory flags and widths, and the full 16-byte footprint within
-the declared slot area, before the driver selects native allocation. -/
-def checkSource (f : Clif.Function) : Option (Source f) := do
+private def checkSourceWhere (accept : Shape → Nat → Nat → Bool)
+    (f : Clif.Function) : Option (Source f) := do
   match hb : f.blocks with
   | [b] =>
     let { results := [ptr], inst := .stackAddr .i64 slot disp } :: rest := b.body | none
@@ -85,7 +84,7 @@ def checkSource (f : Clif.Function) : Option (Source f) := do
     match ho : layout.1.lookup g.slot with
     | some so => do
       let off := so + g.disp
-      guard (decide (off + 16 ≤ layout.2 ∧ off < 4096))
+      guard (accept g off layout.2)
       if h : b.body = address g g.ptr :: g.rest ∧ b.params = g.params ∧ b.term = .ret g.returns ∧
           f.sig.params = g.paramTys ∧ f.sig.returns = g.act.retType ∧
           (g.act.hasArg = true → g.ptr ≠ g.arg) ∧
@@ -95,6 +94,15 @@ def checkSource (f : Clif.Function) : Option (Source f) := do
       else none
     | none => none
   | _ => none
+
+/-- Admit only a full pair footprint in the declared slot area. -/
+def checkSource (f : Clif.Function) : Option (Source f) :=
+  checkSourceWhere (fun _ off size => decide (off + 16 ≤ size ∧ off < 4096)) f
+
+/-- A plain `notrap` access starts immediately beyond the whole slot area. This is
+separate from normal-return admission; the final checker must establish source stuckness. -/
+def checkPastSlots (f : Clif.Function) : Option (Source f) :=
+  checkSourceWhere (fun g off size => decide (g.act ≠ .verify ∧ off = size ∧ off < 4096)) f
 
 /-- Enough source execution to bind both the data result and its live memory to the pair. -/
 def SourceEffect (act : Action) (a : Nat) (m : Clif.Mem) (x : BitVec 128) : Clif.Outcome → Prop

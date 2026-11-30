@@ -484,7 +484,7 @@ class StockIntegrationTests(unittest.TestCase):
                     self.assertTrue(f["proved"]["honest"], f)
 
     def test_proved_settings_native_i128_stack_pairs_match_stock(self):
-        cases = {"isa/aarch64/stack.clif": (7, 9, 10, 12),
+        cases = {"isa/aarch64/stack.clif": range(7, 13),
                  "runtests/i128-load-store.clif": (0, 1, 2, 3, 4)}
         with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
             for i, (path, positions) in enumerate(cases.items()):

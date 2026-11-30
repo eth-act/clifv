@@ -619,6 +619,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let wideUnaryTheorem := "E2E.I128WideUnary.backend_correct_i128_wide_unary"
   let stackTheorem := "E2E.I128Stack.backend_correct_i128_stack"
   let stackPairTheorem := "E2E.I128StackTrap.backend_correct_i128_stack_trap"
+  let stuckStackTheorem := "E2E.I128Stack.backend_correct_i128_stack_stuck"
   let nativeLeaves := if !o.deadCleanup || mid.isSome ||
       !proved.any (fun c => !c.preserveFramePointers) then [] else
     source.funcs.filterMap fun p => do
@@ -656,6 +657,8 @@ def runCore (input output : String) (o : Opts) (src : String)
           (E2E.I128Stack.checkSource f).isSome then some stackTheorem
       else if proved.any (fun c => !c.probestack && !c.unwind) &&
           (E2E.I128StackTrap.checkSource f).isSome then some stackPairTheorem
+      else if proved.any (fun c => !c.probestack && !c.unwind) &&
+          (E2E.I128Stack.checkPastSlots f).isSome then some stuckStackTheorem
       else none
       let g ← (pfc.funcs.find? (·.name == p.name)).bind (·.func.toOption)
       guard (I128Native.abiAgrees f g)
@@ -732,16 +735,21 @@ def runCore (input output : String) (o : Opts) (src : String)
           let n := a.name
           let nativeStack := special.any fun (name, thm) => name == n && thm == stackTheorem
           let stackPair := special.any fun (name, thm) => name == n && thm == stackPairTheorem
-          guard (nativeStack || stackPair || (rs0.any (·.1 == n) && !special.any (·.1 == n)))
+          let stuckStack := special.any fun (name, thm) => name == n && thm == stuckStackTheorem
+          guard (nativeStack || stackPair || stuckStack ||
+            (rs0.any (·.1 == n) && !special.any (·.1 == n)))
           guard (!fa.unverified.any (·.1 == n) && !fa.unvalidated.any (·.1 == n))
           let f ← (source.funcs.find? (·.name == n)).bind (·.func.toOption)
           let (vcp, rf, original, _) ← allocRecord n
-          let (af, asm, thm) ← if nativeStack || stackPair then do
+          let (af, asm, thm) ← if nativeStack || stackPair || stuckStack then do
             let af := { original with probes := false }
             let asm ← (emitFunc a.k af).toOption
             if stackPair then
               let _ ← E2E.I128StackTrap.check f af.frameSize asm
               pure (af, asm, stackPairTheorem)
+            else if stuckStack then
+              let _ ← E2E.I128Stack.checkPastSlotsArtifact f af.frameSize asm
+              pure (af, asm, stuckStackTheorem)
             else
               let _ ← E2E.I128Stack.check f af.frameSize asm
               pure (af, asm, stackTheorem)

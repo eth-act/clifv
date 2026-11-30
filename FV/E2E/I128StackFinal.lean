@@ -5,8 +5,8 @@ import FV.E2E.I128StackMachine
 
 The driver provides the artifact emitted from its native allocator. The checker ties the
 original CLIF to the exact saved frame, pair access and returned ABI registers, not to a
-legalized surrogate. It rejects any access whose full 16-byte footprint would overlap the
-saved frame record. A stack access whose source flags allow a trap is not admitted here.
+legalized surrogate. Normal-return admission rejects overlap with the saved record; the
+separate stuck-source checker handles accesses for which CLIF has no defined behavior.
 -/
 
 namespace E2E.I128Stack
@@ -57,6 +57,34 @@ def check (f : Clif.Function) (size : Nat) (fa : FnAsm) : Option (Checked f fa) 
     | .error _ => none
   else none
 
+structure PastSlots (f : Clif.Function) (size : Nat) (fa : FnAsm) where
+  source : Source f
+  offset : source.offset = size
+  body : Body source.shape.act
+  label : Lbl
+  lines : fa.lines.toList = .label label :: ProbeOff.leafLines size (body.code size)
+  bin : FnBin
+  layout : fa.layout = .ok bin
+  relocs : bin.relocs = []
+  traps : bin.traps = []
+
+def checkPastSlotsArtifact (f : Clif.Function) (size : Nat) (fa : FnAsm) :
+    Option (PastSlots f size fa) := do
+  let g ← checkPastSlots f
+  let .label label :: _ := fa.lines.toList | none
+  let start := 1 + (prologueLines [] size .off).length
+  let r ← addressReg (← fa.lines[start]?)
+  let body ← bodyCandidate g.shape.act r fa start
+  if h : g.offset = size ∧ size < 4096 ∧ size % 16 = 0 ∧
+      fa.lines.toList = .label label :: ProbeOff.leafLines size (body.code size) then
+    match he : fa.layout with
+    | .ok bin =>
+      if ht : bin.relocs = [] ∧ bin.traps = [] then
+        some ⟨g, h.1, body, label, h.2.2.2, bin, he, ht.1, ht.2⟩
+      else none
+    | .error _ => none
+  else none
+
 /-- The ABI uses a pair for a native i128 result, and x0's low byte for a comparison result. -/
 def retVals (a : Action) (s : Arm.ArmState) : List Clif.Val :=
   match a with
@@ -70,6 +98,60 @@ def Refines (act : Action) (fb : FnBin) (base ra : BitVec 64)
       MemAgree cm (runX step n s)
   | .trapped c => ∃ n, TrapAt fb base c (runX step n s)
   | .stuck _ | .outOfFuel => True
+
+/-- The regular ABI memory relation rules out a live CLIF allocation at this
+checked address. Thus the `notrap` access cannot return or trap in CLIF. The
+refinement makes no target-execution guarantee for a stuck source. -/
+theorem backend_correct_i128_stack_stuck {f : Clif.Function} {size : Nat} {fa : FnAsm}
+    (q : PastSlots f size fa) {X : ExtSem} {H : ArmHooks}
+    {env : Clif.Env} {p : Clif.Program} {base ra : BitVec 64}
+    {s : Arm.ArmState} {cs : Clif.State} {syms : String → Option Nat}
+    (hroom : size + 16 ≤ (spOf s).toNat)
+    (hentry : ClifEntry f (q.source.shape.act.args (word s)) cs)
+    (hslots : SlotRel f (spOf s - 16#64 - BitVec.ofNat 64 size).toNat cs.frame.slots)
+    (hmem : MemRel (ProbeOff.FrameRecord s) syms cs.mem s) (fuel : Nat) :
+    Refines q.source.shape.act q.bin base ra (ArmStepX X H fa) s (Clif.runLoop env p fuel cs) := by
+  let A := (spOf s).toNat - 16
+  have hmax := (spOf s).isLt
+  have hA : A < 2 ^ 64 := by dsimp [A]; omega
+  have ha : BitVec.ofNat 64 A = spOf s - 16#64 := by
+    apply BitVec.toNat_inj.mp
+    have h := ProbeOff.bodySp_toNat (size := 0) (s := s) (by omega)
+    simpa [A, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hA] using h.symm
+  have invalid (h : cs.mem.valid A 16 = true) : False := by
+    apply (hmem.valid A 16 h).2 0 (by decide)
+    simpa only [Nat.add_zero] using
+      (show ProbeOff.FrameRecord s (BitVec.ofNat 64 A) from ⟨0, by decide, by simpa using ha⟩)
+  have place (b : Nat) (hb : cs.frame.slots.lookup q.source.shape.slot = some b) :
+      b + q.source.shape.disp = A := by
+    obtain ⟨off, ho, e⟩ := hslots q.source.shape.slot b hb
+    rw [q.source.layout] at ho
+    cases ho
+    rw [e, ProbeOff.bodySp_toNat hroom, Nat.add_assoc]
+    change (spOf s).toNat - 16 - size + q.source.offset = A
+    rw [q.offset]
+    dsimp [A]
+    omega
+  have src := q.source.run (env := env) (p := p) hentry place hA fuel
+  cases he : Clif.runLoop env p fuel cs with
+  | outOfFuel | stuck => trivial
+  | trapped c => rw [he] at src; exact False.elim src
+  | returned vs m =>
+    rw [he] at src
+    exfalso
+    cases hk : q.source.shape.act with
+    | load =>
+      simp only [SourceEffect, hk] at src
+      obtain ⟨_, h, _⟩ := src
+      unfold Clif.Mem.load at h
+      obtain ⟨_, hv, _⟩ := res_bind_eq_ok h
+      exact invalid (checkAccess_ok hv)
+    | store | verify =>
+      simp only [SourceEffect, hk] at src
+      obtain ⟨_, h, _⟩ := src
+      unfold Clif.Mem.store at h
+      obtain ⟨_, hv, _⟩ := res_bind_eq_ok h
+      exact invalid (checkAccess_ok hv)
 
 private theorem after_prologue {F : BitVec 64 → Prop} {syms} {m : Clif.Mem}
     {s u : Arm.ArmState} (hm : MemRel F syms m s) (h : ∀ a, ¬ F a → u.mem a = s.mem a) :
