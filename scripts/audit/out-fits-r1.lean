@@ -15,15 +15,15 @@ import FVTest.Link.OutFitsR1RealWitness
 -- witnesses.
 
 -- The contracts at the restricted environment.
-#print axioms E2E.LinkSys.invokedA_of_frame
-#print axioms E2E.LinkSys.onlyFn_returned
-#print axioms E2E.LinkSys.xCallsOk_only
-#print axioms E2E.LinkSys.xCallsIndOk_only
-#print axioms E2E.LinkSys.regCompatInd_only
-#print axioms E2E.LinkSys.callLg_only
-#print axioms E2E.LinkSys.xni_mono
-#print axioms E2E.LinkSys.locsOf_of_abiMatch
-#print axioms E2E.LinkSys.argsAt_of_locs
+#print axioms E2E.invokedA_of_frame
+#print axioms E2E.onlyFn_returned
+#print axioms E2E.xCallsOk_only
+#print axioms E2E.xCallsIndOk_only
+#print axioms E2E.regCompatInd_only
+#print axioms E2E.callLg_only
+#print axioms E2E.xni_mono
+#print axioms E2E.locsOf_of_abiMatch
+#print axioms E2E.argsAt_of_locs
 
 -- `OkTRI`: the call contracts per invoked extern, the run at `env.only`, the program theorems.
 #print axioms E2E.LinkSys.xCallsOkTRI
