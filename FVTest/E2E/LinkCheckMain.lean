@@ -18,7 +18,9 @@ import FVTest.E2E.TypedRouteChoice
 import FV.Link.ConstPhiCompile
 import FV.E2E.StaticShare
 import FV.E2E.StaticShareR
+import FV.E2E.StaticShareRI
 import FV.E2E.MidValExecProvenR
+import FV.E2E.MidValExecProvenRI
 import FV.Front.BundleFast
 import FV.E2E.ReturnPinCheckIdx
 import FV.Link.MidPair
@@ -92,6 +94,7 @@ def pruneRun (I0 : LinkInput) (dataSyms : List String) (c : Cand) (prune : Bool)
     (hoist : Std.HashMap String Clif.Function) : IO PruneRun := do
   let typed := c.checker != .integer
   let typedS := c.checker == .typedStock
+  let typedSI := c.checker == .typedStockI
   let mut keep := c.R0
   let mut dropped : List (String × List String) := []
   let mut d : List (String × List String) := []
@@ -122,7 +125,7 @@ def pruneRun (I0 : LinkInput) (dataSyms : List String) (c : Cand) (prune : Bool)
     -- the program's scans per call site indexed (#1062: `linkChksWithI_of`, `linkChksWithTI_of`,
     -- `linkChksWithTSXR_of`)
     let X := LinkIdx.of P C.ents
-    let SI := if typedS then sigIdx P C.S else {}
+    let SI := if typedS || typedSI then sigIdx P C.S else {}
     let returnPins := ReturnPinCtx.of I keep
     -- the return-pin sites tested against the entries they may enter, indexed by GOT name and
     -- parameter types (`returnPinsIdx_eq`: the same value as `returnPinsWith`, #1108; ruint:
@@ -133,12 +136,14 @@ def pruneRun (I0 : LinkInput) (dataSyms : List String) (c : Cand) (prune : Bool)
     -- program may have float uses/defs, `linkChksWithT_of`) and `calleeInt` with `C`'s declared
     -- names and indirect-call flag (`calleeWithB_eq`); typed Stock (`okRWithTSR`, #742, #753):
     -- the class-aware call-site checks with a `blr` site checked for its shape and the return
-    -- classes `linkChksWithTSXR` (`linkChksWithTSXR_of`), no `calleeInt`
-    let tyChk := fun (g : Clif.Function) => if typed && !typedS then
+    -- classes `linkChksWithTSXR` (`linkChksWithTSXR_of`), no `calleeInt`; typed Stock over the
+    -- invoked externs (`okRWithTSRI`, #1086): `linkChksWithTSXRI` (`linkChksWithTSXRI_of`)
+    let tyChk := fun (g : Clif.Function) => if typed && !typedS && !typedSI then
         [("calleeInt", !calleeWithB (fun n => C.callees.contains n) C.anyInd C.S g || g.sig.returns.all (·.ty.isInt))]
       else []
     let lc := fun (e : Clif.Function × Except String Art) =>
-      if typedS then linkChksWithTSXR C X SI e.1 e.2
+      if typedSI then linkChksWithTSXRI C X SI e.1 e.2
+      else if typedS then linkChksWithTSXR C X SI e.1 e.2
       else if typed then linkChksWithTI C X P e.1 e.2 else linkChksWithI C X P e.1 e.2 ++ [("returnPins", returnPinsIdx returnPins returnPinsY e.1)]
     let fs := (keep.zip (Link.parMap (fun e => bad ((statM[e.1.name]?).getD [] ++ lc e ++ tyChk e.1 ++ hoistChk e.1)) keep)).filterMap fun (e, b) =>
       match b with
@@ -375,17 +380,28 @@ def main (args : List String) : IO UInt32 := do
       (if bytesS then some (withMid ⟨.typedStock, R0S, statS, nameS⟩) else none,
         s!"  typed checks: {if failI.isEmpty then s!"the integer checker fails for {failLinkI.length} function(s) or the program (#753); the typed Stock checker on the Stock route's results (okRWithTSR's) is a candidate" else s!"{fixedS} of the {failI.length} function(s) failing the integer validators pass the typed ones on the Stock route's results (okRWithTSR's)"}{if nRe == 0 then "" else s!", {nRe} function(s) on the typed route with the same bytes (#1040)"}{if bytesS then "" else "; the executable does not hold those results' code (artB), so this checker is not a candidate"}")
     | none => (none, "")
+  -- #1086: the typed Stock checker over the invoked externs (`okRWithTSRI`) on the same results,
+  -- its static checks `staticChksWithTSR`'s with the indirect-call signatures as the typed scope
+  -- asks (`withTSRIOfTSR`, `staticChksWithTSRI_eq_set`); a candidate after `okRWithTSR`'s, so it
+  -- is chosen only where it keeps more functions (theorem `…_provenTSRI`)
+  let candSI : Option Cand := match stockTS with
+    | some (R0S, nameS, statS, _, _, true) =>
+      some (withMid ⟨.typedStockI, R0S,
+        (statS.zip R0S).map fun ((n, l), e) => (n, withTSRIOfTSR e.1 l), nameS⟩)
+    | _ => none
   if src0.isSome then
     IO.println s!"  mid-end validator: {nSrc} function(s) compiled from Cranelift's optimised dumps (src_dump: the unoptimised one); the pair fails for {(midStat.toList.filter (!·.2)).length} (Link.midPairB and the hoisting mode's Link.hoistCopy reject it); Link.hoistCopy accepts {hoistM.size} that Link.midPairB rejects (their copy's global values checked at the image's symbol table)"
   for n in [noteS, noteT] do
     if !n.isEmpty then IO.println n
-  -- #1164: the checker is the candidate whose `--prune` program is the largest (ties: typed Stock,
-  -- typed, integer), each candidate decided completely by `pruneRun`. One binary theorem is about
-  -- one checker's results, so the program is checked by one checker; this only chooses which.
-  -- A candidate whose validators alone leave fewer functions (`staticBound`, or the typed probe's
-  -- bound) than the best found cannot win and is not run.
+  -- #1164: the checker is the candidate whose `--prune` program is the largest (ties: typed Stock
+  -- `okRWithTSR`, typed Stock `okRWithTSRI`, typed, integer), each candidate decided completely
+  -- by `pruneRun`. One binary theorem is about one checker's results, so the program is checked
+  -- by one checker; this only chooses which. A candidate whose validators alone leave fewer
+  -- functions (`staticBound`, or the typed probe's bound) than the best found cannot win and is
+  -- not run.
   let entries : List (FVTest.E2E.BinVerdict.Checker × Option Nat × Thunk Cand) :=
     (candS.map fun c => (c.checker, none, Thunk.pure c)).toList ++
+      (candSI.map fun c => (c.checker, none, Thunk.pure c)).toList ++
       (lazyT.map fun (b, t) => (.typed, some b, t)).toList ++ [(.integer, none, Thunk.pure cI)]
   let nF := I0.funcs.length
   IO.println s!"  static checks done in {(← IO.monoMsNow) - t0} ms"
@@ -394,7 +410,7 @@ def main (args : List String) : IO UInt32 := do
         | some r => pure r
         | none => pruneRun I0 dataSyms t.get o.prune hoistM)
     | _ => do
-      IO.println s!"  checker candidates (#1164: the one whose --prune program is the largest; ties: typed Stock, typed, integer):"
+      IO.println s!"  checker candidates (#1164: the one whose --prune program is the largest; ties: typed Stock (okRWithTSR), typed Stock (okRWithTSRI), typed, integer):"
       let ranked := (entries.zipIdx.map fun ((ch, b, t), i) =>
           ((b.getD (staticBound t.get.R0 t.get.stat)), i, ch, b, t)).mergeSort
         fun x y => x.1 > y.1 || (x.1 == y.1 && x.2.1 ≤ y.2.1)
@@ -428,7 +444,7 @@ def main (args : List String) : IO UInt32 := do
       | some (_, _, c, run) => pure (c, run)
       | none => do pure (cI, ← pruneRun I0 dataSyms cI o.prune hoistM)
   let typed := cand.checker != .integer
-  let typedS := cand.checker == .typedStock
+  let typedS := cand.checker == .typedStock || cand.checker == .typedStockI
   let R0 := cand.R0
   let lowerNameS := cand.lowerName
   let nStat := (cand.stat.filter fun e => !(bad e.2).isEmpty).length
@@ -702,10 +718,11 @@ def main (args : List String) : IO UInt32 := do
     let stackAll := Pk.funcs.all fun g => (stackOf g).isSome
     let stackS := if stackAll then some (Pk.funcs.foldl (fun x g => max x ((stackOf g).getD 0)) 0)
       else none
-    -- typed Stock: the checker is `okRWithTSR` (#753 R4), so its proofs are the `R` ones (`tsr`)
+    -- typed Stock: the checker is `okRWithTSR` (#753 R4), so its proofs are the `R` ones (`tsr`);
+    -- or `okRWithTSRI` (#1086), the `RI` ones (`tsri`)
     let proofFiles := if typed then
         FVTest.E2E.TypedLinkProofWith.leanFilesTypedWith
-          (if typedS then lowerNameS else "Backend.lowerFunction") I' (funcs.map (·.2)) entries out o.module exe o.deadCleanup noTls stackS stackGood bg (lowerImport := "FV.Backend.Lowering.StockVoidCallNI") (tsr := typedS)
+          (if typedS then lowerNameS else "Backend.lowerFunction") I' (funcs.map (·.2)) entries out o.module exe o.deadCleanup noTls stackS stackGood bg (lowerImport := "FV.Backend.Lowering.StockVoidCallNI") (tsr := cand.checker == .typedStock) (tsri := cand.checker == .typedStockI)
       else FVTest.E2E.ReturnPinLinkProofWith.leanFilesReturnPinWith lowerName I' (funcs.map (·.2)) entries out o.module exe o.deadCleanup noTls stackS stackGood bg (lowerImport := "FV.Backend.Lowering.StockVoidCallNI")
     for (p, t) in proofFiles do
       if let some pd := (p : System.FilePath).parent then IO.FS.createDirAll pd

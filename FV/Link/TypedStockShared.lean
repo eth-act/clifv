@@ -272,7 +272,7 @@ theorem stockRes_eq (lower : ProductionLowering) (S : LinkSpec) :
 /-- **`attemptT` from the Stock route's results `R`** (`attemptTFrom_eq`): `attemptTFast` with
 `R` for the pipeline's. -/
 def attemptTFrom (SP : LinkSpec) (file0 : ByteArray) (R : Res) : Except String ByteArray :=
-  if okRWithTSR (productionStage true) (SP.input0.withDepth R) R then
+  if okRWithTSRI (productionStage true) (SP.input0.withDepth R) R then
     leanLinkWithResults SP file0 (fun _ => R)
   else .error SemanticCompilerWith.outOkTSMsg
 
@@ -330,11 +330,9 @@ theorem stockFails_isEmpty (SP : LinkSpec) (R : Res) :
     globalChksWith_of, parMap_eq, isEmpty_append', isEmpty_ite_singleton, failsFilter_isEmpty,
     failNames_isEmpty]
 
-/-- **The failing checks of `attemptTFrom` with the register-guarded calls** (#753): `stockFails`
-with the checks of `okRWithTSR` (`okRWithTSRFast`'s form: `staticChksWithTSR`,
-`linkChksWithTSXR`). `stockFailsR_isEmpty`: empty exactly when they hold, so `lean-link`
-decides `attemptTFrom` and reports its failures from one evaluation of the checks
-(`attemptTFrom_stockFails`). -/
+/-- **The failing checks of `okRWithTSR`** (#753; `attemptTFrom`'s checks until #1086, now
+`stockFailsRI`'s): `stockFails` with the checks of `okRWithTSR` (`okRWithTSRFast`'s form:
+`staticChksWithTSR`, `linkChksWithTSXR`). `stockFailsR_isEmpty`: empty exactly when they hold. -/
 def stockFailsR (SP : LinkSpec) (R : Res) : List (String × List String) :=
   let I := SP.input0.withDepth R
   let P := progOf R
@@ -353,12 +351,33 @@ theorem stockFailsR_isEmpty (SP : LinkSpec) (R : Res) :
     globalChksWith_of, parMap_eq, isEmpty_append', isEmpty_ite_singleton, failsFilter_isEmpty,
     failNames_isEmpty]
 
-/-- **`attemptTFrom` from its failing checks** (`stockFailsR_isEmpty`; #753: it was `stockFails`,
-the failures of `okRWithTS`, whose emptiness is no longer `attemptTFrom`'s test:
-`FVTest/Link/CallRegsR4Witness.lean`). -/
+/-- **The failing checks of `attemptTFrom` over the invoked externs** (#1086): `stockFailsR` with
+the checks of `okRWithTSRI` (`okRWithTSRIFast`'s form: `staticChksWithTSRI`, `linkChksWithTSXRI`).
+`stockFailsRI_isEmpty`: empty exactly when they hold. -/
+def stockFailsRI (SP : LinkSpec) (R : Res) : List (String × List String) :=
+  let I := SP.input0.withDepth R
+  let P := progOf R
+  let T := tabOf R
+  let C := LinkCtx.of I P T
+  let X := LinkIdx.of P C.ents
+  let SI := sigIdx P C.S
+  let gl := failNames (globalChksWith C I P T)
+  let rs := parMap (fun e => (e.1.name, failNames (staticChksWithTSRI (productionStage true) I e.1 e.2 ++
+      linkChksWithTSXRI C X SI e.1 e.2))) R
+  (if gl.isEmpty then [] else [("<global>", gl)]) ++ rs.filter (!·.2.isEmpty)
+
+theorem stockFailsRI_isEmpty (SP : LinkSpec) (R : Res) :
+    (stockFailsRI SP R).isEmpty = okRWithTSRI (productionStage true) (SP.input0.withDepth R) R := by
+  simp only [stockFailsRI, okRWithTSRI, chksWithTSRI, linkChksWithTSXRI_of,
+    globalChksWith_of, parMap_eq, isEmpty_append', isEmpty_ite_singleton, failsFilter_isEmpty,
+    failNames_isEmpty]
+
+/-- **`attemptTFrom` from its failing checks** (`stockFailsRI_isEmpty`; #1086: it was
+`stockFailsR`, the failures of `okRWithTSR`, whose emptiness is no longer `attemptTFrom`'s test,
+`FVTest/Link/OutFitsR1Witness.lean`; #753: before that `stockFails`). -/
 theorem attemptTFrom_stockFails (SP : LinkSpec) (file0 : ByteArray) (R : Res) :
-    attemptTFrom SP file0 R = if (stockFailsR SP R).isEmpty then leanLinkWithResults SP file0 (fun _ => R)
+    attemptTFrom SP file0 R = if (stockFailsRI SP R).isEmpty then leanLinkWithResults SP file0 (fun _ => R)
       else .error SemanticCompilerWith.outOkTSMsg := by
-  rw [attemptTFrom, stockFailsR_isEmpty]
+  rw [attemptTFrom, stockFailsRI_isEmpty]
 
 end Link.TypedStockShared
