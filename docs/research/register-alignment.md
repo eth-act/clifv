@@ -100,7 +100,8 @@ scripts/lean-backend-stock-numbering.py INPUT.clif OUTPUT.o [ordinary backend op
 `CLIFV_ALIGNMENT_BACKEND`, `CLIFV_ALIGNMENT_TRACER` and
 `CLIFV_ALIGNMENT_ORACLE` optionally select executables; otherwise the repository
 builds are used. `LEAN_BACKEND` selects the wrapper in filetest/encoder scripts.
-For the stock comparison, use the existing `--lean-compiler` option to select it.
+For the stock comparison, use `--proved-compiler` to select the wrapper; it forwards the
+proved `--settings` request without adding an allocator override.
 The lowerer and normal CLI defaults remain unchanged.
 
 The focused and complete archived-artifact probes are

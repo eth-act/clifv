@@ -21,49 +21,32 @@ def with_flag(request, key, name, value):
 
 
 def fake_compiler(argv, directory, name, env):
-    """Both lean-backend modes, accepting the request and compiling function `f`."""
-    stock = "--stock-config" in argv
-    config = Path(argv[argv.index("--stock-config" if stock else "--settings") + 1])
-    receipt = Path(argv[argv.index("--config-receipt" if stock else "--settings-receipt") + 1])
-    data = {"schema": 1, "request": json.loads(config.read_text()), "configuration_accepted": True}
-    data.update({"function_rejections": {}} if stock else
-                {"mode": "proved", "functions": {"f": {"compiled": True, "backend_correct": True}}})
+    """Accept the settings request and report a proved verdict for `f`."""
+    config = Path(argv[argv.index("--settings") + 1])
+    receipt = Path(argv[argv.index("--settings-receipt") + 1])
+    data = {"schema": 1, "request": json.loads(config.read_text()), "configuration_accepted": True,
+            "mode": "proved", "functions": {"f": {"compiled": True, "backend_correct": True}}}
     receipt.write_text(json.dumps(data))
     return {"exit": 0, "argv": [str(arg) for arg in argv]}
 
 
 class ContractTests(unittest.TestCase):
-    def test_extra_compiler_arguments_are_recorded_without_changing_request(self):
-        variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
-                   "isa_index": 0, "command_index": 0}
-        with tempfile.TemporaryDirectory() as tmp, patch.object(COMPARE, "command", fake_compiler), \
-                patch.object(COMPARE, "LEAN_BINARY", Path("/development/compiler")), \
-                patch.object(COMPARE, "LEAN_COMPILER_ARGS", ["--no-dead-cleanup"]), \
-                patch.object(COMPARE, "PROVED_BINARY", Path("/proved/lean-backend")):
-            _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
-            self.assertIn("--no-dead-cleanup", contract["command"]["argv"])
-            self.assertEqual(contract["request"], COMPARE.request_for(variant, b"input"))
-            self.assertTrue(contract["contract_verified"])
-            # The proved compiler runs on the same input and settings, without the extra arguments.
-            proved = contract["proved"]
-            self.assertTrue(proved["contract_verified"])
-            self.assertEqual(proved["command"]["argv"][0], "/proved/lean-backend")
-            self.assertIn("--settings", proved["command"]["argv"])
-            self.assertNotIn("--no-dead-cleanup", proved["command"]["argv"])
-            self.assertNotIn("--stock-config", proved["command"]["argv"])
-            self.assertEqual(proved["functions"], {"f": {"compiled": True, "backend_correct": True}})
-
     def test_gate_invokes_only_the_proved_compiler(self):
         variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
                    "isa_index": 0, "command_index": 0}
         with tempfile.TemporaryDirectory() as tmp, patch.object(
-                COMPARE, "command", wraps=fake_compiler) as command:
+                COMPARE, "command", wraps=fake_compiler) as command, patch.object(
+                COMPARE, "PROVED_BINARY", Path("/proved/lean-backend")):
             _, contract = COMPARE.compile_lean(variant, b"input", Path(tmp) / "compile", {})
             self.assertTrue(contract["contract_verified"])
             command.assert_called_once()
-            argv = command.call_args.args[0]
+            argv = contract["command"]["argv"]
+            self.assertEqual(argv[0], "/proved/lean-backend")
             self.assertIn("--settings", argv)
             self.assertNotIn("--stock-config", argv)
+            self.assertNotIn("--config-receipt", argv)
+            self.assertEqual(contract["request"], COMPARE.request_for(variant, b"input"))
+            self.assertEqual(contract["functions"], {"f": {"compiled": True, "backend_correct": True}})
 
     def test_proved_receipt_must_come_from_the_proved_mode(self):
         variant = {"target": "aarch64", "flags": [], "isa_flags": [], "stage": "compile",
@@ -130,11 +113,6 @@ class ContractTests(unittest.TestCase):
         for receipt in ({},{"schema":1,"request":request,"configuration_accepted":False,"error":"unsupported"}):
             self.assertIsNotNone(COMPARE.verify_receipt(request,receipt,b"input"))
 
-    def test_function_rejections_must_be_a_name_to_reason_map(self):
-        self.assertEqual(COMPARE.function_rejections({"function_rejections":{"f":"has_lse=true"}}),{"f":"has_lse=true"})
-        for receipt in ({},{"function_rejections":None},{"function_rejections":["f"]},{"function_rejections":{"f":1}}):
-            self.assertIsNone(COMPARE.function_rejections(receipt))
-
     def test_function_stock_signed_is_a_setting_gap(self):
         words = lambda *ws: b"".join(w.to_bytes(4, "little") for w in ws)
         signs = {"isa_flags":[{"name":"sign_return_address","value":"true"}]}
@@ -171,37 +149,41 @@ class StockIntegrationTests(unittest.TestCase):
         subprocess.run([self.exporter,COMPARE.SUITE/file,directory,COMPARE.TARGET,"--all-stages"],
             check=True,capture_output=True,env=self.env)
         return json.loads((directory/"manifest.json").read_text())
-
-    def compile(self, directory, request, source=b"function %leaf(i64) -> i64 {\nblock0(v0: i64):\nreturn v0\n}\n", extra=()):
-        directory.mkdir(parents=True)
-        input_path, config, receipt = directory/"input.clif",directory/"config.json",directory/"receipt.json"
-        input_path.write_bytes(source)
-        config.write_text(json.dumps(request))
-        result = subprocess.run([self.lean,input_path,directory/"program.o","--stock-config",config,
-            "--config-receipt",receipt,"--dump",directory/"dump",*extra],capture_output=True,env=self.env)
-        return result,json.loads(receipt.read_text()) if receipt.exists() else None
-
     def seed(self, directory):
         manifest = self.export("runtests/alias.clif",directory)
         return COMPARE.request_for(manifest["variants"][0],b"")
 
-    def test_settings_are_honored_not_masked(self):
+    def test_removed_config_flags_rejected_without_outputs(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root = Path(temp)
-            base = self.seed(root/"stock")
-            result, receipt = self.compile(root/"leaf",base)
-            self.assertEqual(result.returncode,0,result.stderr)
+            base = self.seed(root / "stock")
+            accepted, receipt = self.proved(root / "settings", base)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
             self.assertTrue(receipt["configuration_accepted"])
-            self.assertEqual((root/"leaf/dump/leaf.bin").read_bytes(),bytes.fromhex("c0035fd6"))
-            self.assertFalse(any(s["name"]==".eh_frame" for s in COMPARE.ELF(root/"leaf/program.o").sections))
-            frame = copy.deepcopy(base)
-            for flag in frame["flags"]:
-                if flag["name"] in ("preserve_frame_pointers","unwind_info"): flag["value"]="true"
-            result, receipt = self.compile(root/"frame",frame)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual(receipt["request"],frame)
-            self.assertGreater(len((root/"frame/dump/leaf.bin").read_bytes()),4)
-            self.assertTrue(any(s["name"]==".eh_frame" for s in COMPARE.ELF(root/"frame/program.o").sections))
+            self.assertTrue(receipt["functions"]["leaf"]["backend_correct"])
+            self.assertTrue((root / "settings/program.o").exists())
+            inputs = [self.lean, root / "settings/input.clif", root / "rejected.o"]
+            for flags in (
+                    ("--stock-config", root / "settings/config.json", "--config-receipt", root / "rejected.json"),
+                    ("--config-receipt", root / "rejected.json", "--settings", root / "settings/config.json",
+                     "--settings-receipt", root / "rejected.json")):
+                with self.subTest(flag=flags[0]):
+                    result = subprocess.run([*inputs, *flags], capture_output=True, env=self.env)
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertFalse((root / "rejected.o").exists())
+                    self.assertFalse((root / "rejected.json").exists())
+
+    def test_unwind_setting_is_honored(self):
+        with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
+            root = Path(temp)
+            base = self.seed(root / "stock")
+            frame = with_flag(with_flag(base, "flags", "preserve_frame_pointers", "true"),
+                              "flags", "unwind_info", "true")
+            result, receipt = self.proved(root / "frame", frame)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(receipt["functions"]["leaf"]["backend_correct"])
+            self.assertGreater(len((root / "frame/dump/leaf.bin").read_bytes()), 4)
+            self.assertTrue(any(s["name"] == ".eh_frame" for s in COMPARE.ELF(root / "frame/program.o").sections))
 
     def test_unknown_missing_duplicate_and_unimplemented_flags_rejected(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
@@ -218,28 +200,11 @@ class StockIntegrationTests(unittest.TestCase):
                 requests.append(request)
             requests.append(with_flag(base,"isa_flags","use_bti","true"))
             for index, request in enumerate(requests):
-                result, receipt = self.compile(root/f"case-{index}",request)
+                result, receipt = self.proved(root/f"case-{index}",request)
                 self.assertEqual(result.returncode,3,result.stderr)
                 self.assertFalse(receipt["configuration_accepted"])
+                self.assertEqual(receipt["functions"], {})
                 self.assertFalse((root/f"case-{index}/program.o").exists())
-
-    def test_conflicting_driver_options_rejected_before_acceptance(self):
-        with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
-            root=Path(temp);base=self.seed(root/"stock")
-            result,receipt=self.compile(root/"override",base,extra=("--opt",))
-            self.assertEqual(result.returncode,2)
-            self.assertIsNone(receipt)
-
-    def test_non_pic_far_symbol_is_explicit_function_gap(self):
-        with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
-            root=Path(temp);base=self.seed(root/"stock")
-            source=b"function %far() -> i64 {\nfn0 = %external () -> i64\nblock0:\nv0 = call fn0()\nreturn v0\n}\n"
-            result,receipt=self.compile(root/"far",base,source)
-            self.assertEqual(result.returncode,0,result.stderr)
-            self.assertTrue(receipt["configuration_accepted"])
-            self.assertIn(b"is_pic=false",result.stderr)
-            self.assertIn("is_pic=false",receipt["function_rejections"]["far"])
-            self.assertFalse((root/"far/dump/far.bin").exists())
 
     def test_settings_accepted_only_for_functions_they_cannot_change(self):
         source=(b"function %leaf(i64) -> i64 {\nblock0(v0: i64):\nreturn v0\n}\n\n"
@@ -267,74 +232,69 @@ class StockIntegrationTests(unittest.TestCase):
                     {"rmw_add","rmw_xchg","cas"}),
             }
             for label,(request,rejected) in cases.items():
-                result,receipt=self.compile(root/label,request,source)
+                result,receipt=self.proved(root/label,request,source)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertTrue(receipt["configuration_accepted"],label)
-                self.assertEqual(set(receipt["function_rejections"]),rejected,label)
+                verdicts = receipt["functions"]
+                self.assertEqual({name for name, verdict in verdicts.items() if "setting_rejection" in verdict},
+                                 rejected, label)
+                self.assertEqual(set(verdicts), set(names))
                 for name in names:
-                    self.assertEqual((root/label/"dump"/f"{name}.bin").exists(),name not in rejected,(label,name))
+                    self.assertTrue(verdicts[name]["compiled"], (label, name, verdicts[name]))
+                    self.assertTrue((root/label/"dump"/f"{name}.bin").exists(), (label, name))
+                    if name in rejected:
+                        self.assertFalse(verdicts[name]["backend_correct"], (label, name))
             framed=with_flag(with_flag(base,"isa_flags","sign_return_address","true"),"flags","preserve_frame_pointers","true")
             signed_all=with_flag(with_flag(base,"isa_flags","sign_return_address","true"),"isa_flags","sign_return_address_all","true")
             for label,request in (("framed",framed),("signed-all",signed_all)):
-                result,receipt=self.compile(root/label,request,source)
+                result,receipt=self.proved(root/label,request,source)
                 self.assertEqual(result.returncode,0,result.stderr)
-                self.assertEqual(set(receipt["function_rejections"]),set(names),label)
+                self.assertEqual(set(receipt["functions"]), set(names), label)
+                for verdict in receipt["functions"].values():
+                    self.assertTrue(verdict["compiled"], verdict)
+                    self.assertFalse(verdict["backend_correct"], verdict)
+                    self.assertIn("sign_return_address=true", verdict["setting_rejection"])
 
     def test_stack_probes_follow_the_settings(self):
         # #1013: stock probes the stack only with enable_probestack (gen_prologue, machinst/abi.rs:2326).
         source=(b"function %big() -> i64 {\nss0 = explicit_slot 100000\nblock0:\nv0 = stack_addr.i64 ss0\nreturn v0\n}\n\n"
                 b"function %mid() -> i64 {\nss0 = explicit_slot 12288\nblock0:\nv0 = stack_addr.i64 ss0\nreturn v0\n}\n\n"
                 b"function %small() -> i64 {\nss0 = explicit_slot 2048\nblock0:\nv0 = stack_addr.i64 ss0\nreturn v0\n}\n")
-        words=lambda *ws: b"".join(w.to_bytes(4,"little") for w in ws)
-        # Stock's bytes of %large, %unrolled and %single_page of isa/aarch64/inline-probestack.clif
-        # (enable_probestack=true, inline, 4 KiB guard): the probe loop, three unrolled probes, none.
-        loop=words(0xa9bf7bfd,0x910003fd,0xd2800010,0x5290d411,0x72a00031,0xd1400610,0xb8306bff,0xab11021f,
-                   0x54ffffac,0x5290d410,0x72a00030,0xcb3063ff,0x910003e0,0x5290d410,0x72a00030,0x8b3063ff,
-                   0xa8c17bfd,0xd65f03c0)
-        unrolled=words(0xa9bf7bfd,0x910003fd,0xd14007ff,0xb80003ff,0xd14007ff,0xb80003ff,0xd14007ff,0xb80003ff,
-                       0x91400fff,0xd1400fff,0x910003e0,0x91400fff,0xa8c17bfd,0xd65f03c0)
-        small=words(0xa9bf7bfd,0x910003fd,0xd12003ff,0x910003e0,0x912003ff,0xa8c17bfd,0xd65f03c0)
-        # Without probes: the seven probe instructions after `stp; mov x29, sp` are absent
-        # (as isa/aarch64/stack.clif %stack_addr_big, enable_probestack=false).
-        bare=lambda code: code[:8]+code[36:]
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
-            root=Path(temp);base=self.seed(root/"stock")
-            flags={f["name"]:f["value"] for f in base["flags"]}
-            self.assertEqual((flags["enable_probestack"],flags["probestack_strategy"],flags["probestack_size_log2"]),
-                             ("false","outline","12"))
-            enabled=with_flag(base,"flags","enable_probestack","true")
-            inline=with_flag(enabled,"flags","probestack_strategy","inline")
-            cases={
-                "off":(base,{},{"big":bare(loop),"mid":bare(unrolled)}),
-                # Stock reads the strategy and the guard size only with enable_probestack.
-                "off-other":(with_flag(with_flag(base,"flags","probestack_strategy","inline"),
-                    "flags","probestack_size_log2","6"),{},{"big":bare(loop),"mid":bare(unrolled)}),
-                "inline":(inline,{},{"big":loop,"mid":unrolled}),
-                # gen_probestack is unimplemented on AArch64: stock compiles no probed function.
-                "outline":(enabled,{"big":"probestack_strategy=outline","mid":"probestack_strategy=outline"},{}),
-                # A 64 KiB guard: no probe below it; Lean has the 4 KiB guard only.
-                "inline-64k":(with_flag(inline,"flags","probestack_size_log2","16"),
-                    {"big":"probestack_size_log2=16"},{"mid":bare(unrolled)}),
+            root = Path(temp)
+            base = self.seed(root / "stock")
+            enabled = with_flag(base, "flags", "enable_probestack", "true")
+            inline = with_flag(enabled, "flags", "probestack_strategy", "inline")
+            cases = {
+                "off": (base, {}),
+                "off-other": (with_flag(with_flag(base, "flags", "probestack_strategy", "inline"),
+                                        "flags", "probestack_size_log2", "6"), {}),
+                "inline": (inline, {}),
+                "outline": (enabled, {"big": "probestack_strategy=outline", "mid": "probestack_strategy=outline"}),
+                "inline-64k": (with_flag(inline, "flags", "probestack_size_log2", "16"),
+                               {"big": "probestack_size_log2=16"}),
             }
-            for label,(request,rejected,expected) in cases.items():
-                result,receipt=self.compile(root/label,request,source)
-                self.assertEqual(result.returncode,0,result.stderr)
-                self.assertTrue(receipt["configuration_accepted"],label)
-                self.assertEqual(set(receipt["function_rejections"]),set(rejected),label)
-                for name,reason in rejected.items():
-                    self.assertIn(reason,receipt["function_rejections"][name],(label,name))
-                    self.assertFalse((root/label/"dump"/f"{name}.bin").exists(),(label,name))
-                for name,code in {**expected,"small":small}.items():
-                    self.assertEqual((root/label/"dump"/f"{name}.bin").read_bytes().hex(),code.hex(),(label,name))
+            for label, (request, rejected) in cases.items():
+                result, receipt = self.proved(root / label, request, source)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(receipt["configuration_accepted"], label)
+                verdicts = receipt["functions"]
+                self.assertEqual(set(verdicts), {"big", "mid", "small"})
+                self.assertEqual({name for name, verdict in verdicts.items() if "setting_rejection" in verdict},
+                                 set(rejected), label)
+                for name, verdict in verdicts.items():
+                    self.assertTrue(verdict["compiled"], (label, name, verdict))
+                    self.assertTrue((root / label / "dump" / f"{name}.bin").exists(), (label, name))
+                    if name in rejected:
+                        self.assertFalse(verdict["backend_correct"], (label, name))
+                        self.assertIn(rejected[name], verdict["setting_rejection"], (label, name))
 
     def test_stock_probe_files_exact_outputs(self):
-        # #1013: one file with enable_probestack=true (inline, 4 KiB guard), and the functions of
-        # isa/aarch64/stack.clif (enable_probestack=false) whose frames stock would otherwise probe.
         with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
             row=COMPARE.one(COMPARE.SUITE/"isa/aarch64/inline-probestack.clif",Path(temp)/"on",self.env,self.exporter,True)
-            self.assertTrue(row["all_declared_aarch64_code_artifacts_identical"])
             self.assertEqual([r["name"] for r in row["variants"][0]["functions_compared"]],
                              ["%single_page","%unrolled","%large"])
+            self.assertTrue(row["all_declared_aarch64_code_artifacts_identical"])
             row=COMPARE.one(COMPARE.SUITE/"isa/aarch64/stack.clif",Path(temp)/"off",self.env,self.exporter,True)
             status={r["name"]:r["status"] for r in row["variants"][0]["functions_compared"]}
             for name in ("%stack_addr_big","%stack_load_big","%stack_store_big","%i128_stack_store_big","%i128_stack_load_big"):
@@ -344,6 +304,7 @@ class StockIntegrationTests(unittest.TestCase):
         directory.mkdir(parents=True)
         input_path, config, receipt = directory/"input.clif",directory/"config.json",directory/"receipt.json"
         input_path.write_bytes(source)
+        request = {**request, "input_sha256": COMPARE.digest(source)}
         config.write_text(json.dumps(request))
         result = subprocess.run([self.lean,input_path,directory/"program.o","--settings",config,
             "--settings-receipt",receipt,"--dump",directory/"dump",*extra],capture_output=True,env=self.env)
@@ -363,7 +324,8 @@ class StockIntegrationTests(unittest.TestCase):
             # depend on it).
             result,receipt=self.proved(root/"default",base,source)
             self.assertEqual(result.returncode,0,result.stderr)
-            self.assertEqual((receipt["mode"],receipt["request"],receipt["configuration_accepted"]),("proved",base,True))
+            self.assertEqual((receipt["mode"], receipt["request"], receipt["configuration_accepted"]),
+                             ("proved", {**base, "input_sha256": COMPARE.digest(source)}, True))
             functions=receipt["functions"]
             self.assertEqual((functions["leaf"]["compiled"],functions["leaf"]["backend_correct"]),(True,True))
             self.assertEqual(functions["leaf"]["theorem"],"backend_correct_final_cleanup_leaf")
@@ -626,20 +588,15 @@ class StockIntegrationTests(unittest.TestCase):
                     f = row["variants"][0]["functions_compared"][position]
                     self.assertTrue(f["proved"]["honest"], f)
 
-    def test_proved_mode_rejects_unimplemented_settings_and_driver_overrides(self):
+    def test_proved_mode_rejects_driver_overrides(self):
         with tempfile.TemporaryDirectory(prefix="stock-config-test-") as temp:
             root=Path(temp);base=self.seed(root/"stock")
-            for index,request in enumerate((with_flag(base,"flags","opt_level","speed"),
-                                            with_flag(base,"isa_flags","use_bti","true"))):
-                result,receipt=self.proved(root/f"case-{index}",request)
-                self.assertEqual(result.returncode,3,result.stderr)
-                self.assertFalse(receipt["configuration_accepted"])
-                self.assertEqual(receipt["functions"],{})
-                self.assertFalse((root/f"case-{index}/program.o").exists())
             for index,extra in enumerate((("--opt",),("--regalloc","spill"),("--personality","p"))):
-                result,receipt=self.proved(root/f"override-{index}",base,extra=extra)
+                directory = root / f"override-{index}"
+                result,receipt=self.proved(directory,base,extra=extra)
                 self.assertEqual(result.returncode,2)
                 self.assertIsNone(receipt)
+                self.assertFalse((directory / "program.o").exists())
 
     def test_stock_compile_assertions_and_exact_outputs(self):
         with tempfile.TemporaryDirectory(prefix="stock-compare-test-") as temp:
@@ -708,7 +665,11 @@ class StockIntegrationTests(unittest.TestCase):
             self.assertEqual(sorted(metas),[0,1])
             self.assertNotEqual((stage/"0.bin").read_bytes(),(stage/"1.bin").read_bytes())
             self.assertEqual([r["index"] for r in variant["functions_compared"]],[0,1])
-            self.assertEqual([c["functions"] for c in variant["lean_compilations"]],[["%f"],["%f"]])
+            compilations = variant["lean_compilations"]
+            self.assertEqual([c["functions"] for c in compilations], [["%f"], ["%f"]])
+            self.assertEqual([c["function_indices"] for c in compilations], [[0], [1]])
+            self.assertNotEqual(compilations[0]["request"]["input_sha256"],
+                                compilations[1]["request"]["input_sha256"])
             inputs=[(root/f"files/isa/aarch64/shift-op/variant-0/compilation-{i}/input.clif").read_text() for i in (0,1)]
             self.assertIn("%f(i64) -> i64",inputs[0])
             self.assertIn("%f(i32) -> i32",inputs[1])
@@ -756,89 +717,6 @@ class StockIntegrationTests(unittest.TestCase):
             manifest=json.loads((root/"out/manifest.json").read_text())
             self.assertTrue(manifest["missing_required_isa"])
             self.assertEqual(manifest["variants"],[])
-
-
-class StockDevelopmentIntegrationTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.compiler = COMPARE.ROOT / ".lake/build/bin/lean-stock-lowering-compare"
-        cls.exporter = COMPARE.ROOT / "tools/prejit-export/target/debug/prejit-export"
-        if not cls.compiler.exists() or not cls.exporter.exists():
-            raise unittest.SkipTest("build the development comparison compiler and exporter")
-        cls.env = dict(os.environ, LEAN_REGALLOC=str(COMPARE.ROOT / "rust/target/release/lean-regalloc"))
-
-    def seed(self, root):
-        subprocess.run([self.exporter, COMPARE.SUITE / "runtests/alias.clif", root / "stock",
-                        COMPARE.TARGET, "--all-stages"], check=True, capture_output=True)
-        return json.loads((root / "stock/manifest.json").read_text())["variants"][0]
-
-    def test_mixed_supported_and_unsupported_functions_keep_exact_receipt_and_object(self):
-        source = (b"function %good(i64) -> i64 {\nblock0(v0: i64):\nreturn v0\n}\n"
-                  b"function %bad(f32) -> f32 {\nblock0(v0: f32):\nreturn v0\n}\n")
-        with tempfile.TemporaryDirectory(prefix="stock-lowering_comparison-test-") as tmp:
-            root = Path(tmp)
-            variant = self.seed(root)
-            with patch.object(COMPARE, "LEAN_BINARY", self.compiler):
-                lean, contract = COMPARE.compile_lean(variant, source, root / "compilation", self.env)
-            self.assertTrue(contract["contract_verified"], contract)
-            self.assertEqual(contract["command"]["argv"][0], str(self.compiler))
-            self.assertEqual(contract["request"]["input_sha256"], COMPARE.digest(source))
-            self.assertTrue((lean / "dump/good.bin").exists())
-            self.assertFalse((lean / "dump/bad.bin").exists())
-            _, code = COMPARE.ELF(lean / "program.o").function("good")
-            self.assertEqual(code, (lean / "dump/good.bin").read_bytes())
-            diagnostics = (root / "compilation/lean.stderr").read_text()
-            self.assertIn("unsupported", diagnostics)
-            self.assertIn("%good: compiled, unverified:", diagnostics)
-
-    def test_repeated_names_retain_compilation_occurrence_indices(self):
-        with tempfile.TemporaryDirectory(prefix="stock-lowering_occurrence-test-") as tmp:
-            with patch.object(COMPARE, "LEAN_BINARY", self.compiler):
-                report = COMPARE.one(COMPARE.SUITE / "isa/aarch64/iabs.clif", Path(tmp),
-                                     self.env, self.exporter, True)
-            variant = report["variants"][0]
-            repeated = [c for c in variant["lean_compilations"] if c["functions"] == ["%f11"]]
-            self.assertEqual([c["function_indices"] for c in repeated], [[10], [11]])
-            self.assertNotEqual(repeated[0]["request"]["input_sha256"],
-                                repeated[1]["request"]["input_sha256"])
-
-    def test_development_compiler_rejects_unsupported_settings_with_receipt(self):
-        with tempfile.TemporaryDirectory(prefix="stock-lowering_comparison-test-") as tmp:
-            root = Path(tmp)
-            variant = copy.deepcopy(self.seed(root))
-            next(f for f in variant["flags"] if f["name"] == "opt_level")["value"] = "speed"
-            with patch.object(COMPARE, "LEAN_BINARY", self.compiler):
-                lean, contract = COMPARE.compile_lean(variant, b"", root / "compilation", self.env)
-            self.assertFalse(contract["contract_verified"])
-            self.assertEqual(contract["command"]["exit"], 3)
-            self.assertEqual(contract["receipt"]["request"], contract["request"])
-            self.assertFalse(contract["receipt"]["configuration_accepted"])
-            self.assertFalse((lean / "program.o").exists())
-
-    def test_extended_demand_recovers_all_twenty_allocator_failures(self):
-        investigation = json.loads((COMPARE.ROOT /
-            "scripts/fixtures/stock-extended-demand.json").read_text())
-        cases = investigation["allocator_cases"]
-        self.assertEqual(len(cases), 20)
-        with tempfile.TemporaryDirectory(prefix="stock-lowering_demand-regression-") as tmp:
-            reports = {}
-            with patch.object(COMPARE, "LEAN_BINARY", self.compiler):
-                for source in sorted({c["test"] for c in cases}):
-                    reports[source] = COMPARE.one(COMPARE.SUITE / source,
-                        Path(tmp), self.env, self.exporter, True)
-            for case in cases:
-                with self.subTest(source=case["test"], variant=case["variant"],
-                                  index=case["index"], name=case["name"]):
-                    variant = next(v for v in reports[case["test"]]["variants"]
-                                   if v["index"] == case["variant"])
-                    function = next(f for f in variant["functions_compared"]
-                                    if f["index"] == case["index"])
-                    self.assertEqual(function["name"], case["name"])
-                    self.assertIn(function["status"],
-                                  ("identical_code_artifact", "different_code_artifact"))
-                    self.assertTrue(function["settings_contract_verified"])
-                    self.assertTrue(function["lean_dump_matches_object_bytes"])
-                    self.assertTrue(function["lean_dump_matches_object_relocations"])
 
 
 if __name__ == "__main__":

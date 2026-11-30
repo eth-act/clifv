@@ -96,6 +96,8 @@ below. Changing how callee saves are stored is not enough for the rest:
   (`cmp x27, w26, uxtw`). Cranelift 0.136.1 fails the compare-and-swap when the
   upper bits of the register holding the expected value are nonzero; Lean fixes
   this upstream bug (commit `482ed62`). This output cannot match without the bug.
+  [Upstream fixed it](https://github.com/bytecodealliance/wasmtime/pull/14712) after the pin;
+  the comparison keeps the supported mismatch visible.
 
 `isa/aarch64/atomic-rmw.clif` `%atomic_rmw_add_i64`:
 

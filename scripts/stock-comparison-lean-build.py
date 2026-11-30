@@ -54,7 +54,7 @@ ARTIFACT, MISSING = "lake-full", "lake-full-missing"
 ASSEMBLE = "Assemble build and executables"  # the job of full-gate.yml that uploads them
 # The executables scripts/stock-compiler-comparison.sh builds (test_stock_comparison_lean_build.py
 # checks the two lists against each other).
-EXES = ["lean-backend", "lean-backend-lowering-trace", "lean-stock-lowering-compare", "lean-stock-lowering-test"]
+EXES = ["lean-backend", "lean-backend-lowering-trace", "lean-stock-lowering-test"]
 EVENTS = {"push", "workflow_dispatch", "schedule"}
 CANDIDATES = 20
 # Measured on a hosted runner (#1020's run 43462386914: 293 modules built, 3,012 s of Lean in
