@@ -143,4 +143,65 @@ theorem lines_fpuStore128 {ctx : FnCtx} {m am : AMode} {pre : List Line}
   rw [h]
   rfl
 
+/-- The normalized physical Q load uses the existing encoder and transfers 16 bytes. -/
+theorem execMInst_qload_unsigned (ctx : FnCtx) (env : Env) {rd rn off : Nat}
+    (hd : rd < 32) (hn : rn < 31) (hmod : off % 16 = 0) (hmax : off / 16 < 4096)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.load .fpuLoad128 (.v rd) (.unsignedOffset (.x rn) off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s + BitVec.ofNat 64 off) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unsigned_imm
+    { size := 0#2, V := 1#1, opc := 3#2, imm12 := BitVec.ofNat 12 (off / 16),
+      Rn := rnum rn, Rt := rnum rd })
+  have ht : (Insn.load .fpuLoad128 (.v rd) (.unsignedOffset (.x rn) off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+      rnum, uField, LoadOp.bytes, hmod, hmax]
+    rfl
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have hoff : (BitVec.ofNat 12 (off / 16)).toNat * 16 = off := by
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmax]
+    omega
+  have he := exec_ldr_q_unsigned (rnum rn) (rnum rd) (BitVec.ofNat 12 (off / 16)) s hb
+  rw [hoff] at he
+  have hl := lines_fpuLoad128 (ctx := ctx) (m := .unsignedOffset (.x rn) off) (pre := []) rfl
+    (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+
+/-- The normalized physical Q store uses the same encoder with the full-width store opcode. -/
+theorem execMInst_qstore_unsigned (ctx : FnCtx) (env : Env) {rd rn off : Nat}
+    (hd : rd < 32) (hn : rn < 31) (hmod : off % 16 = 0) (hmax : off / 16 < 4096)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.store .fpuStore128 (.v rd) (.unsignedOffset (.x rn) off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s + BitVec.ofNat 64 off)
+          (Arm.read_sfp 128 (rnum rd) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unsigned_imm
+    { size := 0#2, V := 1#1, opc := 2#2, imm12 := BitVec.ofNat 12 (off / 16),
+      Rn := rnum rn, Rt := rnum rd })
+  have ht : (Insn.store .fpuStore128 (.v rd) (.unsignedOffset (.x rn) off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+      rnum, uField, StoreOp.bytes, hmod, hmax]
+    rfl
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have hoff : (BitVec.ofNat 12 (off / 16)).toNat * 16 = off := by
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmax]
+    omega
+  have he := exec_str_q_unsigned (rnum rn) (rnum rd) (BitVec.ofNat 12 (off / 16)) s hb
+  rw [hoff] at he
+  have hl := lines_fpuStore128 (ctx := ctx) (m := .unsignedOffset (.x rn) off) (pre := []) rfl
+    (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+
 end Backend.Proof
