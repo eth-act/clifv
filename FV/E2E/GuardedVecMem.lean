@@ -232,4 +232,63 @@ theorem straight_qStore_reg (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx :
   simp [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc,
     Arm.read_sfp, regVal, rnum, Arm.r_of_w_same, Arm.decode_reg_extend, uxtx_shift]
 
+/-- The canonical extended-index Q load agrees with the guarded virtual address computation. -/
+theorem straight_qLoad_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
+    (e : ExtendOp) (he : e = .uxtw ∨ e = .sxtw) (scaled : Bool)
+    (fl : Clif.MemFlags) (b j : CV) (w : Arm.ArmState)
+    (hav : Avoids F 16 (lo64 b + (extendVal e 64 j <<< (if scaled then 4 else 0 : Nat))))
+    (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.load .fpuLoad128 (.vreg d .float)
+      (if scaled then .regScaledExtended (.vreg base .int) (.vreg idx .int) e
+       else .regExtended (.vreg base .int) (.vreg idx .int) e) fl) [b, j] w =
+      some ([Arm.read_mem_bytes 16
+        (lo64 b + (extendVal e 64 j <<< (if scaled then 4 else 0 : Nat))) w], w', .next) ∧
+      SameWorld F w' w := by
+  rcases he with rfl | rfl <;> cases scaled <;> simp only [Bool.false_eq_true, ite_false, ite_true]
+  all_goals
+    refine ss_qLoad rfl rfl (by mr_fin) (by mr_fin) herr (by mr_simp <;> rfl) hav ?_
+    mr_simp
+    have hex (op : ExtendOp) (h : op = .uxtw ∨ op = .sxtw) (sh : Bool) (s : Arm.ArmState) :=
+      execMInst_qload_extended ctx env0 (rd := 0) (rn := 1) (rm := 2)
+        (by decide) (by decide) (by decide) op h sh fl s
+    have huf := hex .uxtw (by decide) false
+    have hut := hex .uxtw (by decide) true
+    have hsf := hex .sxtw (by decide) false
+    have hst := hex .sxtw (by decide) true
+    simp only [Bool.false_eq_true, ite_false, ite_true] at huf hut hsf hst
+    first | rw [huf] | rw [hut] | rw [hsf] | rw [hst]
+    simp (config := {decide := true}) only [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr,
+      Arm.read_pc, Arm.write_pc, Arm.write_sfp, Arm.r_of_w_same, Arm.r_of_w_different, rnum]
+    simp [ext_uxtw _ (by decide : 0 ≤ 32), ext_uxtw _ (by decide : 4 ≤ 32),
+      ext_sxtw _ (by decide : 0 ≤ 32), ext_sxtw _ (by decide : 4 ≤ 32), extendVal, lo64]
+
+/-- The canonical extended-index Q store agrees with the guarded virtual address computation. -/
+theorem straight_qStore_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
+    (e : ExtendOp) (he : e = .uxtw ∨ e = .sxtw) (scaled : Bool)
+    (fl : Clif.MemFlags) (v b j : CV) (w : Arm.ArmState)
+    (hav : Avoids F 16 (lo64 b + (extendVal e 64 j <<< (if scaled then 4 else 0 : Nat))))
+    (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.store .fpuStore128 (.vreg d .float)
+      (if scaled then .regScaledExtended (.vreg base .int) (.vreg idx .int) e
+       else .regExtended (.vreg base .int) (.vreg idx .int) e) fl) [v, b, j] w =
+      some ([], w', .next) ∧ SameWorld F w' (Arm.write_mem_bytes 16
+        (lo64 b + (extendVal e 64 j <<< (if scaled then 4 else 0 : Nat))) v w) := by
+  rcases he with rfl | rfl <;> cases scaled <;> simp only [Bool.false_eq_true, ite_false, ite_true]
+  all_goals
+    refine ss_qStore rfl rfl (by mr_fin) (by mr_fin) (by simp [regVal]; mr_simp) herr (by mr_simp <;> rfl) hav ?_
+    mr_simp
+    have hex (op : ExtendOp) (h : op = .uxtw ∨ op = .sxtw) (sh : Bool) (s : Arm.ArmState) :=
+      execMInst_qstore_extended ctx env0 (rd := 0) (rn := 1) (rm := 2)
+        (by decide) (by decide) (by decide) op h sh fl s
+    have huf := hex .uxtw (by decide) false
+    have hut := hex .uxtw (by decide) true
+    have hsf := hex .sxtw (by decide) false
+    have hst := hex .sxtw (by decide) true
+    simp only [Bool.false_eq_true, ite_false, ite_true] at huf hut hsf hst
+    first | rw [huf] | rw [hut] | rw [hsf] | rw [hst]
+    simp (config := {decide := true}) only [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr,
+      Arm.read_pc, Arm.write_pc, Arm.read_sfp, regVal, Arm.r_of_w_same, Arm.r_of_w_different, rnum]
+    simp [ext_uxtw _ (by decide : 0 ≤ 32), ext_uxtw _ (by decide : 4 ≤ 32),
+      ext_sxtw _ (by decide : 0 ≤ 32), ext_sxtw _ (by decide : 4 ≤ 32), extendVal, lo64]
+
 end Backend.Proof
