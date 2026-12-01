@@ -2,7 +2,7 @@ import FV.Opt.Proof.RuleInfraIcmp
 import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
-import FV.Opt.Proof.RuleIntSplit
+import FV.Opt.Proof.RuleFloatArms
 set_option maxHeartbeats 4000000
 set_option maxRecDepth 8000
 set_option Elab.async false
@@ -18,7 +18,7 @@ local macro "arith_cancel_rule " r:ident : tactic => `(tactic| (
   all_goals try opt_den_subst
   all_goals opt_split_i128
   all_goals opt_split_int
-  all_goals rule_rhs_y [tyInt_ofClif_notInt]
+  rule_scalar_zero_rhs
   all_goals opt_some_subst
   all_goals try opt_den_subst
   all_goals (apply GraphOk.make_val hG (by opt_P); opt_node_x)

@@ -71,13 +71,9 @@ end
 
 theorem scalar_zero_error_elim {ε α : Type} {e : ε} {a : α} {P : Prop}
     (h : (Except.error e : Except ε α) = .ok a) : P := nomatch h
+
 set_option hygiene false in
-macro "rule_auto_scalar_zero " r:ident : tactic => `(tactic| (
-  rule_intro $r
-  rule_no_iflets
-  rule_lhs hG
-  all_goals opt_split_i128
-  all_goals opt_split_int
+macro "rule_scalar_zero_rhs" : tactic => `(tactic| (
   all_goals (
     opt_eval hev [tyInt_ofClif_notInt, tyInt_ofClif_vector, ty_isFloat_vector]
     repeat' (split at hev <;> (try (rename_i hq; opt_split_ite hq <;>
@@ -93,7 +89,16 @@ macro "rule_auto_scalar_zero " r:ident : tactic => `(tactic| (
        obtain ⟨rfl, rfl, rfl⟩ := hev
        simp only [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false, V.value.injEq, reduceCtorEq] at hm
        all_goals subst hm
-       all_goals opt_types))
+       all_goals opt_types))))
+
+set_option hygiene false in
+macro "rule_auto_scalar_zero " r:ident : tactic => `(tactic| (
+  rule_intro $r
+  rule_no_iflets
+  rule_lhs hG
+  all_goals opt_split_i128
+  all_goals opt_split_int
+  rule_scalar_zero_rhs
   all_goals (opt_some_subst; rule_finish_b)))
 
 end Opt.Proof
