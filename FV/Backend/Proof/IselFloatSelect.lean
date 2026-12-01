@@ -482,4 +482,75 @@ theorem condCode_qselect {F : BitVec 64 → Prop} {isem : Sem}
   rw [h, hf.frame hs1 hx, hf.frame hs1 hy]
   simp [upd]
 
+set_option maxHeartbeats 8000000 in
+/-- The pinned `select` root refines CLIF's Q-value choice whenever its
+integer condition compilation satisfies the ordinary `CondCode` contract. -/
+theorem select_q_root_ok {p : Program} (hp : Data p) {F : BitVec 64 → Prop}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program}
+    (hR : Refines F isem) (hQ : QSelectRefines F isem) (hMR : MRStable F MR)
+    {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx true)
+    {ii : Nat} {info : IInfo} {sh : Clif.VShape} {c x y : Nat}
+    (hi : ctx.insts[ii]? = some info) (hic : info.clif = some (.select (.vec sh) c x y))
+    (hw : sh.width = 128) {cfg : Config} (hco : cfg.checkOverlap = false)
+    (hcond : ∀ {n s s' v}, ApplyInternal p (sem ctx) cfg n 123 650 [.value c] s v s' →
+      CondCode F isem ctx s.1 s'.1 v
+        (fun fr b => ∃ cv, fr.regs c = some cv ∧ b = Clif.Sem.truthy cv.bits))
+    {m n : Nat} (hm : 10 ≤ m) (hn : 400 ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {bindings : Interp.Env V} {s1 : LState × Array RuleId} {out : V}
+    (hmatch : (matchRule p (sem ctx) cfg m rule_lower_2267 [.inst ii]).run (st, tr) =
+      .ok (some bindings, s1))
+    (heval : (evalExpr p (sem ctx) cfg n rule_lower_2267.rhs bindings).run s1 =
+      .ok (some out, (st', tr'))) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOk isem MR env cp ctx (.select (.vec sh) c x y) info.results st rss st' ms := by
+  obtain ⟨m', rfl⟩ : ∃ m', m = m' + 10 := ⟨m - 10, by omega⟩
+  obtain ⟨n', rfl⟩ : ∃ n', n = n' + 400 := ⟨n - 400, by omega⟩
+  isel_inv' hp [] at hmatch heval
+  rename_i hins hdd h650 h659
+  obtain ⟨hout⟩ : Nonempty (externCtor ctx T.output _ _ = _) := ⟨‹_›⟩
+  obtain ⟨hva⟩ : Nonempty (externExtract ctx T.value_array_3 _ st = _) := ⟨‹_›⟩
+  rw [hi, Option.some.injEq] at hins
+  subst hins
+  have hdat := hctx.data ii _ _ hi hic
+  rw [← hdd] at hdat
+  have hend : instData f (.select (.vec sh) c x y) (allowQMem := true) =
+      .ok (.data 152 24 [.data 151 65 [], .values [c, x, y]]) := by
+    change (if sh.width == 128 then Except.ok _ else Except.error _) = _
+    rw [hw]
+    rfl
+  rw [hend, Except.ok.injEq, V.data.injEq] at hdat
+  obtain ⟨-, -, hfields⟩ := hdat
+  simp only [List.cons.injEq] at hfields
+  rw [← hfields.2.1, ext_value_array_3] at hva
+  cases hva
+  obtain ⟨tys, htys, hres, -⟩ := hctx.resTys ii _ _ hi hic
+  simp only [Clif.Inst.resultTypes, Option.some.injEq] at htys
+  subst htys
+  rw [hres] at h659
+  simp only [List.map_cons, List.map_nil, List.head?_cons, Option.getD_some, CTy.ofClif] at h659
+  have hC := hcond h650
+  have hw' : sh.laneBits * sh.lanes = 128 := (Nat.mul_comm _ _).trans hw
+  obtain ⟨mf, cond, rx, ry, hflag, hrx, hry, rfl, hs⟩ :=
+    lower_select_okQ hp hco (n := n' + 396) (by omega) hw' hC.shape h659
+  rw [ctor_output'] at hout
+  obtain ⟨rfl, rfl⟩ := hout
+  have hx := hvb x rx hrx
+  have hy := hvb y ry hry
+  rw [hctx.valueReg x rx hrx] at hs
+  rw [hctx.valueReg y ry hry] at hs
+  obtain ⟨hmono, ms, hf, hsem⟩ :=
+    condCode_qselect hR hQ hC hflag (ca := valClassOf ctx x) (cb := valClassOf ctx y) hx hy
+  rw [hs]
+  refine ⟨ms, hf.emitted, _, rfl, lowerInstOk_runs_c hMR hf.mono hf.defs rfl ?_⟩
+  intro fr cm ρ s vals cm' _ hh hdf ho
+  obtain ⟨cv, a, b, hcv, hxa, hyb, rfl, rfl⟩ := evalInst_select_ok ho
+  have hxv := getAs_ok hxa
+  have hyv := getAs_ok hyb
+  obtain ⟨hu, hr⟩ := hsem fr ρ _ hh hdf ⟨cv, hcv, rfl⟩ (by simp [hxv]) (by simp [hyv])
+  exact ⟨rfl, hu, .inl hmono, _, rfl, (hr s).imp fun ρ' _ _ h => by
+    rw [h]
+    unfold Clif.Sem.select
+    split <;> first | exact hh _ _ hxv | exact hh _ _ hyv⟩
+
 end Backend.Proof
