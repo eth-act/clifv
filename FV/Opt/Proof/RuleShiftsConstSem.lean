@@ -47,6 +47,16 @@ theorem shifts_const_amount (t k : Ty) (n : Nat) (hn : n < t.width) :
   simp only [Sem.shiftAmt, BitVec.ofInt_natCast, BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hn hk), Nat.mod_eq_of_lt hn]
 
+/-- Left shifts compose when their effective sum is below the data width. -/
+theorem shifts_const_ishl {t a b : Ty} (x : BitVec t.width)
+    (u : BitVec a.width) (v : BitVec b.width)
+    (h : u.toNat % t.width + v.toNat % t.width < t.width) :
+    Sem.ishl (Sem.ishl x u) v =
+      Sem.ishl x (BitVec.ofInt a.width ((u.toNat % t.width + v.toNat % t.width : Nat) : Int)) := by
+  simp only [Sem.ishl]
+  rw [shifts_const_amount t a _ h]
+  simp only [Sem.shiftAmt, BitVec.shiftLeft_add]
+
 /-- Logical right shifts compose symbolically; no variable-shift SAT circuit is needed. -/
 theorem shifts_const_ushr {t a b : Ty} (x : BitVec t.width)
     (u : BitVec a.width) (v : BitVec b.width)

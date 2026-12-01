@@ -21,7 +21,7 @@ attribute [local implicit_reducible] Ty.width
 -- constant's type is split on `isInt` on demand (`RuleIntRetry.lean`): at a float type
 -- `iconst_u` has no rule.
 set_option hygiene false in
-local macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
+macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
   rule_intro $r
   rule_lhs_g hG
   all_goals try opt_den_subst
@@ -29,7 +29,7 @@ local macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
   opt_cases_val
   all_goals (try simp only [Val.ty, Val.bits] at *; subst_vars)
   all_goals try simp (disch := assumption) only [asU64_imm64OfBits] at *
-  all_goals rule_iflets_c [tyBits_fixed, shifts_const_mask, shifts_const_sum,
+  all_goals rule_iflets_c [tyBits_fixed, laneType_ofClif, shifts_const_mask, shifts_const_sum,
     Interp.matchAll.eq_1, Interp.matchAll.eq_2]
   all_goals try simp only [Option.map_some, except_ok_bind', toExt_ok_some,
     ExtResult.ok.injEq, Prod.mk.injEq, V.beq_int, beq_iff_eq,
@@ -53,6 +53,8 @@ local macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
     Sem.uextend, Sem.sextend, BitVec.setWidth_zero,
     BitVec.ofInt_ofNat, shifts_const_mask, shifts_const_sum]
   all_goals first
+    | (symm; apply shifts_const_ishl; assumption)
+    | (apply shifts_const_ishl; assumption)
     | (symm; apply shifts_const_ushr; assumption)
     | (apply shifts_const_ushr; assumption)
     | (symm; apply shifts_const_sshr; assumption)
