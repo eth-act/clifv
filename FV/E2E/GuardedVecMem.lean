@@ -169,4 +169,36 @@ theorem straight_qStore_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (d base 
     simp [Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.read_sfp, regVal, rnum, Arm.r_of_w_same]
   · cases ha
 
+/-- Canonical allocation maps the scaled index to x2 and retains the full Q load result. -/
+theorem straight_qLoad_scaled (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
+    (fl : Clif.MemFlags) (b j : CV) (w : Arm.ArmState)
+    (hav : Avoids F 16 (lo64 b + (lo64 j <<< 4))) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.load .fpuLoad128 (.vreg d .float)
+      (.regScaled (.vreg base .int) (.vreg idx .int)) fl) [b, j] w =
+      some ([Arm.read_mem_bytes 16 (lo64 b + (lo64 j <<< 4)) w], w', .next) ∧
+      SameWorld F w' w := by
+  refine ss_qLoad (am := .regScaled (.x 1) (.x 2)) rfl rfl (by mr_fin)
+    (by mr_fin) herr (by mr_simp; rfl) hav ?_
+  dsimp only
+  rw [execMInst_qload_scaled _ _ (rd := 0) (rn := 1) (rm := 2) (by decide) (by decide) (by decide)]
+  mr_simp
+  simp [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc,
+    Arm.write_sfp, Arm.r_of_w_same, Arm.decode_reg_extend, uxtx_shift]
+
+/-- Canonical allocation retains the entire Q store payload at the scaled index. -/
+theorem straight_qStore_scaled (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
+    (fl : Clif.MemFlags) (v b j : CV) (w : Arm.ArmState)
+    (hav : Avoids F 16 (lo64 b + (lo64 j <<< 4))) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.store .fpuStore128 (.vreg d .float)
+      (.regScaled (.vreg base .int) (.vreg idx .int)) fl) [v, b, j] w =
+      some ([], w', .next) ∧
+      SameWorld F w' (Arm.write_mem_bytes 16 (lo64 b + (lo64 j <<< 4)) v w) := by
+  refine ss_qStore (am := .regScaled (.x 1) (.x 2)) rfl rfl (by mr_fin)
+    (by mr_fin) (by simp [regVal]; mr_simp) herr (by mr_simp; rfl) hav ?_
+  dsimp only
+  rw [execMInst_qstore_scaled _ _ (rd := 0) (rn := 1) (rm := 2) (by decide) (by decide) (by decide)]
+  mr_simp
+  simp [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc,
+    Arm.read_sfp, regVal, rnum, Arm.r_of_w_same, Arm.decode_reg_extend, uxtx_shift]
+
 end Backend.Proof
