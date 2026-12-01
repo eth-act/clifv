@@ -92,7 +92,7 @@ theorem instData_bitcast_inv {f : Clif.Function} {cl : Clif.Inst} {fs : List V}
     simp only [pure, Except.pure, Except.ok.injEq] at h
     obtain ⟨-, -, h3⟩ := mkVariant_eq_data h
     simp only [List.cons.injEq] at h3
-    exact ⟨he, h3.2⟩
+    exact ⟨by simpa using he, h3.2⟩
   · cases h
 
 /-- The result type of a `bitcast.ty` (`CtxInvT.resTys`). -/
@@ -683,5 +683,95 @@ theorem bitcast_fp_gpr_okT {p : Program} (hp : Data p) {F : BitVec 64 → Prop} 
         prun_rr_c hR rfl (fun w => rfl) (prun_nil _), ?_⟩
       simp only [upd, ↓reduceIte]
       exact vholds_cast hwa (vholds_of_low hat (setW_umov64 (ρ x)) (hvals x a hx))
+
+/-- Little-endian reinterpretation leaves the existing register and memory unchanged. -/
+theorem lowerInstOk_bitcast_le_id {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program}
+    {ctx : Ctx} {results : List Nat} {st : LState} {ty : Clif.Ty} {fl : Clif.MemFlags} {x : Nat}
+    {c : RegClass} (hend : fl.endianness ≠ some .big) :
+    LowerInstOk isem MR env cp ctx (.bitcast ty fl x) results st [[.vreg x c]] st [] := by
+  refine ⟨Nat.le_refl _, by simp, ?_⟩
+  intro fr cm ρ w _ hv _ hmr
+  split
+  · rename_i vals cm' ho
+    have he : Clif.evalInst fr cm (.bitcast ty fl x) = .ok (vals, cm') := ho
+    simp only [Clif.evalInst] at he
+    cases hx : fr.get x with
+    | ok a =>
+      rw [hx] at he
+      simp only [bind, Clif.Res.bind] at he
+      split at he
+      · rename_i hw
+        simp only [pure, Clif.Res.ok.injEq, Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        have hr : fr.regs x = some a := by
+          unfold Clif.Frame.get at hx
+          cases hreg : fr.regs x <;> simp [hreg, Clif.Res.ofOption] at hx
+          rw [hx]
+        have hv' : VHolds ⟨ty, Clif.Sem.bitcast hw fl.endianness a.bits⟩ (ρ x) := by
+          have hbits : Clif.Sem.bitcast hw fl.endianness a.bits = hw ▸ a.bits := by
+            have hle : ∀ {m n : Nat} (e : m = n) (bits : BitVec m),
+                Clif.Vec.bitcastLE e bits = e ▸ bits := by
+              intro m n e bits
+              subst n
+              rfl
+            cases he : fl.endianness with
+            | none => exact hle hw a.bits
+            | some e =>
+              cases e
+              · exact hle hw a.bits
+              · exact False.elim (hend he)
+          rw [hbits]
+          exact vholds_cast hw (hv x a hr)
+        refine ⟨by simp [UsesOk], ρ, w, rfl, .inr ⟨rfl, ?_⟩, hmr⟩
+        intro j rs v hrs hval
+        cases j with
+        | zero =>
+          simp only [List.getElem?_cons_zero, Option.some.injEq] at hrs hval
+          subst rs; subst v
+          exact ⟨x, c, rfl, .inr (by rw [hr]; rfl), hv'⟩
+        | succ j => simp at hrs
+      · cases he
+    | trap _ => rw [hx] at he; cases he
+    | stuck _ => rw [hx] at he; cases he
+  · intro h; simp [explicitTrapInst] at h
+  · trivial
+
+/-- The pinned SIMD-to-SIMD rule aliases the original Q operand and emits no code. -/
+theorem bitcast_q_q_okT {p : Program} (hp : Data p) {isem : Sem} {MR : MemRelT}
+    {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {ctx : Ctx}
+    (hctx : CtxInvT f ctx true) {ii : Nat} {info : IInfo} {sh : Clif.VShape}
+    {fl : Clif.MemFlags} {x : Nat}
+    (hi : ctx.insts[ii]? = some info) (hic : info.clif = some (.bitcast (.vec sh) fl x))
+    (hw : sh.width = 128) (hend : fl.endianness ≠ some .big)
+    {cfg : Config} (hco : cfg.checkOverlap = false) {m n : Nat} (hm : 10 ≤ m) (hn : 100 ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} {env' : Interp.Env V}
+    {s1 : LState × Array RuleId} {out : V}
+    (hmatch : (matchRule p (sem ctx) cfg m rule_lower_2779 [.inst ii]).run (st, tr) =
+      .ok (some env', s1))
+    (heval : (evalExpr p (sem ctx) cfg n rule_lower_2779.rhs env').run s1 =
+      .ok (some out, (st', tr'))) :
+    ∃ rs ms, out = .regsVec rs ∧ st'.emitted.toList = st.emitted.toList ++ ms ∧
+      LowerInstOk isem MR env cp ctx (.bitcast (.vec sh) fl x) info.results st rs st' ms := by
+  obtain ⟨m', rfl⟩ : ∃ m', m = m' + 10 := ⟨m - 10, by omega⟩
+  obtain ⟨N, rfl⟩ : ∃ N, n = N + 100 := ⟨n - 100, by omega⟩
+  have hd := hctx.data ii info (.bitcast (.vec sh) fl x) hi hic
+  have hd' : info.data = .data 152 17 [.data 151 128 [], .value x, .op (.memFlags fl)] := by
+    have henc : instData f (.bitcast (.vec sh) fl x) (allowQMem := true) =
+        .ok (.data 152 17 [.data 151 128 [], .value x, .op (.memFlags fl)]) := by
+      change (if (sh.width == 128 && fl.endianness != some .big) then Except.ok _
+        else Except.error _) = _
+      rw [hw]
+      simp [hend]
+      rfl
+    exact Except.ok.inj (hd.symm.trans henc)
+  have hp' := hp
+  isel_inv' hp [ext_ty_float_or_vec_iff] at hmatch heval
+  obtain ⟨rfl, rfl, rfl⟩ := bitcast_data_eq hi hd' ‹ctx.insts[ii]? = some _› ‹V.data 152 17 _ = _›
+  have hO := ‹ApplyInternal _ _ _ _ 25 173 _ _ _ _›
+  obtain ⟨r, hr, rfl, hs⟩ := output_value_ok hp' hco (by omega) hO
+  try simp only at hs
+  subst hs
+  rw [hctx.valueReg x r hr]
+  exact ⟨_, rfl, [], by simp, lowerInstOk_bitcast_le_id hend⟩
 
 end Backend.Proof
