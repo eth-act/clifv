@@ -243,4 +243,45 @@ theorem store_q_root_ok {p : Program} (hp : Data p) (hpin : Nonempty (p = progra
     (n1 := n + 94) (n2 := n + 96) (n3 := n + 98)
     (by omega) (by omega) (by omega) hvb hbytes hf hA64 hIP hxr' (t := .float 128) rfl hA hH hS
 
+/-- The native fixed-width Q memory rules of the pinned lowering program. -/
+def qMemRootRule (r : Rule) : Bool := r.id == 1049 || r.id == 1075
+
+theorem lower_qMemRoot_filter : (program.rulesOf TId.lower).filter qMemRootRule =
+    [rule_lower_2633, rule_lower_2754] := by
+  rw [program_rulesOf_686]
+  rfl
+
+/-- Source-side conditions for dispatching to a checked Q memory root. -/
+inductive QMemRootInst (ctx : Ctx) : Rule → Clif.Inst → Prop where
+  | load (shape : Clif.VShape) (flags : Clif.MemFlags) (addr : Nat) (off : Int) :
+      shape.width = 128 → flags.endianness ≠ some .big →
+      QMemRootInst ctx rule_lower_2633 (.load .load (.vec shape) flags addr off)
+  | store (shape : Clif.VShape) (flags : Clif.MemFlags) (value addr : Nat) (off : Int) :
+      shape.width = 128 → flags.endianness ≠ some .big →
+      ctx.valueType? value = some (CTy.ofClif (.vec shape)) →
+      QMemRootInst ctx rule_lower_2754 (.store .store (.vec shape) flags value addr off)
+
+/-- Dispatch either pinned Q memory rule without expanding the scalar root domain. -/
+theorem qMemRootInst_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR)
+    (hL : QLoadRefines Rd F sb isem) (hS : QStoreRefines F sb isem)
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR)
+    {r : Rule} {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : ctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    (hscope : QMemRootInst ctx r inst)
+    {cfg : Config} (hco : cfg.checkOverlap = false)
+    {m n : Nat} (hm : 1000 ≤ m) (hn : 1000 ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {env' : Interp.Env V} {s1 : LState × Array RuleId} {out : V}
+    (hmatch : (matchRule program (sem ctx) cfg m r [.inst ii]).run (st, tr) = .ok (some env', s1))
+    (heval : (evalExpr program (sem ctx) cfg n r.rhs env').run s1 = .ok (some out, (st', tr'))) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx inst info.results st rss st' ms := by
+  cases hscope with
+  | load _ _ _ _ hw hf =>
+    exact load_q_root_ok data_program ⟨rfl⟩ hR hMR hL hctx hMRo hi hw hf hic hco hm hn hvb hmatch heval
+  | store _ _ _ _ _ hw hf hv =>
+    exact store_q_root_ok data_program ⟨rfl⟩ hR hMR hS hctx hMRo hi hw hf hic hv hco hm hn hvb hmatch heval
+
 end Backend.Proof

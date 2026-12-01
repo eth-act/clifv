@@ -573,4 +573,14 @@ theorem withQMem_store_lockstep {F Z : BitVec 64 → Prop} (hFZ : ∀ a, F a →
         ((SameWorld.write_mem_bytes hw _ _ _).trans (SameWorld.mono hFZ hwt').symm)⟩
     · simp [withQMem, ha, hg] at h
 
+/-- Adding Q transfers does not change the semantics of any instruction covered by `ispec`. -/
+theorem withQMem_refines_base {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hb : Refines F base) : Refines F (withQMem F Rd ctx base) := by
+  intro i us w outs w' ctl h
+  unfold withQMem
+  split
+  · cases us <;> simp [ispec, ispecFP] at h
+  · simp [ispec, ispecFP] at h
+  · exact hb i us w outs w' h
+
 end E2E
