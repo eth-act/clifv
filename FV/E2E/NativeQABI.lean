@@ -1,4 +1,5 @@
 import FV.E2E.Statement
+import FV.E2E.ExecWords
 import FV.Backend.Proof.NativeQABI
 
 namespace E2E
@@ -150,6 +151,36 @@ theorem qStackArg_call {v : Clif.Val} {off src dst : Nat} (hb : v.ty.bytes = 16)
   refine ⟨stored, hstore, fun pc lr af body hentry hframe hroom ha => ?_⟩
   apply qStackArg_load_entry hentry hframe hroom ha ctx env hd hb
   exact stackArgAt_of_callState harg (by simp [spv, Arm.r_of_w_different])
+    (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+
+/-- A relocated direct call word preserves the prepared Q stack argument. -/
+theorem stackArgAt_blWord {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
+    (h : StackArgAt v off s) {d : Int} (hd : BinCheck.blRange d = true) :
+    ∃ a, Arm.decode_raw_inst (BinCheck.blW d) = some a ∧
+      StackArgAt v off (Arm.exec_inst a s) := by
+  obtain ⟨hdecode, hstep⟩ := ExecWords.blW_exec hd
+  refine ⟨_, hdecode, ?_⟩
+  rw [hstep]
+  exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
+    (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+
+/-- An indirect call encoded from its physical target register has the same
+stack-argument preservation contract. -/
+theorem stackArgAt_blr {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
+    (h : StackArgAt v off s) (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧ StackArgAt v off (Arm.exec_inst a s) := by
+  let a := Arm.ArmInst.BR (.Uncond_branch_reg
+    { opc := 1, op2 := 31, op3 := 0, Rn := BitVec.ofNat 5 n, op4 := 0 })
+  have hdecode : (Insn.blr (.x n)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Reg.encZR, hn, Arm.ArmInst.norm, Functor.map,
+      Except.map, bind, Except.bind, pure, Except.pure]
+  refine ⟨a, hdecode, ?_⟩
+  have hn' : (BitVec.ofNat 5 n).toNat < 31 := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    omega
+  dsimp only [a]
+  rw [ExecWords.blr_exec _ hn']
+  exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
     (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
 
 end E2E
