@@ -1,5 +1,6 @@
 import FV.E2E.GuardedFP
 import FV.Backend.Proof.IselVecMemArm
+import FV.Backend.Proof.IselVecMemPayload
 
 namespace Backend.Proof
 
@@ -463,3 +464,63 @@ theorem straight_qStore (F : BitVec 64 → Prop) (ctx : FnCtx) (d : Nat) (am : A
   · cases ha
 
 end Backend.Proof
+
+namespace E2E
+
+open Backend Backend.Proof
+
+open Classical in
+/-- Extend guarded semantics with native Q transfers. Address failure or a read into the
+masked region makes the access undefined; scalar instructions use the original semantics. -/
+noncomputable def withQMem (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem) : Sem :=
+  fun i us w =>
+    match i, us with
+    | .load .fpuLoad128 (.vreg _ .float) am _, _ =>
+      match amodeAddr ctx.slotBase am 16 us w with
+      | none => none
+      | some a =>
+        if Avoids F 16 a ∧ (∀ k < 16, Rd (a + BitVec.ofNat 64 k)) then
+          if Arm.r .ERR w = .None ∧ Arm.CheckSPAlignment w then straightSem F ctx i us w
+          else some ([Arm.read_mem_bytes 16 a w], w, .next)
+        else none
+    | .store .fpuStore128 (.vreg _ .float) am _, v :: args =>
+      match amodeAddr ctx.slotBase am 16 args w with
+      | none => none
+      | some a =>
+        if Avoids F 16 a then
+          if Arm.r .ERR w = .None ∧ Arm.CheckSPAlignment w then straightSem F ctx i us w
+          else some ([], Arm.write_mem_bytes 16 a v w, .next)
+        else none
+    | _, _ => base i us w
+
+theorem withQMem_load (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem)
+    (d : Nat) (am : AMode) (fl : Clif.MemFlags) (us : List CV) (w : Arm.ArmState)
+    (a : BitVec 64) (ha : amodeAddr ctx.slotBase am 16 us w = some a) (hav : Avoids F 16 a)
+    (hrd : ∀ k < 16, Rd (a + BitVec.ofNat 64 k)) :
+    ∃ w', withQMem F Rd ctx base (.load .fpuLoad128 (.vreg d .float) am fl) us w =
+      some ([Arm.read_mem_bytes 16 a w], w', .next) ∧ SameWorld F w' w := by
+  have hg : Avoids F 16 a ∧ (∀ k < 16, Rd (a + BitVec.ofNat 64 k)) := ⟨hav, hrd⟩
+  simp only [withQMem, ha, ite_eq_left hg]
+  split
+  · rename_i h
+    exact straight_qLoad F ctx d am fl us w a ha hav h.1 h.2
+  · exact ⟨w, rfl, SameWorld.refl F w⟩
+
+theorem withQMem_store (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem)
+    (d : Nat) (am : AMode) (fl : Clif.MemFlags) (v : CV) (us : List CV) (w : Arm.ArmState)
+    (a : BitVec 64) (ha : amodeAddr ctx.slotBase am 16 us w = some a) (hav : Avoids F 16 a) :
+    ∃ w', withQMem F Rd ctx base (.store .fpuStore128 (.vreg d .float) am fl) (v :: us) w =
+      some ([], w', .next) ∧ SameWorld F w' (Arm.write_mem_bytes 16 a v w) := by
+  simp only [withQMem, ha, ite_eq_left hav]
+  split
+  · rename_i h
+    exact straight_qStore F ctx d am fl v us w a ha hav h.1 h.2
+  · exact ⟨_, rfl, SameWorld.refl F _⟩
+
+/-- Guarded Q execution discharges both source-lowering memory contracts at the actual slot base. -/
+theorem withQMem_refines (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem) :
+    QLoadRefines Rd F ctx.slotBase (withQMem F Rd ctx base) ∧
+      QStoreRefines F ctx.slotBase (withQMem F Rd ctx base) :=
+  ⟨withQMem_load F Rd ctx base, withQMem_store F Rd ctx base⟩
+
+end E2E
