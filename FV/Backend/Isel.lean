@@ -535,6 +535,13 @@ def sigArgLocs (s : Clif.Signature) : Except String (List ArgLoc × Nat) := do
   let bytes ← sigArgs s
   paramLocs s.params bytes
 
+/-- Select the argument layout for opt-in Q lowering without widening the scalar ABI. -/
+def sigArgLocsWithQMem (allowQMem : Bool) (s : Clif.Signature) : Except String (List ArgLoc × Nat) :=
+  if allowQMem then do
+    let bytes ← s.params.mapM nativeQArgBytes
+    paramLocs s.params bytes
+  else sigArgLocs s
+
 /-- The locations of the parameters of `s` (`sigArgLocs`: x0..x7, an `sret` parameter in x8,
 then the outgoing stack area; empty where `sigArgLocs` fails). -/
 def locsOf (s : Clif.Signature) : List ArgLoc :=
@@ -1124,7 +1131,8 @@ def regsOf? : V → Option (List (List Reg))
 
 open Isle (ExtResult) in
 /-- Extern constructors, dispatched on the term id (`Isle.Aarch64.TId.*`). -/
-def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult (V × LState) :=
+def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) (allowQMem : Bool := false) :
+    ExtResult (V × LState) :=
   let ok (v : V) : ExtResult (V × LState) := .ok (v, st)
   let optOk (o : Option V) : ExtResult (V × LState) := match o with
     | some v => .ok (v, st)
@@ -1224,13 +1232,18 @@ def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult 
   -- `str s`/`str d` by the argument register's class, the parameter's for CLIF the verifier
   -- accepts)
   | TId.gen_call_args, [.op (.sig s), .regsVec rss] =>
-    match sigArgLocs s, rss.mapM (fun | [r] => some r | _ => none) with
+    match sigArgLocsWithQMem allowQMem s, rss.mapM (fun | [r] => some r | _ => none) with
     | .ok (locs, _), some rs =>
-      let bytes := match sigArgs s with | .ok b => b | _ => []
+      let bytes := match (if allowQMem then s.params.mapM nativeQArgBytes else sigArgs s) with
+        | .ok b => b
+        | _ => []
       let (uses, st) := ((locs.zip rs).zip bytes).foldl (init := (#[], st))
         fun (acc, st) ((loc, r), b) => match loc with
           | .reg p => (acc.push (r, p), st)
-          | .stack off => (acc, st.emit (stackArgStore r b (.spOffset off)))
+          | .stack off =>
+            let am := AMode.spOffset off
+            (acc, st.emit (if allowQMem && b == 16 then .store .fpuStore128 r am trustedFlags
+              else stackArgStore r b am))
       .ok (.op (.callArgs uses.toList), st)
     | .error e, _ => .unmodeled s!"gen_call_args: {e}"
     | _, none => .unmodeled "gen_call_args: multi-register value"
@@ -1265,12 +1278,12 @@ def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult 
         ok (.op (.callRets (ps.zip rets ++ extra)))
     | none => .unmodeled "gen_try_call_rets: more than 8 return values"
   | TId.gen_call_info, [.op (.sig s), .op (.extName n), .op (.callArgs us), .op (.callRets ds), _, _] =>
-    match sigArgLocs s with
+    match sigArgLocsWithQMem allowQMem s with
     | .ok (_, stack) =>
       .ok (.op (.callInfo ⟨.sym n, us, ds⟩), { st with outgoing := max st.outgoing stack })
     | .error e => .unmodeled s!"gen_call_info: {e}"
   | TId.gen_call_ind_info, [.op (.sig s), .reg r, .op (.callArgs us), .op (.callRets ds), _] =>
-    match sigArgLocs s with
+    match sigArgLocsWithQMem allowQMem s with
     | .ok (_, stack) =>
       .ok (.op (.callInfo ⟨.reg r, us, ds⟩), { st with outgoing := max st.outgoing stack })
     | .error e => .unmodeled s!"gen_call_ind_info: {e}"
@@ -1424,7 +1437,7 @@ def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult 
   | _, args => .unmodeled s!"constructor {t.name} ({args.length} args)"
 
 /-- The embedding: ISLE constants, data, and the extern helpers. -/
-def sem (ctx : Ctx) : Isle.Sem V LState where
+def sem (ctx : Ctx) (allowQMem : Bool := false) : Isle.Sem V LState where
   int ty i := .int (normInt ty i)
   bool b := .bool b
   prim ty n := if ty == TyId.Type then (CTy.ofName? n).map .ty else none
@@ -1433,7 +1446,7 @@ def sem (ctx : Ctx) : Isle.Sem V LState where
   unData ty v := match v with
     | .data t k fs => if t == ty then some (k, fs) else none
     | _ => none
-  ctor := externCtor ctx
+  ctor t args st := externCtor ctx t args st allowQMem
   extract := externExtract ctx
 
 /-! ## The lowering driver (`machinst/lower.rs`) -/
@@ -1554,9 +1567,9 @@ def buildCtx (f : Clif.Function) (allowQMem : Bool := false) :
   pure (ctx, ranges, st)
 
 /-- Run the ISLE term `term` on `args`. -/
-def runTerm (ctx : Ctx) (term : String) (args : List V) (st : LState) :
+def runTerm (ctx : Ctx) (term : String) (args : List V) (st : LState) (allowQMem : Bool := false) :
     Except String (Option V × LState × List RuleId) :=
-  match Isle.Interp.run program (sem ctx) {} term args st with
+  match Isle.Interp.run program (sem ctx allowQMem) {} term args st with
   | .ok r => .ok (r.value, r.state, r.trace)
   | .error e => .error s!"ISLE {term}: {repr e}"
 
@@ -1651,7 +1664,7 @@ def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String
     -- body
     for i in [start:stop - 1] do
       let info := ctx.insts[i]!
-      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] }
+      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] } allowQMem
       let some (.regsVec rss) := out
         | throw s!"no lowering rule for {(repr info.clif).pretty.take 80}"
       -- `lower.rs:953` zips the outputs with the results; only `nop` (no results, one
@@ -1749,7 +1762,7 @@ def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String
     let (term, args) : String × List V := match b.term with
       | .ret _ | .trap _ => ("lower", [.inst ti])
       | _ => ("lower_branch", [.inst ti, .labels targets.toList])
-    let (out, st, n) ← runTerm ctx' term args { d.st with emitted := #[] }
+    let (out, st, n) ← runTerm ctx' term args { d.st with emitted := #[] } allowQMem
     if out.isNone then throw s!"no lowering rule for terminator {(repr b.term).pretty.take 80}"
     -- the call a `try_call` rule emits last becomes the `tryCall` terminator (its
     -- `CallInfo` with `try_call_info`: `gen_call_info` ignores the `OptionTryCallInfo`)
