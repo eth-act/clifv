@@ -3,7 +3,7 @@ import FV.Opt.Proof.RuleInfraShiftAmt
 import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
-import FV.Opt.Proof.RuleIntRetry
+import FV.Opt.Proof.RuleShiftsFixed
 
 /-!
 # Part 1 of 3 of `RuleShifts2.lean`
@@ -36,11 +36,11 @@ theorem ok_rule_shifts_143 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shif
 
 /-- `shifts.isle:297`. -/
 theorem ok_rule_shifts_297 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_297 := by
-  rule_auto_xzi rule_shifts_297
+  rule_fixed_shift_mask rule_shifts_297
 
 /-- `shifts.isle:306`. -/
 theorem ok_rule_shifts_306 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_306 := by
-  rule_auto_xzi rule_shifts_306
+  rule_fixed_shift_mask rule_shifts_306
 
 /-- `shifts.isle:314`. -/
 theorem ok_rule_shifts_314 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_314 := by
@@ -52,10 +52,10 @@ theorem ok_rule_shifts_319 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shif
 
 /-- `shifts.isle:324`. -/
 theorem ok_rule_shifts_324 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_324 := by
-  rule_auto_zi rule_shifts_324
+  rule_constant_shift rule_shifts_324
 
 /-- `shifts.isle:329`. -/
 theorem ok_rule_shifts_329 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_329 := by
-  rule_auto_zi rule_shifts_329
+  rule_constant_shift rule_shifts_329
 
 end Opt.Proof
