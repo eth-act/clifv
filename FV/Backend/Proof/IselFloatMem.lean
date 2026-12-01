@@ -26,10 +26,11 @@ set_option maxRecDepth 20000
 
 /-! ## `CtxInvT` facts for the address computation -/
 
-/-- Enabling native Q memory cannot change the encoding of an address producer: those
-matchers inspect non-memory instruction-data variants. -/
-theorem instData_nonmem_of_qmem {f : Clif.Function} {cl : Clif.Inst} {q : Bool}
-    {k : Nat} {vs : List V} (hL : k ≠ 16) (hS : k ≠ 22)
+/-- The address matchers inspect scalar data tags, disjoint from every form
+whose admission changes in native Q mode. -/
+private theorem instData_addr_of_qmem {f : Clif.Function} {cl : Clif.Inst} {q : Bool}
+    {k : Nat} {vs : List V} (hL : k ≠ 16) (hS : k ≠ 22) (hSel : k ≠ 24)
+    (hCast : k ≠ 17) (hCall : k ≠ 7)
     (h : instData f cl (allowQMem := q) = .ok (.data 152 k vs)) :
     instData f cl = .ok (.data 152 k vs) := by
   cases cl <;> try exact h
@@ -52,6 +53,31 @@ theorem instData_nonmem_of_qmem {f : Clif.Function} {cl : Clif.Inst} {q : Bool}
           [opcodeV (storeOpcode op), .values [x, p], .op (.memFlags fl), .int off]) = _ at h
         simp only [Except.ok.injEq, V.data.injEq] at h
         exact (hS h.2.1.symm).elim
+  case select ty c x y =>
+    simp only [instData] at h
+    split at h
+    · change Except.ok (V.data 152 24 [opcodeV "Select", .values [c, x, y]]) = _ at h
+      simp only [Except.ok.injEq, V.data.injEq] at h
+      exact (hSel h.2.1.symm).elim
+    · cases h
+  case bitcast ty fl x =>
+    simp only [instData] at h
+    split at h
+    · change Except.ok (V.data 152 17 [opcodeV "Bitcast", .value x, .op (.memFlags fl)]) = _ at h
+      simp only [Except.ok.injEq, V.data.injEq] at h
+      exact (hCast h.2.1.symm).elim
+    · cases h
+  case callIndirect sig callee args =>
+    simp only [instData] at h
+    split at h
+    · rename_i s _
+      split at h
+      · change Except.ok (V.data 152 7 [opcodeV "CallIndirect", .values (callee :: args),
+          .op (.sig s)]) = _ at h
+        simp only [Except.ok.injEq, V.data.injEq] at h
+        exact (hCall h.2.1.symm).elim
+      · cases h
+    · cases h
 
 /-- The data of a value's defining instruction is `instData` of its CLIF instruction. -/
 theorem def_dataT {f : Clif.Function} {ctx : Ctx} {q : Bool} (hctx : CtxInvT f ctx q)
@@ -203,7 +229,7 @@ elab "mem_dfgT " hctx:ident : tactic => withMainContext do
     let stx ← Term.exprToSyntax e
     evalTactic (← `(tactic| (
       obtain ⟨_, _, _, hdat⟩ := $stx
-      have hscalar := Backend.Proof.instData_nonmem_of_qmem (by decide) (by decide) hdat
+      have hscalar := instData_addr_of_qmem (by decide) (by decide) (by decide) (by decide) (by decide) hdat
       first
         | have := Backend.Proof.inv_iadd hscalar
         | have := Backend.Proof.inv_ishl hscalar
@@ -264,7 +290,7 @@ theorem amode_reg_scaled_okT {f : Clif.Function} {q : Bool} (hctx : CtxInvT f ct
   · mem_inv hp [] at hm he
     obtain ⟨cl, hdc, -, hdat⟩ := def_dataT' hctx ‹_› ‹_› ‹_›
     obtain ⟨ty, x, rfl, rfl, -⟩ := instData_extend_inv
-      (instData_nonmem_of_qmem (by decide) (by decide) hdat) (.inl rfl)
+      (instData_addr_of_qmem (by decide) (by decide) (by decide) (by decide) (by decide) hdat) (.inl rfl)
     simp only [ext_value_type_iff, ctor_put_in_reg_iff, V.ty.injEq, List.cons.injEq, and_true] at *
     isel_destruct; subst_vars
     obtain rfl := hctx.valueReg_int ‹ctx.valueReg? x = some _›
@@ -273,7 +299,7 @@ theorem amode_reg_scaled_okT {f : Clif.Function} {q : Bool} (hctx : CtxInvT f ct
   · mem_inv hp [] at hm he
     obtain ⟨cl, hdc, -, hdat⟩ := def_dataT' hctx ‹_› ‹_› ‹_›
     obtain ⟨ty, x, rfl, rfl, -⟩ := instData_extend_inv
-      (instData_nonmem_of_qmem (by decide) (by decide) hdat) (.inr rfl)
+      (instData_addr_of_qmem (by decide) (by decide) (by decide) (by decide) (by decide) hdat) (.inr rfl)
     simp only [ext_value_type_iff, ctor_put_in_reg_iff, V.ty.injEq, List.cons.injEq, and_true] at *
     isel_destruct; subst_vars
     obtain rfl := hctx.valueReg_int ‹ctx.valueReg? x = some _›
