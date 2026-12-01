@@ -362,4 +362,84 @@ theorem execMInst_qstore_reg (ctx : FnCtx) (env : Env) {rd rn rm : Nat}
   simp only [execMInst, hl, List.nil_append]
   rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
 
+/-- The physical Q load encodes either signed or unsigned 32-bit index extension, with or
+without element scaling. -/
+theorem execMInst_qload_extended (ctx : FnCtx) (env : Env) {rd rn rm : Nat}
+    (hd : rd < 32) (hn : rn < 31) (hm : rm < 31) (e : ExtendOp)
+    (he : e = .uxtw ∨ e = .sxtw) (scaled : Bool)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.load .fpuLoad128 (.v rd)
+      (if scaled then .regScaledExtended (.x rn) (.x rm) e
+       else .regExtended (.x rn) (.x rm) e) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s +
+          Arm.LDST.Reg_offset.value (.reg (rnum rm) e.bits (if scaled then 1#1 else 0#1)) 4 s)
+          s) s)) := by
+  let m : AMode := if scaled then .regScaledExtended (.x rn) (.x rm) e
+    else .regExtended (.x rn) (.x rm) e
+  let sh : BitVec 1 := if scaled then 1 else 0
+  let a := Arm.ArmInst.LDST (.Reg_reg_offset
+    { size := 0#2, V := 1#1, opc := 3#2, Rn := rnum rn, Rt := rnum rd,
+      Rm := rnum rm, option := e.bits, S := sh })
+  have ht : (Insn.load .fpuLoad128 (.v rd) m).toArmInst env = .ok a := by
+    rcases he with rfl | rfl <;> cases scaled <;>
+      simp [a, m, sh, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+        Reg.encV, Reg.encSP, Reg.encZR, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+        show rm ≤ 30 by omega, rnum]
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have he' : Arm.BitVec.lsb e.bits 1 ≠ 0#1 := by
+    rcases he with rfl | rfl <;> decide
+  have hx := exec_ldr_q_reg (rnum rn) (rnum rd) (rnum rm) e.bits sh s he'
+    (fun h => (hb h).elim)
+  have hf : memFinalize ctx m 16 = .ok ([], m) := by cases scaled <;> rfl
+  have hl := lines_fpuLoad128 hf (.v rd) fl {}
+  change execMInst ctx env (.load .fpuLoad128 (.v rd) m fl) s = _
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [hx]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), hx]
+  rfl
+
+/-- The physical Q store encodes either signed or unsigned 32-bit index extension, with or
+without element scaling. -/
+theorem execMInst_qstore_extended (ctx : FnCtx) (env : Env) {rd rn rm : Nat}
+    (hd : rd < 32) (hn : rn < 31) (hm : rm < 31) (e : ExtendOp)
+    (he : e = .uxtw ∨ e = .sxtw) (scaled : Bool)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.store .fpuStore128 (.v rd)
+      (if scaled then .regScaledExtended (.x rn) (.x rm) e
+       else .regExtended (.x rn) (.x rm) e) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s +
+          Arm.LDST.Reg_offset.value (.reg (rnum rm) e.bits (if scaled then 1#1 else 0#1)) 4 s)
+          (Arm.read_sfp 128 (rnum rd) s) s)) := by
+  let m : AMode := if scaled then .regScaledExtended (.x rn) (.x rm) e
+    else .regExtended (.x rn) (.x rm) e
+  let sh : BitVec 1 := if scaled then 1 else 0
+  let a := Arm.ArmInst.LDST (.Reg_reg_offset
+    { size := 0#2, V := 1#1, opc := 2#2, Rn := rnum rn, Rt := rnum rd,
+      Rm := rnum rm, option := e.bits, S := sh })
+  have ht : (Insn.store .fpuStore128 (.v rd) m).toArmInst env = .ok a := by
+    rcases he with rfl | rfl <;> cases scaled <;>
+      simp [a, m, sh, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+        Reg.encV, Reg.encSP, Reg.encZR, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+        show rm ≤ 30 by omega, rnum]
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have he' : Arm.BitVec.lsb e.bits 1 ≠ 0#1 := by
+    rcases he with rfl | rfl <;> decide
+  have hx := exec_str_q_reg (rnum rn) (rnum rd) (rnum rm) e.bits sh s he'
+    (fun h => (hb h).elim)
+  have hf : memFinalize ctx m 16 = .ok ([], m) := by cases scaled <;> rfl
+  have hl := lines_fpuStore128 hf (.v rd) fl {}
+  change execMInst ctx env (.store .fpuStore128 (.v rd) m fl) s = _
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [hx]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), hx]
+  rfl
+
 end Backend.Proof
