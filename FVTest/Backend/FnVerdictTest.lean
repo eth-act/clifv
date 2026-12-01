@@ -22,6 +22,7 @@ import FV.E2E.SemanticReturnPinsPass
 import FV.E2E.MidValPassLegacy
 import FV.E2E.PassTypedCleanup
 
+import FV.E2E.RetypeStock
 /-! # Tests of `lean-backend`'s per-function verdict (#1096)
 
 Every theorem name `FVTest.Backend.FnVerdict` can produce exists and is a theorem; the name per
@@ -53,7 +54,9 @@ def declOf (t : String) : String := (t.splitOn " (").headD t
 -- every theorem the verdict and the unwinding table name is a declared theorem
 run_cmd do
   let env ← getEnv
-  let names := (allFacts.filterMap fun x => (verdict x).thm) ++ [stockCallsThm] ++
+  let vector : Facts := { scope := .integer, path := .stock, legal := true, retypeVec := true }
+  let names := (allFacts.filterMap fun x => (verdict x).thm) ++
+    (verdict vector).thm.toList ++ [stockCallsThm] ++
     (Id.run do
       let mut u := []
       for c in [true, false] do
@@ -83,6 +86,9 @@ run_cmd do
   some "E2E.backend_correct_pass_semantic_return_pins (T := Opt.ConstPhi.run)"
 #guard (verdict { scope := .integer, path := .stock, cp := true, legal := true }).thm =
   some "E2E.backend_correct_legal_pass_wide_semantic_return_pins (T := Opt.ConstPhi.run)"
+#guard (verdict { scope := .integer, path := .stock, legal := true, retypeVec := true }).thm =
+  some "E2E.backend_correct_retype_legal_pass_wide_semantic_return_pins (T := id)"
+#guard (verdict { scope := .integer, path := .stock, retypeVec := true }).thm = none
 #guard (verdict { scope := .integer, path := .stock, cp := true }).checks.getLast? =
   some "Backend.verifiable of the source function"
 -- not composed: the source before constant-phi removal is not `Backend.verifiable`

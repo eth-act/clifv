@@ -51,6 +51,7 @@ import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
 import FVTest.Backend.FnVerdict
+import FV.E2E.RetypeStock
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
 import FV.Link.MidPair
@@ -508,7 +509,15 @@ def runCore (input output : String) (o : Opts) (src : String)
     | some (n, g) => { source0 with funcs := source0.funcs.map fun p =>
         if p.name == n then { p with func := .ok g } else p }
     | none => source0
-  let lg := Opt.Legalize128.parsedFile128 source
+  -- Retyping is composed on the ordinary Stock return-pin path.
+  let retypeOn := proved.isNone && mid.isNone && o.opt.isNone && !pipelineT && o.deadCleanup &&
+    !(source.funcs.any fun p => p.func.toOption.any fun f => f.blocks.any (·.term.isTry))
+  let retyped := if retypeOn then source.funcs.filterMap fun p =>
+    if p.func.toOption.any Opt.Retype.useVec128 then some p.name else none
+    else []
+  let prepared := if retyped.isEmpty then source else { source with funcs := source.funcs.map fun p =>
+    { p with func := p.func.map Opt.Retype.prepareVec128 } }
+  let lg := Opt.Legalize128.parsedFile128 prepared
   -- constant-phi removal after the legalisation, before the mid-end (#990)
   let header := Link.clifHeader src
   let lgc := Opt.ConstPhi.selectFile header lg.file
@@ -986,6 +995,7 @@ def runCore (input output : String) (o : Opts) (src : String)
         some (p.name,
           { scope, path := if stockOn then .stock else .legacy, cleanup := o.deadCleanup,
             opt := o.opt.isSome, optProven := provenOpt, legal := lg.accepted.contains p.name,
+            retypeVec := retyped.contains p.name,
             cp := cpOn p.name, cpSrc, cpSrcE, cpT := passT, d0 := Stock.D0.eligible f, record, alloc,
             covered, typed })
     | _, _ => none

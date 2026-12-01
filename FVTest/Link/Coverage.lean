@@ -208,6 +208,11 @@ def sourceTBClaim (scopeTB mid : Bool) (midS : Bool := false) : Claim :=
       "Link.SemanticCompilerWith.attemptT_correct_source_peakTB"],
       [("SrcScopeTB of the route's input", scopeTB)]⟩
 
+/-- Original-source coverage on the checked vector retyping route. -/
+def sourceVec128Claim (scope : Bool) : Claim :=
+  ⟨["Link.SemanticCompilerWith.attemptT_correct_sourceVec128"],
+    [("SrcScopeB of the prepared bundle", scope)]⟩
+
 /-- Every route. -/
 def allRoutes : List Route :=
   [.returnPin, .stock, .stockT, .typed, .exeTV, .exeT, .exeT3] ++
@@ -230,6 +235,7 @@ def routeClaims : List (String × List String) :=
         (totalLdClaim c k true).thms)) ++
   [("unwinding", (unwindClaim false true).thms), ("unwinding --opt", (unwindClaim true true).thms),
     ("frontend", frontClaim.thms), ("compileExeT totality (not covering)", [exeTTotal]),
+    ("vector retyping", (sourceVec128Claim true).thms),
     ("lean-ld", [file0LdThm, totalLdInThm]), ("Stock legacy acceptance", [stockLegacyThm]),
     ("SrcScopeTB", [legalTBThm] ++ (sourceTBClaim true false).thms ++ (sourceTBClaim true true).thms ++
       (sourceTBClaim true true true).thms)]

@@ -29,6 +29,7 @@ import FV.Link.OptExeSourceCp
 import FV.Link.OptExeUnwind
 import FV.Link.ProductionExe
 import FV.Link.ProductionExeWith
+import FV.Link.RetypeExeSource
 import FV.Link.ReturnPinExeSourceCp
 import FV.Link.ReturnPinExeWith
 import FV.Link.SemanticCompileT
@@ -76,6 +77,7 @@ run_cmd do
 #guard (unwindClaim false false).pick (fun n => n) = ""
 #guard (totalLdClaim true .plain false).pick (fun n => n) "x" = "x"
 #guard (sourceTBClaim false true).text = "no theorem is named (SrcScopeTB of the route's input fails)"
+#guard (sourceVec128Claim false).pick (fun n => n) = ""
 #guard srcText .returnPin false = "; outside SrcScopeB: about the legalised program only"
 #guard srcText (.exe true .tail) true = "; in SrcScopeB, but no source theorem is named for this compiler"
 #guard ({ thms := ["a", "b"], premises := [("p", true), ("q", false)] } : Claim).text =

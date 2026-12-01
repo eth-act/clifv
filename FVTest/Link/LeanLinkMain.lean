@@ -1,6 +1,7 @@
 import FV.Link.TypedCompileSourceModes
 import FV.E2E.LinkIdxSig
 import FV.Link.ReturnPinExeSourceWith
+import FV.Link.RetypeExeSource
 import FV.Backend.Lowering.StockMemorySinkExtNI
 import FV.Link.Compile
 import FV.Link.DeadCleanupCompile
@@ -728,14 +729,24 @@ def main (args0 : List String) : IO UInt32 := do
   -- constant-phi removal (#990): the input `lean-backend` compiled (`FnInput.cp`, its decision
   -- `Opt.ConstPhi.keeps`); the route theorems below are about `S0.cp`, the source ones about
   -- `S0`'s program through it (`Link.cpSource`)
-  let S0 := S
+  let original := S
+  let retypeVec := verified && original.funcs.any (fun fi => Opt.Retype.useVec128 fi.src)
+  let S0 ← if !retypeVec then pure original else do
+    if !deadCleanup || opt then
+      IO.eprintln s!"lean-link: {exe}: --verified: vector retyping requires the typed cleanup route without --opt; not written"
+      return 1
+    match original.retypeVec128 with
+    | .ok prepared => pure prepared
+    | .error e =>
+      IO.eprintln s!"lean-link: {exe}: --verified: {e}; not written"
+      return 1
   let S := S0.cp
   let cpN := S0.cpChanged
   IO.println s!"lean-link: {exe}: constant-phi removal: {cpN.length} of {S0.funcs.length} function(s) {cpN.take 5}, cpFallbacks: {S0.cpFallbacks.length}; the route theorems below are about the compiled input Link.LinkSpec.cp (lean-backend's input), the source ones (…Cp, Front.…TCp) about the bundle's program through constant-phi removal (Link.cpSource)"
   -- the compiler's input: the optimised one under `--opt` (`compileExeOpt S = compileExe S.opt`),
   -- the self tail calls as loops when a function has one (`compileExeTail S = compileExe S.tail`),
   -- with the Lean compiler's layout (`placedPar = placed`: the totality theorems' layout)
-  let tailOn := deadCleanup && !opt && S.funcs.any (fun fi => Opt.TailLoop.eligB fi.func)
+  let tailOn := !retypeVec && deadCleanup && !opt && S.funcs.any (fun fi => Opt.TailLoop.eligB fi.func)
   let SC0 := if opt then S.opt else if tailOn then S.tail else S
   -- the cleanup layout from the cleanup pipeline's results, kept for the typed Stock route below
   -- (`TypedStockShared.cleanupArts_placed`: `DeadCleanup.placedPar SC0`)
@@ -771,6 +782,9 @@ def main (args0 : List String) : IO UInt32 := do
   -- signature: `legalOkTB`, not `legalOkB`); the legalisation refines it there
   -- (`legalProg_refinesT`, `attemptT_correct_sourceTB`). The other routes exit below (`srcT`).
   let srcT := verified && !srcOk && typedOk && SrcScopeTB S0.input0
+  if retypeVec && !srcOk then
+    IO.eprintln s!"lean-link: {exe}: --verified: prepared vector input is outside SrcScopeB; not written"
+    return 1
   if verified && !srcOk && !srcT then
     let P := S0.input0.srcProg
     let fmS := funcMap P
@@ -800,6 +814,9 @@ def main (args0 : List String) : IO UInt32 := do
   -- `sy`: `Link.midValidatedSymsB_sound`).
   let midSrc ← try Front.readSrcBundle dir
     catch e => do IO.eprintln s!"lean-link: {e}"; return 2
+  if retypeVec && midSrc.isSome then
+    IO.eprintln s!"lean-link: {exe}: --verified: vector retyping requires the original dumps, not src_dump pairs; not written"
+    return 1
   let (midN, midFis0, midPairs) : Nat × List FnInput ×
       List ((Clif.Function × Clif.Function) × Bool × Option Clif.Function) ← match midSrc with
     | none => pure (0, [], [])
@@ -902,8 +919,11 @@ def main (args0 : List String) : IO UInt32 := do
       IO.eprintln s!"lean-link: {exe}: --verified: outside the input conditions (InScopeIn{if typedOk then "T" else ""}): {badT.length} function(s) failing {scopeN} (by cause: {causes}) {(badT.take 3).map (·.1)}; not written"
       for (n, fs) in badT do
         IO.eprintln s!"lean-link:   {n}: {fs}"
-      printExclusions exe S0 SC typedOk (typedNext := true) (srcT := srcT)
+      unless retypeVec do
+        printExclusions exe S0 SC typedOk (typedNext := true) (srcT := srcT)
       return 1
+  if retypeVec then
+    typedV := true
   -- #1108: the input conditions every Stock route's `attempt` (and the return-pin attempt) checks
   -- first, `inScopePar` (`inScopeInPar` without the cleanup) of its placed spec, do not read the
   -- placement (`Link.inScopePar_withSizes`, `Link.inScopeInPar_withSizes`): decided at most
@@ -958,7 +978,7 @@ def main (args0 : List String) : IO UInt32 := do
     -- (`cargo fv`): those functions (they keep cg_clif's code, as outside code), or the typed
     -- functions (outside `fnScopeInB`; the executable then takes the integer route below).
     let stockFns := stockFnsT
-    if !stockFns.isEmpty then
+    if retypeVec || !stockFns.isEmpty then
       -- #722: the typed compiler on the Stock route: the units' code (the Stock route's pipeline
       -- and placement), the typed checks per function
       -- (`TypedStockShared.stockSteps_placed`: `SC0.placedProductionWith routes[0]! true`;
@@ -1020,8 +1040,12 @@ def main (args0 : List String) : IO UInt32 := do
         -- `I0 = S0.input0` (`hsrc = srcOk`, decided above) and `SP` (`hcp`:
         -- `TypedStockShared.stockSteps_placed`, `SP = SC0.placedProductionWith routes[0]! true`
         -- with `SC0 = S0.cp` on this route, then `rfl`)
-        let srcCp := (Route.stockT.source srcOk).pick fun n =>
-          s!"; the bundle's program (before the i128 legalisation and constant-phi removal), in SrcScopeB: {n}"
+        let srcCp := if retypeVec then
+          (sourceVec128Claim srcOk).pick fun n =>
+            s!"; the original bundle through checked vector retyping: {n}"
+        else
+          (Route.stockT.source srcOk).pick fun n =>
+            s!"; the bundle's program (before the i128 legalisation and constant-phi removal), in SrcScopeB: {n}"
         IO.println <| midCov (some fun n => SP.input0.syms.lookup n) s!"lean-link: {exe}: coverage: {Route.stockT.claim.names} (returned values by class; per function the typed checks okRWithTSRI); about the legalised program{srcCp}; admission (--verified): every function meets fnScopeInTB (InScopeInT) or the admission predicate fnScopeInTCB; totality: no theorem for attemptT (the totality theorems are about compileExe/compileExeT/compileExeT3 on InScopeIn); {tcbN} function(s) admitted only through fnScopeInTCB{progTot}{srcTB}"
         return 0
       if let .error e := att then
@@ -1034,6 +1058,7 @@ def main (args0 : List String) : IO UInt32 := do
         if e != SemanticCompilerWith.outOkTSMsg then
           for l in linkFails SP file0 (fun I => parResultsProductionWith routes[0]! I true) markers do
             IO.eprintln s!"lean-link:   {l}"
+        if retypeVec then return 1
         -- leave out only the functions failing the typed checks when that set is the smallest
         -- (only those: `attemptT_correct` has no per-function input premise, #754)
         let badFns := (bad.filter (·.1 != "<global>")).map (·.1)
