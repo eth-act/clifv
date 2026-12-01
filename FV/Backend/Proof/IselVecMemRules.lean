@@ -284,4 +284,38 @@ theorem qMemRootInst_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String �
   | store _ _ _ _ _ hw hf hv =>
     exact store_q_root_ok data_program ⟨rfl⟩ hR hMR hS hctx hMRo hi hw hf hic hv hco hm hn hvb hmatch heval
 
+/-- Check that a pinned rule receipt corresponds to the original fixed-width Q access. -/
+def qMemRootInstB (ctx : Ctx) (r : Rule) : Clif.Inst → Bool
+  | .load .load (.vec sh) fl _ _ =>
+      r.id == 1049 && sh.width == 128 && fl.endianness != some .big
+  | .store .store (.vec sh) fl value _ _ =>
+      r.id == 1075 && sh.width == 128 && fl.endianness != some .big &&
+        decide (ctx.valueType? value = some (CTy.ofClif (.vec sh)))
+  | _ => false
+
+/-- Checking a receipt against the generated rule table and original operands yields
+the exact source conditions used by the native memory theorem. -/
+theorem qMemRootInstB_sound {ctx : Ctx} {r : Rule} {i : Clif.Inst}
+    (hr : r ∈ program.rulesOf TId.lower) (h : qMemRootInstB ctx r i = true) :
+    QMemRootInst ctx r i := by
+  unfold qMemRootInstB at h
+  split at h
+  · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
+    have hroot : qMemRootRule r = true := by simp [qMemRootRule, h.1.1]
+    have hs := List.mem_filter.2 ⟨hr, hroot⟩
+    rw [lower_qMemRoot_filter] at hs
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hs
+    rcases hs with rfl | rfl
+    · exact .load _ _ _ _ h.1.2 h.2
+    · cases h.1.1
+  · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne, decide_eq_true_eq] at h
+    have hroot : qMemRootRule r = true := by simp [qMemRootRule, h.1.1.1]
+    have hs := List.mem_filter.2 ⟨hr, hroot⟩
+    rw [lower_qMemRoot_filter] at hs
+    simp only [List.mem_cons, List.mem_nil_iff, or_false] at hs
+    rcases hs with rfl | rfl
+    · cases h.1.1.1
+    · exact .store _ _ _ _ _ h.1.1.2 h.1.2 h.2
+  · cases h
+
 end Backend.Proof
