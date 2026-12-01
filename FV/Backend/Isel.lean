@@ -232,7 +232,8 @@ its `MemFlags`, as `InstructionData::LoadNoOffset`). The float arithmetic of S11
 are proven (`fBinaryOpcode`, `fUnaryOpcode`): `Binary`/`Unary` with the opcode, as Cranelift's
 `InstructionData`; `fcmp` of `f32`/`f64` at a condition of `fccOk` (`FloatCompare`). The
 conversions of S11f-cvt (`fCvtOpcode`, at `fCvtTyOk`): `Unary` with the opcode. -/
-def instData (f : Clif.Function) : Clif.Inst → Except String V
+def instData (f : Clif.Function) (inst : Clif.Inst) (allowQMem : Bool := false) : Except String V :=
+  match inst with
   | .iconst ty imm =>
     if eTy ty then pure (instDataV "UnaryImm" [opcodeV "Iconst", .int (imm64OfIconst ty imm)])
     else if ty = .f32 then pure (instDataV "UnaryIeee32" [opcodeV "F32const", .int imm.toNat])
@@ -265,11 +266,13 @@ def instData (f : Clif.Function) : Clif.Inst → Except String V
   | .ireduce ty x => if eTy ty then pure (instDataV "Unary" [opcodeV "Ireduce", .value x])
     else throw "ireduce.i128"
   | .load op ty flags p off =>
-    if !eTy ty && !(ty.isArithFloat && op == .load) then throw s!"load.{ty.name}"
+    if !eTy ty && !(((allowQMem && ty.isVec && ty.width == 128) || ty.isArithFloat) && op == .load) then
+      throw s!"load.{ty.name}"
     else if flags.endianness == some .big then throw "big-endian load"
     else pure (instDataV "Load" [opcodeV (loadOpcode op), .value p, .op (.memFlags flags), .int off])
   | .store op ty flags x p off =>
-    if !eTy ty && !(ty.isArithFloat && op == .store) then throw s!"store.{ty.name}"
+    if !eTy ty && !(((allowQMem && ty.isVec && ty.width == 128) || ty.isArithFloat) && op == .store) then
+      throw s!"store.{ty.name}"
     else if flags.endianness == some .big then throw "big-endian store"
     else pure (instDataV "Store"
       [opcodeV (storeOpcode op), .values [x, p], .op (.memFlags flags), .int off])

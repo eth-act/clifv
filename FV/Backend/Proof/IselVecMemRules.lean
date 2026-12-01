@@ -121,4 +121,18 @@ theorem qstore_root_finish {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String
   refine ⟨_, ?_, _, rfl, hlo.toR⟩
   simp [LState.emit, hok.frag.emitted]
 
+/-- The enabled data constructor feeds exact address, flags and offset to the pinned Q load. -/
+theorem instData_qload (f : Clif.Function) (sh : Clif.VShape) (hs : sh.width = 128)
+    (fl : Clif.MemFlags) (hf : fl.endianness ≠ some .big) (p : Nat) (off : Int) :
+    instData f (.load .load (.vec sh) fl p off) (allowQMem := true) =
+      .ok (instDataV "Load" [opcodeV (loadOpcode .load), .value p, .op (.memFlags fl), .int off]) := by
+  cases sh <;> simp_all [instData, Clif.Ty.width, eTy, Clif.Ty.isArithFloat]
+
+/-- The enabled Q store constructor keeps both source operands in Cranelift order. -/
+theorem instData_qstore (f : Clif.Function) (sh : Clif.VShape) (hs : sh.width = 128)
+    (fl : Clif.MemFlags) (hf : fl.endianness ≠ some .big) (x p : Nat) (off : Int) :
+    instData f (.store .store (.vec sh) fl x p off) (allowQMem := true) =
+      .ok (instDataV "Store" [opcodeV (storeOpcode .store), .values [x, p], .op (.memFlags fl), .int off]) := by
+  cases sh <;> simp_all [instData, Clif.Ty.width, eTy, Clif.Ty.isArithFloat]
+
 end Backend.Proof
