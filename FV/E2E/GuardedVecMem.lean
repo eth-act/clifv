@@ -523,4 +523,54 @@ theorem withQMem_refines (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem) 
       QStoreRefines F ctx.slotBase (withQMem F Rd ctx base) :=
   ⟨withQMem_load F Rd ctx base, withQMem_store F Rd ctx base⟩
 
+/-- Native Q loads reading outside `Z` agree across worlds that agree outside `Z`. -/
+theorem withQMem_load_lockstep {F Z : BitVec 64 → Prop} (hFZ : ∀ a, F a → Z a)
+    (ctx : FnCtx) (base : Sem) (d : Nat) (am : AMode) (fl : Clif.MemFlags)
+    (us : List CV) {w w' : Arm.ArmState} (hw : SameWorld Z w w')
+    {o o' : List CV} {s s' : Arm.ArmState} {c c' : Backend.Proof.Ctl}
+    (h : withQMem F (fun a => ¬ Z a) ctx base (.load .fpuLoad128 (.vreg d .float) am fl) us w =
+      some (o, s, c))
+    (h' : withQMem F (fun a => ¬ Z a) ctx base (.load .fpuLoad128 (.vreg d .float) am fl) us w' =
+      some (o', s', c')) :
+    o = o' ∧ c = c' ∧ SameWorld Z s s' := by
+  cases ha : amodeAddr ctx.slotBase am 16 us w with
+  | none => simp [withQMem, ha] at h
+  | some a =>
+    by_cases hg : Avoids F 16 a ∧ (∀ k < 16, ¬ Z (a + BitVec.ofNat 64 k))
+    · have ha' := (amodeAddr_sameWorld hw ctx.slotBase am 16 us).symm.trans ha
+      obtain ⟨t, ht, hwt⟩ := withQMem_load F (fun a => ¬ Z a) ctx base d am fl us w a ha hg.1 hg.2
+      obtain ⟨t', ht', hwt'⟩ := withQMem_load F (fun a => ¬ Z a) ctx base d am fl us w' a ha' hg.1 hg.2
+      rw [ht] at h
+      rw [ht'] at h'
+      cases h
+      cases h'
+      refine ⟨?_, rfl, (SameWorld.mono hFZ hwt).trans (hw.trans (SameWorld.mono hFZ hwt').symm)⟩
+      rw [read_mem_bytes_sameWorld hw hg.2]
+    · simp [withQMem, ha, hg] at h
+
+/-- Native Q stores in lockstep update identical bytes and preserve agreement outside `Z`. -/
+theorem withQMem_store_lockstep {F Z : BitVec 64 → Prop} (hFZ : ∀ a, F a → Z a)
+    (ctx : FnCtx) (base : Sem) (d : Nat) (am : AMode) (fl : Clif.MemFlags)
+    (v : CV) (us : List CV) {w w' : Arm.ArmState} (hw : SameWorld Z w w')
+    {o o' : List CV} {s s' : Arm.ArmState} {c c' : Backend.Proof.Ctl}
+    (h : withQMem F (fun a => ¬ Z a) ctx base (.store .fpuStore128 (.vreg d .float) am fl)
+      (v :: us) w = some (o, s, c))
+    (h' : withQMem F (fun a => ¬ Z a) ctx base (.store .fpuStore128 (.vreg d .float) am fl)
+      (v :: us) w' = some (o', s', c')) :
+    o = o' ∧ c = c' ∧ SameWorld Z s s' := by
+  cases ha : amodeAddr ctx.slotBase am 16 us w with
+  | none => simp [withQMem, ha] at h
+  | some a =>
+    by_cases hg : Avoids F 16 a
+    · have ha' := (amodeAddr_sameWorld hw ctx.slotBase am 16 us).symm.trans ha
+      obtain ⟨t, ht, hwt⟩ := withQMem_store F (fun a => ¬ Z a) ctx base d am fl v us w a ha hg
+      obtain ⟨t', ht', hwt'⟩ := withQMem_store F (fun a => ¬ Z a) ctx base d am fl v us w' a ha' hg
+      rw [ht] at h
+      rw [ht'] at h'
+      cases h
+      cases h'
+      exact ⟨rfl, rfl, (SameWorld.mono hFZ hwt).trans
+        ((SameWorld.write_mem_bytes hw _ _ _).trans (SameWorld.mono hFZ hwt').symm)⟩
+    · simp [withQMem, ha, hg] at h
+
 end E2E
