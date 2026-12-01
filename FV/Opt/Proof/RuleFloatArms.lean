@@ -1,3 +1,4 @@
+import FV.Opt.Proof.RuleIntSplit
 import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
@@ -16,10 +17,17 @@ namespace Opt.Proof
 
 open Isle Isle.Opt Clif
 
+@[opt_monad] theorem tyInt_ofClif_vector (s : VShape) :
+    Rust.tyInt (CTy.ofClif (.vec s)) = none := rfl
+
+@[opt_monad] theorem ty_isFloat_vector (s : VShape) :
+    (Ty.vec s).isFloat = false := rfl
+
 @[opt_monad] theorem ty_isFloat_of_isInt {t : Ty} (h : t.isInt = true) : t.isFloat = false := by
   cases t <;> simp_all
 
-@[opt_monad] theorem ty_isFloat_of_not_isInt {t : Ty} (h : ¬t.isInt = true) :
+@[opt_monad] theorem ty_isFloat_of_not_isInt {t : Ty} (h : ¬t.isInt = true)
+    (hv : t.isVec = false) :
     t.isFloat = true := by
   cases t <;> simp_all
 
@@ -34,7 +42,8 @@ theorem ty_width_ne_16_of_not_isInt_old_false :
     ¬ ∀ t : Ty, ¬t.isInt = true → (16 == t.width) = false := fun h =>
   absurd (h .f16 (by decide)) (by decide)
 
-@[opt_monad] theorem ty_width_ne_128_of_not_isInt {t : Ty} (h : ¬t.isInt = true) :
+@[opt_monad] theorem ty_width_ne_128_of_not_isInt {t : Ty} (h : ¬t.isInt = true)
+    (hv : t.isVec = false) :
     (128 == t.width) = false := by
   cases t <;> simp_all [Ty.width]
 
@@ -59,5 +68,32 @@ variable {σ : Type} (G : EGraph σ)
   rfl
 
 end
+
+theorem scalar_zero_error_elim {ε α : Type} {e : ε} {a : α} {P : Prop}
+    (h : (Except.error e : Except ε α) = .ok a) : P := nomatch h
+set_option hygiene false in
+macro "rule_auto_scalar_zero " r:ident : tactic => `(tactic| (
+  rule_intro $r
+  rule_no_iflets
+  rule_lhs hG
+  all_goals opt_split_i128
+  all_goals opt_split_int
+  all_goals (
+    opt_eval hev [tyInt_ofClif_notInt, tyInt_ofClif_vector, ty_isFloat_vector]
+    repeat' (split at hev <;> (try (rename_i hq; opt_split_ite hq <;>
+      (try simp only [Option.some.injEq, reduceCtorEq, Bool.false_eq_true, ite_false, ↓reduceIte] at hq) <;>
+      try subst hq)) <;> try opt_eval hev [tyInt_ofClif_notInt, tyInt_ofClif_vector, ty_isFloat_vector])
+    try (simp only [reduceCtorEq] at hev; done)
+    try simp only [Option.map_eq_some_iff, Option.map_eq_none_iff] at *
+    opt_destruct
+    all_goals subst_vars
+    all_goals first
+    | exact Opt.Proof.scalar_zero_error_elim hev
+    | (simp only [Except.ok.injEq, Prod.mk.injEq] at hev
+       obtain ⟨rfl, rfl, rfl⟩ := hev
+       simp only [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false, V.value.injEq, reduceCtorEq] at hm
+       all_goals subst hm
+       all_goals opt_types))
+  all_goals (opt_some_subst; rule_finish_b)))
 
 end Opt.Proof

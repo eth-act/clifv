@@ -14,6 +14,7 @@ set_option linter.unusedSimpArgs false
 namespace Opt.Proof
 
 open Isle Isle.Opt
+attribute [local implicit_reducible] Clif.Ty.width Clif.VShape.width
 
 set_option maxHeartbeats 4000000
 
@@ -43,18 +44,18 @@ theorem ok_rule_icmp_380 {p : Isle.Program} (hd : Data p) : RuleOk p rule_icmp_3
 
 /-- `icmp.isle:438`. -/
 theorem ok_rule_icmp_438 {p : Isle.Program} (hd : Data p) : RuleOk p rule_icmp_438 := by
-  rule_auto_zi rule_icmp_438
+  rule_auto_scalar_zero rule_icmp_438
 
 /-- `icmp.isle:442`. -/
 theorem ok_rule_icmp_442 {p : Isle.Program} (hd : Data p) : RuleOk p rule_icmp_442 := by
-  rule_auto_zi rule_icmp_442
+  rule_auto_scalar_zero rule_icmp_442
 
 /-- `icmp.isle:447`. -/
 theorem ok_rule_icmp_447 {p : Isle.Program} (hd : Data p) : RuleOk p rule_icmp_447 := by
-  rule_auto_zi rule_icmp_447
+  rule_auto_scalar_zero rule_icmp_447
 
 /-- `icmp.isle:451`. -/
 theorem ok_rule_icmp_451 {p : Isle.Program} (hd : Data p) : RuleOk p rule_icmp_451 := by
-  rule_auto_zi rule_icmp_451
+  rule_auto_scalar_zero rule_icmp_451
 
 end Opt.Proof

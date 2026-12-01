@@ -13,20 +13,21 @@ set_option linter.unusedSimpArgs false
 namespace Opt.Proof
 
 open Isle Isle.Opt
+attribute [local implicit_reducible] Clif.Ty.width Clif.VShape.width
 
 set_option maxHeartbeats 4000000
 
 /-- `bitops.isle:737`. -/
 theorem ok_rule_bitops_737 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_737 := by
-  rule_auto_zi rule_bitops_737
+  rule_auto_scalar_zero rule_bitops_737
 
 /-- `bitops.isle:743`. -/
 theorem ok_rule_bitops_743 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_743 := by
-  rule_auto_zi rule_bitops_743
+  rule_auto_scalar_zero rule_bitops_743
 
 /-- `bitops.isle:753`. -/
 theorem ok_rule_bitops_753 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_753 := by
-  rule_auto_zi rule_bitops_753
+  rule_auto_scalar_zero rule_bitops_753
 
 /-- `bitops.isle:763`. -/
 theorem ok_rule_bitops_763 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_763 := by
@@ -34,7 +35,7 @@ theorem ok_rule_bitops_763 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bito
 
 /-- `bitops.isle:767`. -/
 theorem ok_rule_bitops_767 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_767 := by
-  rule_auto_zi rule_bitops_767
+  rule_auto_scalar_zero rule_bitops_767
 
 /-- `bitops.isle:773`. -/
 theorem ok_rule_bitops_773 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_773 := by
@@ -42,6 +43,6 @@ theorem ok_rule_bitops_773 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bito
 
 /-- `bitops.isle:777`. -/
 theorem ok_rule_bitops_777 {p : Isle.Program} (hd : Data p) : RuleOk p rule_bitops_777 := by
-  rule_auto_zi rule_bitops_777
+  rule_auto_scalar_zero rule_bitops_777
 
 end Opt.Proof
