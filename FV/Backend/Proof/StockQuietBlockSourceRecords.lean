@@ -10,9 +10,9 @@ private abbrev ColorState := Array Nat × Array Nat × Array (List Nat) × Nat
 private def bodyStep (start bi : Nat) (x : Clif.Stmt × Nat) (s : ColorState) : Id (ForInStep ColorState) :=
   if colored x.1.inst then
     pure (.yield (s.1.set! (start+x.2) bi,s.2.1.set! (start+x.2) s.2.2.2,
-      s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2+1))
+      s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2+1))
   else pure (.yield (s.1.set! (start+x.2) bi,s.2.1,
-    s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2))
+    s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2))
 private theorem body_color_at (start bi q : Nat) (xs : List (Clif.Stmt × Nat))
     (separate : ∀ x ∈ xs, colored x.1.inst = true → start+x.2 ≠ q) (s : ColorState) :
     ((forIn xs s (bodyStep start bi)).run).2.1[q]! = s.2.1[q]! := by
@@ -29,7 +29,7 @@ private theorem body_color_at (start bi q : Nat) (xs : List (Clif.Stmt × Nat))
     | true =>
       simp only [bodyStep,coloredHere,ite_true]
       change ((forIn xs (s.1.set! (start+x.2) bi,s.2.1.set! (start+x.2) s.2.2.2,
-        s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2+1) (bodyStep start bi)).run).2.1[q]! = s.2.1[q]!
+        s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2+1) (bodyStep start bi)).run).2.1[q]! = s.2.1[q]!
       rw [ih tail]
       exact Array.getElem!_set!_ne _ _ _ _ (separate x (List.mem_cons_self ..) coloredHere)
 
