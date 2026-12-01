@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Exercises emitted native code, not verified executable admission.
+set -euo pipefail
+cd -- "$(dirname -- "$0")/.."
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+export OMP_NUM_THREADS=2 OMP_THREAD_LIMIT=2 LEAN_NUM_THREADS=2 FV_MEMCAP=12G
+
+cat > "$d/witness.lean" <<'LEAN'
+import FV.Backend.Asm
+import FV.Backend.Regalloc
+import FV.Front.Raw
+
+open Backend
+
+def checked {α : Type} (r : Except String α) : IO α :=
+  match r with
+  | .ok a => pure a
+  | .error e => throw (IO.userError e)
+
+def prepared (src : List String) : Except String VCode := do
+  let f ← (Front.Raw.parseFunction src).mapError reprStr
+  let vc ← lowerFunctionWithQMem true f
+  prepareChecked vc
+
+def main (args : List String) : IO Unit := do
+  let tys := String.intercalate ", " (List.replicate 9 "i8x16")
+  let decls := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}: i8x16")
+  let vs := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}")
+  let callee ← checked (prepared [s!"function %qcallee({tys}) -> i8x16 " ++ "{",
+    "fn0 = %qshim(i64, i8x16) system_v", s!"block0({decls}):", "v9 = iconst.i64 17",
+    "call fn0(v9, v0)", "return v8", "}"])
+  let caller ← checked (prepared [s!"function %qcaller({tys}) -> i8x16 " ++ "{",
+    s!"fn0 = %qcallee({tys}) -> i8x16 system_v", s!"block0({decls}):",
+    s!"v9 = call fn0({vs})", "return v9", "}"])
+  let sel ← checked (prepared ["function %qselect(i32, i8x16, i8x16) -> i8x16 {",
+    "block0(v0: i32, v1: i8x16, v2: i8x16):", "v3 = select v0, v1, v2", "return v3", "}"])
+  let vcs := #[callee, caller, sel]
+  let rs ← match args with
+    | ["spill"] => pure (vcs.map spillAlloc)
+    | ["regalloc2", bin] => do
+      let answers ← checked (← runLeanRegalloc bin aarch64Env vcs)
+      answers.mapM fun answer => checked (answer.bind RAResult.oracle)
+    | _ => throw (IO.userError "expected spill or regalloc2 <binary>")
+  unless vcs.size == rs.size do throw (IO.userError "allocator result count mismatch")
+  for ((vc, rf), k) in (vcs.zip rs).toList.zipIdx do
+    let _ ← checked ((checkAlloc vc rf).mapError reprStr)
+    let af ← checked (lowerRFunc vc rf)
+    let asm ← checked (emitFunc k af)
+    IO.println asm.text
+LEAN
+
+cat > "$d/start.c" <<'C'
+typedef __UINT64_TYPE__ u64;
+typedef u64 V __attribute__((vector_size(16)));
+extern V qcaller(V,V,V,V,V,V,V,V,V);
+extern V qselect(int,V,V);
+/* Check one GPR and one SIMD argument, then clobber only caller-saved bits. */
+__asm__(".globl qshim\nqshim:\n"
+        "cmp x0, #17\nb.ne 1f\n"
+        "umov x9, v0.d[1]\nmov x10, #0x2222222222222222\ncmp x9, x10\nb.ne 1f\n"
+        "movi v0.16b, #255\nins v8.d[1], xzr\nret\n"
+        "1: mov x0, #2\nmov x8, #93\nsvc #0\n");
+void _start(void) {
+  V expected = {0x0123456789abcdefULL, 0xfedcba9876543210ULL};
+  V other = {0x1111111111111111ULL, 0x2222222222222222ULL};
+  V got = qcaller(other,other,other,other,other,other,other,other,expected);
+  V yes = qselect(7,expected,other), no = qselect(0,expected,other);
+  register long x0 __asm__("x0") = got[0] != expected[0] || got[1] != expected[1] ||
+      yes[0] != expected[0] || yes[1] != expected[1] || no[0] != other[0] || no[1] != other[1];
+  register long x8 __asm__("x8") = 93;
+  __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+  __builtin_unreachable();
+}
+C
+
+clang=${CLANG:-clang}
+qemu=${CLIF_NATIVE_QEMU:-qemu-aarch64-static}
+allocator=${LEAN_REGALLOC:-$PWD/rust/target/release/lean-regalloc}
+"$clang" --target=aarch64-linux-gnu -O2 -ffreestanding -fno-builtin -fno-stack-protector \
+  -c "$d/start.c" -o "$d/start.o"
+for mode in spill regalloc2; do
+  args=("$mode")
+  if [[ $mode == regalloc2 ]]; then args+=("$allocator"); fi
+  bash scripts/memcap.sh lake env lean --run "$d/witness.lean" "${args[@]}" > "$d/native.s"
+  "$clang" --target=aarch64-linux-gnu -c "$d/native.s" -o "$d/native.o"
+  rust-lld -flavor gnu -m aarch64elf -static -e _start "$d/start.o" "$d/native.o" -o "$d/native.elf"
+  "$qemu" "$d/native.elf"
+  printf '%s: ninth vector argument survived a call; both Q select outcomes matched\n' "$mode"
+done
