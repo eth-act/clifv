@@ -650,4 +650,71 @@ theorem qstore_frameScratch_line (env : Env) (b : Reg) (hb : b = .sp ∨ b = .x 
     rw [hbase]
     simp [Arm.LDST.Reg_offset.value, sxtx_id, Arm.read_gpr_zr, Arm.read_gpr, regX, rnum]
 
+/-- The scratch setup followed by the Q load reads the original frame address, not an
+address derived from the old scratch-register contents. -/
+theorem qload_frameScratch_steps (ctx : FnCtx) (env : Env) (b : Reg) (hb : b = .sp ∨ b = .x 29)
+    (off : Int) {rd : Nat} (hd : rd < 32) (fl : Clif.MemFlags) (s : Arm.ArmState)
+    (ha : Arm.CheckSPAlignment s) :
+    let pre := loadConst64 (.x 16) (u64 off)
+    let t := pcx s 16 (Arm.r .PC s + BitVec.ofNat 64 (4 * pre.length))
+      (BitVec.ofNat 64 (u64 off))
+    StepsOk env (pre ++ [.ins (.load .fpuLoad128 (.v rd) (.regExtended b (.x 16) .sxtx))
+      fl.trapCode]) s
+      (Arm.write_pc (Arm.read_pc t + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (regX s b + BitVec.ofInt 64 off) s) t)) := by
+  dsimp only
+  let pre := loadConst64 (.x 16) (u64 off)
+  let pc := Arm.r .PC s + BitVec.ofNat 64 (4 * pre.length)
+  let t := pcx s 16 pc (BitVec.ofNat 64 (u64 off))
+  have ht : Arm.CheckSPAlignment t := by
+    simpa [t, pcx, Arm.CheckSPAlignment, Arm.read_gpr, Arm.r_of_w_different] using ha
+  have haddr : regX t b + regX t (.x 16) = regX s b + BitVec.ofInt 64 off := by
+    have h := qFrameScratch_addr ctx b off s hb pc
+    change regX t b + Arm.extend_reg (regX t (.x 16)) (Arm.decode_reg_extend 7#3) 0 = _ at h
+    simpa only [sxtx_id] using h
+  have hread (a : BitVec 64) : Arm.read_mem_bytes 16 a t = Arm.read_mem_bytes 16 a s :=
+    read_mem_bytes_congr _ _ (fun _ _ => by simp [t, pcx, Arm.ArmState.mem_w_eq_mem])
+  obtain ⟨ai, henc, hex⟩ := qload_frameScratch_line
+    { env with pc := env.pc + 4 * pre.length } b hb hd t ht
+  refine StepsOk.append (steps_loadConst64 env (n := 16) (by omega) (u64 off) s)
+    ⟨ai, henc, ?_, ?_, ?_, ?_⟩
+  · rw [hex]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same] <;> rfl
+  · rw [hex]; simp [Arm.write_pc, Arm.write_sfp, Arm.r_of_w_different] <;> rfl
+  · rw [hex]; simp [Arm.write_pc, Arm.write_sfp, Arm.w_program] <;> rfl
+  · change _ = Arm.exec_inst ai t
+    rw [hex, haddr, hread]
+
+/-- The scratch setup followed by the Q store writes the original frame address, using the original Q payload. -/
+theorem qstore_frameScratch_steps (ctx : FnCtx) (env : Env) (b : Reg) (hb : b = .sp ∨ b = .x 29)
+    (off : Int) {rd : Nat} (hd : rd < 32) (fl : Clif.MemFlags) (s : Arm.ArmState)
+    (ha : Arm.CheckSPAlignment s) :
+    let pre := loadConst64 (.x 16) (u64 off)
+    let t := pcx s 16 (Arm.r .PC s + BitVec.ofNat 64 (4 * pre.length))
+      (BitVec.ofNat 64 (u64 off))
+    StepsOk env (pre ++ [.ins (.store .fpuStore128 (.v rd) (.regExtended b (.x 16) .sxtx))
+      fl.trapCode]) s
+      (Arm.write_pc (Arm.read_pc t + 4#64) (Arm.write_mem_bytes 16 (regX s b + BitVec.ofInt 64 off)
+        (Arm.read_sfp 128 (rnum rd) s) t)) := by
+  dsimp only
+  let pre := loadConst64 (.x 16) (u64 off)
+  let pc := Arm.r .PC s + BitVec.ofNat 64 (4 * pre.length)
+  let t := pcx s 16 pc (BitVec.ofNat 64 (u64 off))
+  have ht : Arm.CheckSPAlignment t := by
+    simpa [t, pcx, Arm.CheckSPAlignment, Arm.read_gpr, Arm.r_of_w_different] using ha
+  have haddr : regX t b + regX t (.x 16) = regX s b + BitVec.ofInt 64 off := by
+    have h := qFrameScratch_addr ctx b off s hb pc
+    change regX t b + Arm.extend_reg (regX t (.x 16)) (Arm.decode_reg_extend 7#3) 0 = _ at h
+    simpa only [sxtx_id] using h
+  have hvalue : Arm.read_sfp 128 (rnum rd) t = Arm.read_sfp 128 (rnum rd) s := by
+    simp [t, pcx, Arm.read_sfp, Arm.r_of_w_different]
+  obtain ⟨ai, henc, hex⟩ := qstore_frameScratch_line
+    { env with pc := env.pc + 4 * pre.length } b hb hd t ht
+  refine StepsOk.append (steps_loadConst64 env (n := 16) (by omega) (u64 off) s)
+    ⟨ai, henc, ?_, ?_, ?_, ?_⟩
+  · rw [hex]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same] <;> rfl
+  · rw [hex]; simp [Arm.write_pc, Arm.r_of_write_mem_bytes, Arm.r_of_w_different] <;> rfl
+  · rw [hex]; simp [Arm.write_pc, Arm.write_mem_bytes_program, Arm.w_program] <;> rfl
+  · change _ = Arm.exec_inst ai t
+    rw [hex, haddr, hvalue]
+
 end Backend.Proof
