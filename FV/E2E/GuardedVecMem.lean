@@ -260,7 +260,7 @@ theorem straight_qLoad_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (d base i
     simp (config := {decide := true}) only [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr,
       Arm.read_pc, Arm.write_pc, Arm.write_sfp, Arm.r_of_w_same, Arm.r_of_w_different, rnum]
     simp [ext_uxtw _ (by decide : 0 ≤ 32), ext_uxtw _ (by decide : 4 ≤ 32),
-      ext_sxtw _ (by decide : 0 ≤ 32), ext_sxtw _ (by decide : 4 ≤ 32), extendVal, lo64]
+      ext_sxtw _ (by decide : 0 ≤ 32), ext_sxtw _ (by decide : 4 ≤ 32), lo64]
 
 /-- The canonical extended-index Q store agrees with the guarded virtual address computation. -/
 theorem straight_qStore_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
@@ -289,6 +289,177 @@ theorem straight_qStore_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (d base 
     simp (config := {decide := true}) only [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr,
       Arm.read_pc, Arm.write_pc, Arm.read_sfp, regVal, Arm.r_of_w_same, Arm.r_of_w_different, rnum]
     simp [ext_uxtw _ (by decide : 0 ≤ 32), ext_uxtw _ (by decide : 4 ≤ 32),
-      ext_sxtw _ (by decide : 0 ≤ 32), ext_sxtw _ (by decide : 4 ≤ 32), extendVal, lo64]
+      ext_sxtw _ (by decide : 0 ≤ 32), ext_sxtw _ (by decide : 4 ≤ 32), lo64]
+
+/-- The canonical execution of a frame-relative Q load may use x16, but only the Q
+destination and masked scratch state change. -/
+theorem ss_qLoad_frame {F : BitVec 64 → Prop} {ctx : FnCtx} {i : MInst} {uses : List CV}
+    {w : Arm.ArmState} {ops : Array Operand} {fl : Clif.MemFlags} {am : AMode}
+    {a : BitVec 64} (hops : i.operands = .ok ops)
+    (hic : i.assign (canonRegs ops) = .ok (.load .fpuLoad128 (.v 0) am fl))
+    (hdv : ∀ s, defVals ops (canonRegs ops) s = [regVal s (.v 0)])
+    (hsw : SameWorld F (placeUses ops (canonRegs ops) uses w) w)
+    (herr : Arm.r .ERR w = .None) (hal : Arm.CheckSPAlignment w)
+    (ha : am.addr ctx 16 (placeUses ops (canonRegs ops) uses w) = a) (hav : Avoids F 16 a)
+    (b : Reg) (hb : b = .sp ∨ b = .x 29) (off : Int)
+    (haddr : ∀ s, am.addr ctx 16 s = regX s b + BitVec.ofInt 64 off)
+    (hf : memFinalize ctx am 16 = memFinalize ctx (.regOffset b off) 16) :
+    ∃ w', straightSem F ctx i uses w = some ([Arm.read_mem_bytes 16 a w], w', .next) ∧
+      SameWorld F w' w := by
+  generalize ht : placeUses ops (canonRegs ops) uses w = t at hsw ha
+  have hal' : Arm.CheckSPAlignment t :=
+    align_of_spEq (sw_r_eq hsw (f := .GPR 31#5) (by simp [Masked])).symm hal
+  obtain ⟨pc, o, hex⟩ := execMInst_qload_frame ctx env0 b hb am off (rd := 0) (by decide) fl t hal' hf
+  rw [← haddr, ha] at hex
+  have hread : Arm.read_mem_bytes 16 a t = Arm.read_mem_bytes 16 a w := by
+    simpa [ldV, ScalarSize.bytes] using ldV_congr .size128 hsw.2.1 hav
+  let u := Arm.w .PC pc (Arm.w (.SFP 0#5) (Arm.read_mem_bytes 16 a t) (x16w o t))
+  have hsame : SameWorld F u w := SameWorld.w_left (by simp [Masked])
+    (SameWorld.w_left (by simp [Masked]) (sameWorld_x16w o none hsw))
+  refine ⟨u, ?_, hsame⟩
+  have haccess : ∀ p ∈ (MInst.load .fpuLoad128 (.v 0) am fl).accesses ctx
+      (placeUses ops (canonRegs ops) uses w), Avoids F p.2 p.1 := by
+    rw [ht]
+    intro p hp
+    simp [MInst.accesses] at hp
+    subst p
+    change Avoids F 16 (am.addr ctx 16 t)
+    rwa [ha]
+  have hex' : execMInst ctx env0 (.load .fpuLoad128 (.v 0) am fl)
+      (placeUses ops (canonRegs ops) uses w) = some u := by
+    rw [ht]
+    exact hex
+  rw [straightSem_of hops hic haccess hex' ?_ ?_, hdv]
+  · simp [u, regVal, rnum, hread]
+  · rw [← herr]; exact hsame.1 .ERR (by simp [Masked])
+  · exact hsame.2.2
+
+/-- The canonical frame Q store writes all sixteen bytes and masks the optional scratch update. -/
+theorem ss_qStore_frame {F : BitVec 64 → Prop} {ctx : FnCtx} {i : MInst} {uses : List CV}
+    {w : Arm.ArmState} {ops : Array Operand} {fl : Clif.MemFlags} {am : AMode}
+    {a : BitVec 64} {v : CV} (hops : i.operands = .ok ops)
+    (hic : i.assign (canonRegs ops) = .ok (.store .fpuStore128 (.v 0) am fl))
+    (hdv : ∀ s, defVals ops (canonRegs ops) s = [])
+    (hsw : SameWorld F (placeUses ops (canonRegs ops) uses w) w)
+    (hv : regVal (placeUses ops (canonRegs ops) uses w) (.v 0) = v)
+    (herr : Arm.r .ERR w = .None) (hal : Arm.CheckSPAlignment w)
+    (ha : am.addr ctx 16 (placeUses ops (canonRegs ops) uses w) = a) (hav : Avoids F 16 a)
+    (b : Reg) (hb : b = .sp ∨ b = .x 29) (off : Int)
+    (haddr : ∀ s, am.addr ctx 16 s = regX s b + BitVec.ofInt 64 off)
+    (hf : memFinalize ctx am 16 = memFinalize ctx (.regOffset b off) 16) :
+    ∃ w', straightSem F ctx i uses w = some ([], w', .next) ∧
+      SameWorld F w' (Arm.write_mem_bytes 16 a v w) := by
+  generalize ht : placeUses ops (canonRegs ops) uses w = t at hsw hv ha
+  have hal' : Arm.CheckSPAlignment t :=
+    align_of_spEq (sw_r_eq hsw (f := .GPR 31#5) (by simp [Masked])).symm hal
+  obtain ⟨pc, o, hex⟩ := execMInst_qstore_frame ctx env0 b hb am off (rd := 0) (by decide) fl t hal' hf
+  have hv' : Arm.read_sfp 128 (rnum 0) t = v := hv
+  rw [← haddr, ha, hv'] at hex
+  let u := Arm.w .PC pc (Arm.write_mem_bytes 16 a v (x16w o t))
+  have hsame : SameWorld F u (Arm.write_mem_bytes 16 a v w) :=
+    SameWorld.w_left (by simp [Masked])
+      (SameWorld.write_mem_bytes (sameWorld_x16w o none hsw) _ _ _)
+  refine ⟨u, ?_, hsame⟩
+  have haccess : ∀ p ∈ (MInst.store .fpuStore128 (.v 0) am fl).accesses ctx
+      (placeUses ops (canonRegs ops) uses w), Avoids F p.2 p.1 := by
+    rw [ht]
+    intro p hp
+    simp [MInst.accesses] at hp
+    subst p
+    change Avoids F 16 (am.addr ctx 16 t)
+    rwa [ha]
+  have hex' : execMInst ctx env0 (.store .fpuStore128 (.v 0) am fl)
+      (placeUses ops (canonRegs ops) uses w) = some u := by
+    rw [ht]
+    exact hex
+  rw [straightSem_of hops hic haccess hex' ?_ ?_, hdv]
+  · rw [hsame.1 .ERR (by simp [Masked]), Arm.r_of_write_mem_bytes, herr]
+  · rw [hsame.2.2, Arm.write_mem_bytes_program]
+
+set_option maxHeartbeats 1000000 in
+/-- A Q load through any source-admitted address has the canonical 16-byte read effect. -/
+theorem straight_qLoad (F : BitVec 64 → Prop) (ctx : FnCtx) (d : Nat) (am : AMode)
+    (fl : Clif.MemFlags) (us : List CV) (w : Arm.ArmState) (a : BitVec 64)
+    (ha : amodeAddr ctx.slotBase am 16 us w = some a) (hav : Avoids F 16 a)
+    (herr : Arm.r .ERR w = .None) (hal : Arm.CheckSPAlignment w) :
+    ∃ w', straightSem F ctx (.load .fpuLoad128 (.vreg d .float) am fl) us w =
+      some ([Arm.read_mem_bytes 16 a w], w', .next) ∧ SameWorld F w' w := by
+  have ha' := ha
+  unfold amodeAddr at ha
+  split at ha
+  · cases ha
+    exact straight_qLoad_reg F ctx _ _ _ fl _ _ w hav herr
+  · cases ha
+    exact straight_qLoad_scaled F ctx _ _ _ fl _ _ w hav herr
+  · split at ha
+    · rename_i he
+      cases ha
+      exact straight_qLoad_extended F ctx _ _ _ _ he true fl _ _ w hav herr
+    · cases ha
+  · split at ha
+    · rename_i e b j he
+      cases ha
+      simpa only [Bool.false_eq_true, ite_false, BitVec.shiftLeft_zero] using
+        straight_qLoad_extended F ctx d _ _ e he false fl b j w
+          (by simpa only [Bool.false_eq_true, ite_false, BitVec.shiftLeft_zero] using hav) herr
+    · cases ha
+  · exact straight_qLoad_unscaled F ctx _ _ _ fl _ w a ha' hav herr
+  · exact straight_qLoad_unsigned F ctx _ _ _ fl _ w a ha' hav herr
+  · cases ha
+    rename_i off
+    exact ss_qLoad_frame (am := .slotOffset off) rfl rfl (by mr_fin) (by mr_fin)
+      herr hal (by mr_fin) hav .sp (.inl rfl) (off + ctx.slotBase) (fun _ => rfl) rfl
+  · cases ha
+    rename_i off
+    exact ss_qLoad_frame (am := .spOffset off) rfl rfl (by mr_fin) (by mr_fin)
+      herr hal (by mr_fin) hav .sp (.inl rfl) off (fun _ => rfl) rfl
+  · cases ha
+    rename_i off
+    exact ss_qLoad_frame (am := .fpOffset off) rfl rfl (by mr_fin) (by mr_fin)
+      herr hal (by mr_fin) hav (.x 29) (.inr rfl) off (fun _ => rfl) rfl
+  · cases ha
+
+set_option maxHeartbeats 1000000 in
+/-- A Q store through any source-admitted address has the canonical 16-byte write effect. -/
+theorem straight_qStore (F : BitVec 64 → Prop) (ctx : FnCtx) (d : Nat) (am : AMode)
+    (fl : Clif.MemFlags) (v : CV) (us : List CV) (w : Arm.ArmState) (a : BitVec 64)
+    (ha : amodeAddr ctx.slotBase am 16 us w = some a) (hav : Avoids F 16 a)
+    (herr : Arm.r .ERR w = .None) (hal : Arm.CheckSPAlignment w) :
+    ∃ w', straightSem F ctx (.store .fpuStore128 (.vreg d .float) am fl) (v :: us) w =
+      some ([], w', .next) ∧ SameWorld F w' (Arm.write_mem_bytes 16 a v w) := by
+  have ha' := ha
+  unfold amodeAddr at ha
+  split at ha
+  · cases ha
+    exact straight_qStore_reg F ctx _ _ _ fl v _ _ w hav herr
+  · cases ha
+    exact straight_qStore_scaled F ctx _ _ _ fl v _ _ w hav herr
+  · split at ha
+    · rename_i he
+      cases ha
+      exact straight_qStore_extended F ctx _ _ _ _ he true fl v _ _ w hav herr
+    · cases ha
+  · split at ha
+    · rename_i e b j he
+      cases ha
+      simpa only [Bool.false_eq_true, ite_false, BitVec.shiftLeft_zero] using
+        straight_qStore_extended F ctx d _ _ e he false fl v b j w
+          (by simpa only [Bool.false_eq_true, ite_false, BitVec.shiftLeft_zero] using hav) herr
+    · cases ha
+  · exact straight_qStore_unscaled F ctx _ _ _ fl v _ w a ha' hav herr
+  · exact straight_qStore_unsigned F ctx _ _ _ fl v _ w a ha' hav herr
+  · cases ha
+    rename_i off
+    exact ss_qStore_frame (am := .slotOffset off) rfl rfl (by mr_fin) (by mr_fin)
+      (by simp [regVal]; mr_simp) herr hal (by mr_fin) hav .sp (.inl rfl) (off + ctx.slotBase) (fun _ => rfl) rfl
+  · cases ha
+    rename_i off
+    exact ss_qStore_frame (am := .spOffset off) rfl rfl (by mr_fin) (by mr_fin)
+      (by simp [regVal]; mr_simp) herr hal (by mr_fin) hav .sp (.inl rfl) off (fun _ => rfl) rfl
+  · cases ha
+    rename_i off
+    exact ss_qStore_frame (am := .fpOffset off) rfl rfl (by mr_fin) (by mr_fin)
+      (by simp [regVal]; mr_simp) herr hal (by mr_fin) hav (.x 29) (.inr rfl) off (fun _ => rfl) rfl
+  · cases ha
 
 end Backend.Proof
