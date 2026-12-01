@@ -25,6 +25,17 @@ structure TyMap where
   map : Ty → Option Ty
   width : ∀ t t', map t = some t' → t'.width = t.width
 
+/-- Retype only 128-bit fixed vectors, leaving scalar `i128` and smaller vectors alone. -/
+def vec128 : TyMap where
+  map t := if t.isVec && t.width == 128 then some .i128 else none
+  width t t' h := by
+    split at h
+    next ht =>
+      simp only [Bool.and_eq_true, beq_iff_eq] at ht
+      have he := Option.some.inj h
+      simpa [← he, Ty.width] using ht.2.symm
+    next => contradiction
+
 variable (σ : TyMap)
 
 /-- A plain `load`/`store` at a type `σ` maps accesses memory at its image. -/
@@ -76,6 +87,15 @@ def okB (f : Function) : Bool :=
   let V := vals σ f
   f.blocks.all fun b => b.params.all (fun p => !V.contains p.1) && b.body.all (stmtOkB σ V) &&
     (termOperands b.term).all (!V.contains ·)
+
+/-- Select the narrow vector-memory route only when a load will be retyped and
+its retagged values cannot escape through an untransformed operand. -/
+def useVec128 (f : Function) : Bool :=
+  (f.blocks.any fun b => b.body.any fun st => isRLoad vec128 st.inst) && okB vec128 f
+
+/-- Shared input to scalar legalization. Functions outside the narrow route are unchanged. -/
+def prepareVec128 (f : Function) : Function :=
+  if useVec128 f then retype vec128 f else f
 
 /-- A value retyped by `σ`: the same bits at the image of its type. -/
 def retag (x : Val) : Val :=

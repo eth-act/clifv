@@ -657,4 +657,18 @@ theorem retype_simX (f : Function) (hok : okB Ïƒ f = true) : FunSimX f (retype Ï
     simp only [((setMany_spec hset).2 v).1 hn]
     rfl
 
+/-- The shared preparation simulates its input whether or not retyping is selected. -/
+theorem prepareVec128_simX (f : Function) : FunSimX f (prepareVec128 f) := by
+  unfold prepareVec128
+  split
+  next h =>
+    simp only [useVec128, Bool.and_eq_true] at h
+    exact retype_simX f h.2
+  next => exact FunSimX.refl f
+
+/-- Pointwise preparation preserves the simulation relation for linked calls. -/
+theorem prepareVec128_funsSimX (fs : List Function) :
+    FunsSimX fs (fs.map prepareVec128) :=
+  FunsSimX.map prepareVec128_simX
+
 end Opt.Retype
