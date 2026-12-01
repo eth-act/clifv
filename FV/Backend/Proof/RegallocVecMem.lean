@@ -119,4 +119,70 @@ theorem corr_qLoad_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (
   intro e rd rn hd hb s
   exact ⟨Arm.read_pc s + 4#64, none, execMInst_qload_unscaled ctx e hd (by omega) hmin hmax fl s⟩
 
+/-- A checked one-base Q store transfers the same 128-bit value as its canonical run. -/
+theorem corr_qStore1 (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n : Nat)
+    (fl : Clif.MemFlags) (A : Reg → AMode) (g : BitVec 64 → BitVec 64)
+    (hA : ∀ (e : Env) (r b : Nat), r < 32 → b < 29 → ∀ s,
+      ∃ pc o, execMInst ctx e (.store .fpuStore128 (.v r) (A (.x b)) fl) s =
+        some (Arm.w .PC pc (Arm.write_mem_bytes 16 (g (Arm.r (.GPR (rnum b)) s))
+          (regVal s (.v r)) (x16w o s))))
+    (hg : ∀ b s, (A (.x b)).addr ctx 16 s = g (Arm.r (.GPR (rnum b)) s)) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) (A (r.getD 1 .xzr)) fl) := by
+  intro regs s w t' ha hw _ hacc hex _
+  have hs := ha.size
+  simp only [List.size_toArray, List.length_cons, List.length_nil] at hs
+  have hf := ha.fits
+  obtain ⟨r0, r1, rfl⟩ := regs2 hs
+  simp [RegFits] at hf
+  rcases hf with ⟨⟨n0, rfl, hn0⟩, ⟨n1, rfl, hn1⟩⟩
+  have hcanon : canonRegs #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩] =
+      #[.v 0, .x 1] := by
+    simp [canonRegs, canonReg, canonBase, List.range_succ]
+  let t := Arm.w (.GPR 1#5) (Arm.r (.GPR (rnum n1)) s)
+    (Arm.w (.SFP 0#5) (regVal s (.v n0)) w)
+  have ht : placeUses #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (canonRegs #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩])
+      (useVals #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩] #[.v n0, .x n1] s) w = t := by
+    simp [placeUses, useVals, hcanon, Operand.isUse, lo64, regVal, rnum, t]
+  rw [ht, hcanon] at hex hacc
+  rw [hcanon]
+  have hw' : SameWorld F s t := SameWorld.w_right (by simp [Masked])
+    (SameWorld.w_right (by simp [Masked]) hw)
+  have haddr : g (Arm.r (.GPR (rnum 1)) t) = g (Arm.r (.GPR (rnum n1)) s) := by
+    simp [t, rnum]
+  have hv : regVal t (.v 0) = regVal s (.v n0) := by
+    simp [t, regVal, rnum]
+  have hav : Avoids F 16 (g (Arm.r (.GPR (rnum n1)) s)) := by
+    have h := hacc ((A (.x 1)).addr ctx 16 t, 16) (by simp [MInst.accesses, StoreOp.bytes])
+    rwa [hg, haddr] at h
+  obtain ⟨_, _, hS⟩ := hA env n0 n1 hn0 hn1.1 s
+  obtain ⟨_, _, hC⟩ := hA env0 0 1 (by decide) (by decide) t
+  rw [haddr, hv] at hC
+  obtain ⟨S, T, hs, ht, hW, hF, hOther⟩ := qStore_core hw' hav hS hC
+  change execMInst ctx env0 (.store .fpuStore128 (.v 0) (A (.x 1)) fl) t = some t' at hex
+  rw [ht] at hex
+  cases hex
+  exact ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef], fun r hr _ => hOther r hr⟩
+
+/-- Checked allocation correspondence for a Q store with a scaled immediate. -/
+theorem corr_qStore_unsigned (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n off : Nat)
+    (fl : Clif.MemFlags) (hmod : off % 16 = 0) (hmax : off / 16 < 4096) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) (.unsignedOffset (r.getD 1 .xzr) off) fl) := by
+  refine corr_qStore1 F ctx env d n fl (fun b => .unsignedOffset b off)
+    (fun x => x + BitVec.ofNat 64 off) ?_ (fun _ _ => rfl)
+  intro e rd rn hd hb s
+  exact ⟨Arm.read_pc s + 4#64, none, execMInst_qstore_unsigned ctx e hd (by omega) hmod hmax fl s⟩
+
+/-- Checked allocation correspondence for a Q store with a signed unscaled immediate. -/
+theorem corr_qStore_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n : Nat)
+    (off : Int) (fl : Clif.MemFlags) (hmin : -256 ≤ off) (hmax : off < 256) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) (.unscaled (r.getD 1 .xzr) off) fl) := by
+  refine corr_qStore1 F ctx env d n fl (fun b => .unscaled b off)
+    (fun x => x + BitVec.ofInt 64 off) ?_ (fun _ _ => rfl)
+  intro e rd rn hd hb s
+  exact ⟨Arm.read_pc s + 4#64, none, execMInst_qstore_unscaled ctx e hd (by omega) hmin hmax fl s⟩
+
 end Backend.Proof
