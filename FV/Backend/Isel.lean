@@ -196,6 +196,10 @@ the types at which `instData` accepts the data-movement instructions (`f32const`
 operations. -/
 def valTyOk (ty : Clif.Ty) : Bool := eTy ty || ty.isArithFloat
 
+/-- Register-sized values admitted by the opt-in native Q lowering context. -/
+def nativeQValTyOk (ty : Clif.Ty) : Bool :=
+  valTyOk ty || (match ty with | .vec sh => sh.width == 128 | _ => false)
+
 /-- The register class of a value of type `t` (`regClass?`; `.int` where it has none). -/
 def CTy.valClass (t : CTy) : RegClass := (t.regClass?).getD .int
 
@@ -1490,7 +1494,9 @@ def slotLayout (slots : List (Nat × Clif.StackSlot)) : List (Nat × Nat) × Nat
 /-- Build the lowering context of a function: instruction table (statements, then the
 terminator, block by block), value types/definitions, and one vreg per value, of the class of
 its type (`CTy.regClass?`: `.int` for `i8..i64`, `.float` for `f32`/`f64`). -/
-def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × LState) := do
+def buildCtx (f : Clif.Function) (allowQMem : Bool := false) :
+    Except String (Ctx × Array (Nat × Nat) × LState) := do
+  let accepts := if allowQMem then nativeQValTyOk else valTyOk
   let sigOf (r : Nat) : Option Clif.Signature := (f.extern? r).map (·.sig)
   -- value ids and types
   let mut maxV := 0
@@ -1505,16 +1511,16 @@ def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × L
   let mut ranges : Array (Nat × Nat) := #[]
   for b in f.blocks do
     for (v, ty) in b.params do
-      if !valTyOk ty then throw s!"block parameter v{v} is {ty.name}"
+      if !accepts ty then throw s!"block parameter v{v} is {ty.name}"
       valTy := valTy.set! v (some (CTy.ofClif ty))
     let start := insts.size
     for s in b.body do
-      let data ← instData f s.inst
+      let data ← instData f s.inst (allowQMem := allowQMem)
       let some tys := s.inst.resultTypes sigOf (f.sigDecls.lookup ·) |
         throw "ill-typed instruction"
       if tys.length != s.results.length then throw "result count mismatch"
       for (r, ty) in s.results.zip tys do
-        if !valTyOk ty then throw s!"value v{r} is {ty.name}"
+        if !accepts ty then throw s!"value v{r} is {ty.name}"
         valTy := valTy.set! r (some (CTy.ofClif ty))
         valDef := valDef.set! r (some insts.size)
       insts := insts.push ⟨data, s.results, tys.map CTy.ofClif, some s.inst⟩
