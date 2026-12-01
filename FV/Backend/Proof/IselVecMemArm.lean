@@ -442,4 +442,52 @@ theorem execMInst_qstore_extended (ctx : FnCtx) (env : Env) {rd rn rm : Nat}
   rw [execLines_one ht (by rw [hx]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), hx]
   rfl
 
+/-- At width 16, a frame base plus displacement normalizes to signed immediate, scaled
+immediate, or an exact scratch-register displacement. -/
+theorem qMemFinalize_regOffset (ctx : FnCtx) (base : Reg) (off : Int) :
+    (∃ k : Int, k = off ∧ -256 ≤ k ∧ k < 256 ∧
+      memFinalize ctx (.regOffset base off) 16 = .ok ([], .unscaled base k)) ∨
+    (∃ k : Nat, (k : Int) = off ∧ k % 16 = 0 ∧ k / 16 < 4096 ∧
+      memFinalize ctx (.regOffset base off) 16 = .ok ([], .unsignedOffset base k)) ∨
+    memFinalize ctx (.regOffset base off) 16 =
+      .ok (loadConst64 (.x 16) (u64 off), .regExtended base (.x 16) .sxtx) := by
+  cases h9 : simm9? off with
+  | some k =>
+    have hk : k = off ∧ -256 ≤ k ∧ k ≤ 255 := by
+      simp only [simm9?] at h9
+      split at h9 <;> simp_all
+    exact .inl ⟨k, hk.1, hk.2.1, by have := hk.2.2; omega, by simp [memFinalize, h9]⟩
+  | none =>
+    cases hu : uimm12Scaled? off 16 with
+    | some k =>
+      have hk : (k : Int) = off ∧ k % 16 = 0 ∧ k ≤ 4095 * 16 := by
+        simp only [uimm12Scaled?] at hu
+        split at hu
+        · rename_i hc
+          simp only [Option.some.injEq] at hu
+          subst hu
+          obtain ⟨h0, h1, h2⟩ := hc
+          exact ⟨Int.toNat_of_nonneg h0, by simpa using h2, by omega⟩
+        · cases hu
+      exact .inr (.inl ⟨k, hk.1, hk.2.1, by have := hk.2.2; omega,
+        by simp [memFinalize, h9, hu]⟩)
+    | none => exact .inr (.inr (by simp [memFinalize, h9, hu]))
+
+/-- Materializing a large frame offset in x16 preserves the base and computes the exact
+signed byte displacement, including offsets that wrap modulo the address width. -/
+theorem qFrameScratch_addr (ctx : FnCtx) (base : Reg) (off : Int) (s : Arm.ArmState)
+    (hbase : base = .sp ∨ base = .x 29) (pc : BitVec 64) :
+    (AMode.regExtended base (.x 16) .sxtx).addr ctx 16
+      (pcx s 16 pc (BitVec.ofNat 64 (u64 off))) = regX s base + BitVec.ofInt 64 off := by
+  have hB : regX (pcx s 16 pc (BitVec.ofNat 64 (u64 off))) base = regX s base := by
+    rcases hbase with rfl | rfl <;>
+      simp [pcx, regX, rnum, spOf, Arm.r_of_w_different]
+  have h16 : regX (pcx s 16 pc (BitVec.ofNat 64 (u64 off))) (.x 16) =
+      BitVec.ofNat 64 (u64 off) := by
+    simp [pcx, regX, rnum, Arm.r_of_w_different, Arm.r_of_w_same]
+  change regX (pcx s 16 pc (BitVec.ofNat 64 (u64 off))) base +
+    Arm.extend_reg (regX (pcx s 16 pc (BitVec.ofNat 64 (u64 off))) (.x 16))
+      (Arm.decode_reg_extend 7#3) 0 = _
+  rw [hB, h16, sxtx_id, ofNat_u64]
+
 end Backend.Proof
