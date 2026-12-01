@@ -1,4 +1,4 @@
-import FV.Backend.Proof.RegallocOperands
+import FV.Backend.Proof.RegallocCSem
 
 namespace Backend.Proof
 
@@ -110,5 +110,101 @@ theorem nativeQSelect_encoded (env : Env) (ctx : FnCtx) (ps : PState)
     qskip_encoded _ out hout, qmov_encoded _ d n hd hn, ?_⟩
   intro s
   exact nativeQSelect_step s (rnum d) (rnum n) (rnum m) cond
+
+/-- Execute the local branch expansion via its encoded instructions, without
+requiring the straight-line runner to follow an internal branch. -/
+def execQSelect (env : Env) (d n m : Nat) (cond : Cond) (s : Arm.ArmState) :
+    Option Arm.ArmState := do
+  let lbl : Lbl → Option Nat
+    | .loop 0 => some (env.pc + 12)
+    | .loop 1 => some (env.pc + 16)
+    | _ => none
+  let a ← (Insn.bcond cond (.loop 0)).toArmInst { env with lbl } |>.toOption
+  let b ← (Insn.fpuMove128 (.v d) (.v m)).toArmInst { env with lbl, pc := env.pc + 4 } |>.toOption
+  let c ← (Insn.b (.loop 1)).toArmInst { env with lbl, pc := env.pc + 8 } |>.toOption
+  let e ← (Insn.fpuMove128 (.v d) (.v n)).toArmInst { env with lbl, pc := env.pc + 12 } |>.toOption
+  let t := Arm.exec_inst a s
+  pure (if Arm.read_pc t = Arm.read_pc s + 12 then Arm.exec_inst e t
+    else Arm.exec_inst c (Arm.exec_inst b t))
+
+theorem execQSelect_ok (env : Env) (d n m : Nat) (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31)
+    (cond : Cond) (s : Arm.ArmState) :
+    execQSelect env d n m cond s = some
+      (Arm.w .PC (Arm.read_pc s + 16)
+        (Arm.w (.SFP (rnum d)) (if Arm.ConditionHolds cond.bits s
+          then Arm.r (.SFP (rnum n)) s else Arm.r (.SFP (rnum m)) s) s)) := by
+  let lbl : Lbl → Option Nat
+    | .loop 0 => some (env.pc + 12)
+    | .loop 1 => some (env.pc + 16)
+    | _ => none
+  obtain ⟨a, b, c, e, -, ha, hb, hc, he, h⟩ := nativeQSelect_encoded
+    {env with lbl} {k := 0, slotBase := 0} {} d n m hd hn hm cond rfl rfl
+  unfold execQSelect
+  change (do
+    let a ← (Insn.bcond cond (.loop 0)).toArmInst {env with lbl} |>.toOption
+    let b ← (Insn.fpuMove128 (.v d) (.v m)).toArmInst {env with lbl, pc := env.pc + 4} |>.toOption
+    let c ← (Insn.b (.loop 1)).toArmInst {env with lbl, pc := env.pc + 8} |>.toOption
+    let e ← (Insn.fpuMove128 (.v d) (.v n)).toArmInst {env with lbl, pc := env.pc + 12} |>.toOption
+    let t := Arm.exec_inst a s
+    pure (if Arm.read_pc t = Arm.read_pc s + 12 then Arm.exec_inst e t
+      else Arm.exec_inst c (Arm.exec_inst b t))) = _
+  rw [ha, hb, hc, he]
+  exact congrArg some (h s)
+
+/-- Execute a physical native Q select using the branch-aware runner. -/
+def execQSelectInst (env : Env) : MInst → Arm.ArmState → Option Arm.ArmState
+  | .vecCSel (.v d) (.v n) (.v m) c => execQSelect env d n m c
+  | _ => fun _ => none
+
+/-- The virtual select reads the whole chosen operand and leaves the world unchanged. -/
+def qSelectSem : Sem
+  | .vecCSel _ _ _ c, [a, b], w => some ([if Arm.ConditionHolds c.bits w then a else b], w, .next)
+  | _, _, _ => none
+
+theorem os_qSelect (F : BitVec 64 → Prop) (env : Env) (d n m : Nat) (c : Cond) :
+    OperandsSound F (execQSelectInst env) qSelectSem
+      (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) c) := by
+  intro check wh ops regs i' s w outs w' hops hst hasg hw _ _ hsem
+  have hops' : ops = #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .float, .use, .early, .reg⟩,
+      ⟨m, .float, .use, .early, .reg⟩] := Except.ok.inj hops.symm
+  subst ops
+  have ha := allocOk_of_checkStatic hst
+  obtain ⟨rd, rn, rm, rfl⟩ := regs3 ha.size
+  have hf := ha.fits
+  simp [RegFits] at hf
+  obtain ⟨⟨D, rfl, hD⟩, ⟨N, rfl, hN⟩, ⟨M, rfl, hM⟩⟩ := hf
+  have hassign : i' = .vecCSel (.v D) (.v N) (.v M) c := (Except.ok.inj hasg).symm
+  subst i'
+  simp [qSelectSem, useVals, Operand.isUse] at hsem
+  obtain ⟨rfl, rfl, -⟩ := hsem
+  have hc := ConditionHolds_sameWorld hw c.bits
+  let v := if Arm.ConditionHolds c.bits w then regVal s (.v N) else regVal s (.v M)
+  let t := Arm.w .PC (Arm.read_pc s + 16) (Arm.w (.SFP (rnum D)) v s)
+  refine ⟨t, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · change execQSelect env D N M c s = some t
+    rw [execQSelect_ok _ _ _ _ (by omega) (by omega) (by omega), hc]
+    rfl
+  · exact SameWorld.w_left (by simp [Masked]) (SameWorld.w_left (by simp [Masked]) hw)
+  · refine ⟨?_, ?_, ?_⟩
+    · simp [t, spOf, Arm.r_of_w_different]
+    · intro a _
+      simp [t, Arm.ArmState.mem_w_eq_mem]
+    · simp [t, Arm.r_of_w_different]
+  · intro p hp
+    have hp' : p = ((⟨d, .float, .def, .late, .reg⟩, .v D), v) := by
+      simpa [defRegs, Operand.isDef, v] using hp
+    subst p
+    simp [t, regVal, Arm.r_of_w_different, Arm.r_of_w_same]
+  · intro r hr hnd _
+    have hne : .v D ≠ r := hnd ⟨⟨d, .float, .def, .late, .reg⟩, .v D⟩ (by simp) rfl
+    rcases allocatable_cases hr with ⟨k, rfl, hk⟩ | ⟨k, rfl, hk⟩
+    · simp [t, regVal, Arm.r_of_w_different]
+    · have hneq : rnum k ≠ rnum D := rnum_ne (by omega) (by omega) (by
+        intro e
+        subst k
+        exact hne rfl)
+      simp [t, regVal, Arm.r_of_w_different, hneq]
+  · intro r hr
+    simp [MInst.clobbers] at hr
 
 end Backend.Proof
