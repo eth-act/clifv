@@ -1360,10 +1360,14 @@ def MInst.ofV (v : V) : Option MInst := do
     return .fpuLoad .size32 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuLoad64, [rd, m, fl] =>
     return .fpuLoad .size64 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
+  | VIdx.MInst.FpuLoad128, [rd, m, fl] =>
+    return .load .fpuLoad128 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuStore32, [rd, m, fl] =>
     return .fpuStore .size32 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuStore64, [rd, m, fl] =>
     return .fpuStore .size64 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
+  | VIdx.MInst.FpuStore128, [rd, m, fl] =>
+    return .store .fpuStore128 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuCSel32, [rd, rn, rm, c] =>
     return .fpuCSel .size32 (← rd.reg?) (← rn.reg?) (← rm.reg?) (← c.cond?)
   | VIdx.MInst.FpuCSel64, [rd, rn, rm, c] =>
