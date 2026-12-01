@@ -73,11 +73,16 @@ def loadOracle (path : System.FilePath) : IO (Except String (List OracleRecord))
       | .error e => return .error s!"{path}: {e}"
   return .ok out.toList
 
+/-- The interpreter's vector `DataValue` carries the width but not the lane type.
+Its JSON tag describes the same bytes as a vector of i8 lanes. -/
+private def oracleTypeName (ty : Ty) : String :=
+  if ty.isVec then s!"i8x{ty.bytes}" else ty.name
+
 /-- Agreement of our outcome with the interpreter's. `none`: the oracle reported an error
 (no comparison possible). -/
 def agree (o : Outcome) (a : OracleActual) : Option Bool :=
   match o, a with
-  | .returned vs _, .returned ws => some (vs.map (fun v => (v.ty.name, v.toNat)) == ws)
+  | .returned vs _, .returned ws => some (vs.map (fun v => (oracleTypeName v.ty, v.toNat)) == ws)
   | .trapped c, .trapped d => some (c.name == d)
   | _, .error _ => none
   | _, _ => some false

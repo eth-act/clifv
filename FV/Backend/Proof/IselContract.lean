@@ -1743,14 +1743,15 @@ theorem CtxInv.call_retClasses {f : Clif.Function} {ctx : Ctx} (hctx : CtxInv f 
     (by rw [hres]; exact List.mem_map_of_mem (List.mem_map_of_mem hp))
   cases hpt : p.ty <;> simp_all [eCTys, CTy.ofClif, Clif.Ty.isInt]
 
+private theorem sigArgBytes_ok {p : Clif.AbiParam} {b : Nat} (h : sigArgBytes p = .ok b) :
+    b = p.ty.bytes ∧ (b = 1 ∨ b = 2 ∨ b = 4 ∨ b = 8) := by
+  cases hty : p.ty <;> cases hp : p.purpose <;>
+    simp_all [sigArgBytes, Clif.Ty.bytes, Clif.Ty.width, pure, Except.pure, throw]
+  all_goals subst b; decide
+
 /-- The byte sizes of a signature's parameters (`sigArgs`) are their types' sizes. -/
 theorem sigArgs_eq_map : ∀ {ps : List Clif.AbiParam} {bytes : List Nat},
-    ps.mapM (fun p => if p.ty == .i128 then throw "i128 parameter"
-      else match p.purpose with
-        | .normal | .vmctx => pure p.ty.bytes
-        | .sret => if p.ty == .i64 then pure 8 else throw "sret parameter must be i64"
-        | _ => throw "special-purpose parameter (sarg)") = (.ok bytes : Except String _) →
-    bytes = ps.map (·.ty.bytes)
+    ps.mapM sigArgBytes = .ok bytes → bytes = ps.map (·.ty.bytes)
   | [], bytes, h => by simp [pure, Except.pure] at h; simp [h]
   | p :: ps, bytes, h => by
     rw [List.mapM_cons] at h
@@ -1763,33 +1764,15 @@ theorem sigArgs_eq_map : ∀ {ps : List Clif.AbiParam} {bytes : List Nat},
       · rename_i bs hbs
         simp only [pure, Except.pure, Except.ok.injEq] at h
         subst h
-        rw [sigArgs_eq_map hbs, List.map_cons]
-        congr 1
-        split at hb
-        · cases hb
-        · split at hb
-          · simp only [pure, Except.pure, Except.ok.injEq] at hb; exact hb.symm
-          · simp only [pure, Except.pure, Except.ok.injEq] at hb; exact hb.symm
-          · rename_i hty
-            split at hb
-            · rename_i h64
-              simp only [pure, Except.pure, Except.ok.injEq] at hb
-              rw [← hb, show p.ty = .i64 from by simpa using h64]; rfl
-            · cases hb
-          · cases hb
+        simp [(sigArgBytes_ok hb).1, sigArgs_eq_map hbs]
 
 theorem sigParamBytes_eq_map {s : Clif.Signature} {bytes : List Nat}
     (hb : sigParamBytes s = .ok bytes) : bytes = s.params.map (·.ty.bytes) :=
   sigArgs_eq_map hb
 
-/-- The byte sizes of a signature's parameters are 1, 2, 4 or 8 (`sigArgs` rejects `i128`). -/
+/-- The byte sizes of the scalar ABI's parameters are 1, 2, 4 or 8. -/
 theorem sigArgs_bytes : ∀ {ps : List Clif.AbiParam} {bytes : List Nat},
-    ps.mapM (fun p => if p.ty == .i128 then throw "i128 parameter"
-      else match p.purpose with
-        | .normal | .vmctx => pure p.ty.bytes
-        | .sret => if p.ty == .i64 then pure 8 else throw "sret parameter must be i64"
-        | _ => throw "special-purpose parameter (sarg)") = (.ok bytes : Except String _) →
-    ∀ b ∈ bytes, b = 1 ∨ b = 2 ∨ b = 4 ∨ b = 8
+    ps.mapM sigArgBytes = .ok bytes → ∀ b ∈ bytes, b = 1 ∨ b = 2 ∨ b = 4 ∨ b = 8
   | [], bytes, h => by
     simp only [List.mapM_nil, pure, Except.pure, Except.ok.injEq] at h
     subst h; simp
@@ -1806,17 +1789,7 @@ theorem sigArgs_bytes : ∀ {ps : List Clif.AbiParam} {bytes : List Nat},
         subst h
         intro c hc
         rcases List.mem_cons.mp hc with rfl | hc
-        · have hty : p.ty ≠ .i128 := fun e => by simp [e] at hb
-          have hbt : ∀ t : Clif.Ty, t ≠ .i128 → t.bytes = 1 ∨ t.bytes = 2 ∨ t.bytes = 4 ∨ t.bytes = 8 := by
-            intro t ht; cases t <;> simp_all [Clif.Ty.bytes, Clif.Ty.width]
-          simp only [hty, beq_iff_eq, ↓reduceIte] at hb
-          split at hb
-          · simp only [pure, Except.pure, Except.ok.injEq] at hb; rw [← hb]; exact hbt _ hty
-          · simp only [pure, Except.pure, Except.ok.injEq] at hb; rw [← hb]; exact hbt _ hty
-          · split at hb
-            · simp only [pure, Except.pure, Except.ok.injEq] at hb; rw [← hb]; simp
-            · cases hb
-          · cases hb
+        · exact (sigArgBytes_ok hb).2
         · exact sigArgs_bytes hbs c hc
 
 /-- The byte sizes of the parameters the lowering passes (`sigParamBytes`) are 1, 2, 4 or 8. -/

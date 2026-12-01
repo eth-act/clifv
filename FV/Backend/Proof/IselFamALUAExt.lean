@@ -88,7 +88,8 @@ theorem extendVal_holds {op : Clif.ExtendOp} {b : Nat} {e : ExtendOp} (he : extO
     {tya : Clif.Ty} (hb : tya.width = b) {bits : BitVec tya.width} {c : CV}
     (hc : c.setWidth tya.width = bits) {n m : Nat} (hm : m ≤ n) :
     (extendVal e n c).setWidth m = extVal op m bits := by
-  cases tya <;> simp only [Clif.Ty.width] at hb hc <;> subst hb <;> cases op <;>
+  cases tya <;> simp only [Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes,
+    Clif.VShape.laneBits, Nat.reduceMul] at hb hc <;> subst hb <;> cases op <;>
     simp only [extOpOf, Option.some.injEq, reduceCtorEq] at he <;> subst he <;>
     simp only [extendVal, extVal, lo64, Clif.Sem.uextend, Clif.Sem.sextend,
       BitVec.zeroExtend_eq_setWidth] <;>

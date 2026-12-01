@@ -1,0 +1,22 @@
+test run
+target aarch64
+
+function %vector_slot(i64x2) -> i64x2 {
+    ss0 = explicit_slot 16
+block0(v0: i64x2):
+    v1 = bitcast.i8x16 little v0
+    v2 = stack_addr.i64 ss0
+    store v1, v2
+    v3 = load.i8x16 v2
+    v4 = bitcast.i64x2 little v3
+    return v4
+}
+; run: %vector_slot([0x0706050403020100 0x0f0e0d0c0b0a0908]) == [0x0706050403020100 0x0f0e0d0c0b0a0908]
+
+function %vector_select(i8, i32x4, i32x4) -> i32x4 {
+block0(v0: i8, v1: i32x4, v2: i32x4):
+    v3 = select v0, v1, v2
+    return v3
+}
+; run: %vector_select(1, [1 2 3 4], [5 6 7 8]) == [1 2 3 4]
+; run: %vector_select(0, [1 2 3 4], [5 6 7 8]) == [5 6 7 8]

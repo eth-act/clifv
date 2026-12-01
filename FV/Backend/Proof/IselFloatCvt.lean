@@ -168,7 +168,7 @@ theorem cvt_front {p : Program} (hp : Data p) {f : Clif.Function} {ctx : Ctx}
 /-! ## CLIF semantics of the conversions -/
 
 theorem ofClif_inj {a b : Clif.Ty} (h : CTy.ofClif a = CTy.ofClif b) : a = b := by
-  cases a <;> cases b <;> simp [CTy.ofClif] at h ⊢
+  cases a <;> cases b <;> simp [CTy.ofClif, Clif.VShape.isFloatLane] at h ⊢
 
 /-- An integer type of `mCTys` is an `eCTys` type. -/
 theorem ofClif_int_eCTys {a : Clif.Ty} (hm : CTy.ofClif a ∈ mCTys) (hi : a.isInt = true) :

@@ -40,7 +40,7 @@ theorem metadata_chain_of (ctx : Ctx) (ranges : Array (Nat × Nat)) {b : Clif.Bl
   rcases loads with ⟨ty,flags,rfl⟩ | ⟨ty,flags,rfl⟩
   all_goals
     simp only [sourceMetadata,blocks,body,ret,size,range,List.zipIdx_cons,List.zipIdx_nil,
-      List.forIn_cons,List.forIn_nil,Id.run_bind,Id.run_pure,colored,mustLower,Stock.instArgs,
+      List.forIn_cons,List.forIn_nil,Id.run_bind,Id.run_pure,colored,mustLower,Clif.Inst.operands,
       Stock.termArgs]
     simp only [Bool.or_true,Bool.or_false,ite_true,ite_false,Bool.false_eq_true,Id.run_pure,
       pure_bind,Nat.add_zero,Nat.zero_add,Nat.reduceAdd,Nat.reduceSub]

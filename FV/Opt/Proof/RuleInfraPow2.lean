@@ -59,16 +59,16 @@ theorem pow2_u64Ilog2 (k : Nat) : Rust.u64Ilog2 ((2 ^ k : Nat) : Int) = .ok (k :
   · rw [Int.toNat_natCast, Nat.log2_two_pow]; rfl
   · omega
 
-theorem pow2_width_le_64 {t : Ty} (ht : t ≠ .i128) : t.width ≤ 64 := by
+theorem pow2_width_le_64 {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) : t.width ≤ 64 := by
   cases t <;> simp_all [Ty.width]
 
 /-- `u64_is_power_of_two` of the bits of an immediate at a non-`i128` type (with the bound
 `k < 64` the helper lemmas discharge). -/
-theorem pow2_isPow2_toNat_ty {t : Ty} (ht : t ≠ .i128) (b : BitVec t.width) :
+theorem pow2_isPow2_toNat_ty {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (b : BitVec t.width) :
     Rust.isPow2 (b.toNat : Int) = true ↔
       ∃ k, k < t.width ∧ k < 64 ∧ b = BitVec.twoPow t.width k := by
   rw [pow2_isPow2_toNat_iff]
-  have := pow2_width_le_64 ht
+  have := pow2_width_le_64 ht hv
   constructor
   · rintro ⟨k, hk, rfl⟩; exact ⟨k, hk, by omega, rfl⟩
   · rintro ⟨k, hk, -, rfl⟩; exact ⟨k, hk, rfl⟩
@@ -330,11 +330,11 @@ theorem pow2_width_pos {t : Ty} (ht : t ≠ .i128) : 0 < t.width := by
 
 /-- `u64_is_power_of_two (i64_cast_unsigned d)` of a sign-extended immediate `d` (the first rule
 of `i64_is_any_sign_power_of_two`): a power of two below the sign bit, or `i64::MIN`. -/
-theorem pow2_isPow2_pos_ty {t : Ty} (ht : t ≠ .i128) (b : BitVec t.width) :
+theorem pow2_isPow2_pos_ty {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (b : BitVec t.width) :
     Rust.isPow2 (Rust.asU64 b.toInt) = true ↔
       (∃ k, k < t.width ∧ k < 64 ∧ k + 1 < t.width ∧ b = BitVec.twoPow t.width k) ∨
         (t.width = 64 ∧ b = -BitVec.twoPow t.width 63) := by
-  have hw := pow2_width_le_64 ht
+  have hw := pow2_width_le_64 ht hv
   have hw0 := pow2_width_pos ht
   have hl := pow2_neg_twoPow_last hw0
   rw [pow2_isPow2_pos_iff hw0 hw]
@@ -355,10 +355,10 @@ theorem pow2_isPow2_pos_ty {t : Ty} (ht : t ≠ .i128) (b : BitVec t.width) :
       exact hl
 
 /-- `i64_is_negative_power_of_two` of a sign-extended immediate. -/
-theorem pow2_isPow2_neg_ty {t : Ty} (ht : t ≠ .i128) (b : BitVec t.width) :
+theorem pow2_isPow2_neg_ty {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (b : BitVec t.width) :
     Rust.isPow2 (Rust.asU64 (Rust.asI64 (-b.toInt))) = true ↔
       ∃ k, k < t.width ∧ k < 64 ∧ b = -BitVec.twoPow t.width k :=
-  pow2_isPow2_neg_iff (pow2_width_pos ht) (pow2_width_le_64 ht) b
+  pow2_isPow2_neg_iff (pow2_width_pos ht) (pow2_width_le_64 ht hv) b
 
 theorem pow2_toInt_twoPow_lt {w k : Nat} (h : k + 1 < w) :
     (BitVec.twoPow w k).toInt = ((2 ^ k : Nat) : Int) := by
@@ -474,7 +474,7 @@ theorem pow2_urem_seq {w k : Nat} (hk : k < w) (a : BitVec w) :
   rw [BitVec.toNat_sub_of_le h1, BitVec.toNat_twoPow_of_lt hk, BitVec.toNat_ofNat,
     BitVec.toNat_ofNat, Nat.mod_eq_of_lt h3, Nat.mod_eq_of_lt (by omega)]
 
-theorem pow2_width_cases {t : Ty} (ht : t ≠ .i128) :
+theorem pow2_width_cases {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) :
     t.width = 8 ∨ t.width = 16 ∨ t.width = 32 ∨ t.width = 64 := by
   cases t <;> simp_all [Ty.width]
 
@@ -633,7 +633,7 @@ theorem pow2_sdiv_bv {w : Nat} (hw : w = 8 ∨ w = 16 ∨ w = 32 ∨ w = 64) (a 
   · simp only [Bool.cond_true]; exact (pow2_sshr_neg hk0 (by omega) a h).symm
 
 /-- `arithmetic.isle` 87: `sdiv x (2 ^ k)` (`0 < k < w - 1`) as the biased shift sequence. -/
-theorem pow2_sdiv_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k + 1 < t.width)
+theorem pow2_sdiv_seq {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) {k : Nat} (h1 : 0 < k) (h2 : k + 1 < t.width)
     (a : BitVec t.width) :
     a.sdiv (BitVec.twoPow t.width k) =
       Sem.sshr (Sem.binary .iadd a (Sem.ushr (Sem.sshr a (BitVec.ofInt t.width ((k : Int) - 1)))
@@ -643,7 +643,7 @@ theorem pow2_sdiv_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k
   obtain ⟨s, rfl⟩ := pow2_exists_toNat (Nat.lt_trans (by omega : k < t.width) hp)
   simp only [ofInt_sub', BitVec.ofInt_natCast, BitVec.ofInt_ofNat, BitVec.ofNat_toNat,
     BitVec.setWidth_eq, ← BitVec.ushiftRight_eq']
-  exact pow2_sdiv_bv (pow2_width_cases ht) a s (pow2_lt_toNat s 0 h1 (by omega))
+  exact pow2_sdiv_bv (pow2_width_cases ht hv) a s (pow2_lt_toNat s 0 h1 (by omega))
     (pow2_toNat_lt s _ (by omega) (by omega))
 
 theorem pow2_toNat_neg_twoPow {w k : Nat} (hk : k < w) :
@@ -687,7 +687,7 @@ theorem pow2_sdiv_neg_bv {w : Nat} (hw : w = 8 ∨ w = 16 ∨ w = 32 ∨ w = 64)
   · simp only [Bool.cond_true]; rw [pow2_sshr_neg hk0 hk a h, BitVec.neg_neg]
 
 /-- `arithmetic.isle` 102: `sdiv x (-2 ^ k)` (`0 < k < w`) as the negated biased shift sequence. -/
-theorem pow2_sdiv_neg_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k < t.width)
+theorem pow2_sdiv_neg_seq {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) {k : Nat} (h1 : 0 < k) (h2 : k < t.width)
     (a : BitVec t.width) :
     a.sdiv (-BitVec.twoPow t.width k) =
       Sem.unary .ineg (Sem.sshr (Sem.binary .iadd a (Sem.ushr (Sem.sshr a
@@ -698,7 +698,7 @@ theorem pow2_sdiv_neg_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2
   obtain ⟨s, rfl⟩ := pow2_exists_toNat (Nat.lt_trans h2 hp)
   simp only [ofInt_sub', BitVec.ofInt_natCast, BitVec.ofInt_ofNat, BitVec.ofNat_toNat,
     BitVec.setWidth_eq, ← BitVec.ushiftRight_eq']
-  exact pow2_sdiv_neg_bv (pow2_width_cases ht) a s (pow2_lt_toNat s 0 h1 (by omega))
+  exact pow2_sdiv_neg_bv (pow2_width_cases ht hv) a s (pow2_lt_toNat s 0 h1 (by omega))
     (pow2_toNat_lt s _ h2 hp)
 
 /-! ## `srem` by `± 2 ^ k`: the mask `iconst_s (i64_wrapping_neg (i64_shl 1 k))` -/
@@ -783,10 +783,10 @@ theorem pow2_sext_neg_mask {w k : Nat} (hk : k < w) (hw : w ≤ 64) :
 
 /-- **`imm64_power_of_two`** of a presented immediate: `some k` exactly when the bits are
 `2 ^ k` with `k < 63` (the `i64` is non-negative). -/
-theorem pow2_imm64PowerOfTwo_ty {t : Ty} (ht : t ≠ .i128) (b : BitVec t.width) (e : Int) :
+theorem pow2_imm64PowerOfTwo_ty {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (b : BitVec t.width) (e : Int) :
     Rust.imm64PowerOfTwo (imm64OfBits b) = some e ↔
       ∃ k, k < t.width ∧ k < 63 ∧ b = BitVec.twoPow t.width k ∧ e = k := by
-  have hw := pow2_width_le_64 ht
+  have hw := pow2_width_le_64 ht hv
   unfold Rust.imm64PowerOfTwo
   by_cases hb : b.toNat < 2 ^ 63
   · rw [imm64OfBits_of_lt b hb]
@@ -860,7 +860,7 @@ theorem pow2_srem_bv {w : Nat} (hw : w = 8 ∨ w = 16 ∨ w = 32 ∨ w = 64) (a 
     rw [BitVec.sub_neg, BitVec.neg_eq_iff_eq_neg, BitVec.neg_add, ← this, BitVec.add_comm P Q,
       BitVec.add_sub_cancel]
 
-theorem pow2_srem_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k < t.width)
+theorem pow2_srem_seq {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) {k : Nat} (h1 : 0 < k) (h2 : k < t.width)
     (a : BitVec t.width) :
     (bif a.msb then -((-a) &&& (BitVec.twoPow t.width k - 1#t.width))
       else a &&& (BitVec.twoPow t.width k - 1#t.width)) =
@@ -868,30 +868,30 @@ theorem pow2_srem_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k
         (BitVec.ofInt t.width ((k : Int) - 1))) (BitVec.ofInt t.width ((t.width : Int) - k))))
         (BitVec.ofInt t.width (Rust.asI64 ((2 ^ t.width - 2 ^ k : Nat) : Int)))) := by
   have hp := Nat.lt_two_pow_self (n := t.width)
-  rw [pow2_ofInt_asI64 (pow2_width_le_64 ht), pow2_ofInt_mask_neg h2]
+  rw [pow2_ofInt_asI64 (pow2_width_le_64 ht hv), pow2_ofInt_mask_neg h2]
   obtain ⟨s, rfl⟩ := pow2_exists_toNat (Nat.lt_trans h2 hp)
   simp only [ofInt_sub', BitVec.ofInt_natCast, BitVec.ofInt_ofNat, BitVec.ofNat_toNat,
     BitVec.setWidth_eq, ← BitVec.ushiftRight_eq', pow2_twoPow_toNat]
-  exact pow2_srem_bv (pow2_width_cases ht) a s (pow2_lt_toNat s 0 h1 (by omega))
+  exact pow2_srem_bv (pow2_width_cases ht hv) a s (pow2_lt_toNat s 0 h1 (by omega))
     (pow2_toNat_lt s _ h2 hp)
 
 /-- `arithmetic.isle` 142, positive divisor `2 ^ k` (`0 < k < w - 1`). -/
-theorem pow2_srem_pos_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k + 1 < t.width)
+theorem pow2_srem_pos_seq {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) {k : Nat} (h1 : 0 < k) (h2 : k + 1 < t.width)
     (a : BitVec t.width) :
     a.srem (BitVec.twoPow t.width k) =
       Sem.binary .isub a (Sem.binary .band (Sem.binary .iadd a (Sem.ushr (Sem.sshr a
         (BitVec.ofInt t.width ((k : Int) - 1))) (BitVec.ofInt t.width ((t.width : Int) - k))))
         (BitVec.ofInt t.width (Rust.asI64 ((2 ^ t.width - 2 ^ k : Nat) : Int)))) := by
-  rw [pow2_srem_twoPow h2]; exact pow2_srem_seq ht h1 (by omega) a
+  rw [pow2_srem_twoPow h2]; exact pow2_srem_seq ht hv h1 (by omega) a
 
 /-- `arithmetic.isle` 142, negative divisor `-2 ^ k` (`0 < k < w`). -/
-theorem pow2_srem_neg_seq {t : Ty} (ht : t ≠ .i128) {k : Nat} (h1 : 0 < k) (h2 : k < t.width)
+theorem pow2_srem_neg_seq {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) {k : Nat} (h1 : 0 < k) (h2 : k < t.width)
     (a : BitVec t.width) :
     a.srem (-BitVec.twoPow t.width k) =
       Sem.binary .isub a (Sem.binary .band (Sem.binary .iadd a (Sem.ushr (Sem.sshr a
         (BitVec.ofInt t.width ((k : Int) - 1))) (BitVec.ofInt t.width ((t.width : Int) - k))))
         (BitVec.ofInt t.width (Rust.asI64 ((2 ^ t.width - 2 ^ k : Nat) : Int)))) := by
-  rw [pow2_srem_neg_twoPow h2]; exact pow2_srem_seq ht h1 h2 a
+  rw [pow2_srem_neg_twoPow h2]; exact pow2_srem_seq ht hv h1 h2 a
 
 theorem pow2_select_beq_zero {v w k₁ k₂ : Nat} (h₁ : k₁ < w) (h₂ : k₂ < w) (c : BitVec v) :
     (!(Sem.select c (BitVec.twoPow w k₁) (BitVec.twoPow w k₂) == 0#w)) = true := by
@@ -979,25 +979,34 @@ elab "pow2_facts" : tactic => withMainContext do
         pow2_two_pow_ne_neg_one, Bool.false_eq_true] at $hi:ident))
     catch _ => pure ()
 
-/-- Width facts of a non-`i128` type, for `omega` (`2 ^ t.width` and `2 ^ (t.width - 1)` are atoms
-to it). -/
-theorem pow2_width_facts {t : Ty} (ht : t ≠ .i128) :
+/-- Width facts of a non-`i128`, non-vector type, for `omega` (`2 ^ t.width` and
+`2 ^ (t.width - 1)` are atoms to it). -/
+theorem pow2_width_facts {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) :
     8 ≤ t.width ∧ t.width ≤ 64 ∧ (t.width : Int) ≤ 2 ^ (t.width - 1) ∧
       (2 : Int) ^ t.width = 2 * 2 ^ (t.width - 1) ∧ (2 : Int) ^ t.width ≤ 18446744073709551616 ∧
       (2 : Int) ^ (t.width - 1) ≤ 9223372036854775808 := by
   cases t <;> simp_all [Ty.width] <;> decide
 
 open Lean Meta Elab Tactic in
-/-- `pow2_wfacts`: `pow2_width_facts` for the type with a hypothesis `t ≠ .i128`. -/
+/-- `pow2_wfacts`: `pow2_width_facts` for the type with hypotheses `t ≠ .i128` and
+`t.isVec = false`. -/
 elab "pow2_wfacts" : tactic => withMainContext do
-  for d in ← getLCtx do
+  let lctx ← getLCtx
+  for d in lctx do
     if d.isImplementationDetail then continue
     let ty ← instantiateMVars d.type
     if ty.isAppOfArity ``Ne 3 && (ty.getArg! 2).isConstOf ``Clif.Ty.i128 && (ty.getArg! 1).isFVar then
-      let h ← Term.exprToSyntax d.toExpr
-      evalTactic (← `(tactic| obtain ⟨_, _, _, _, _, _⟩ := pow2_width_facts $h))
-      return
-  throwError "pow2_wfacts: no type with a `≠ .i128` hypothesis"
+      let x := ty.getArg! 1
+      for d' in lctx do
+        if d'.isImplementationDetail then continue
+        let t' ← instantiateMVars d'.type
+        if t'.isAppOfArity ``Eq 3 && t'.appArg!.isConstOf ``Bool.false &&
+            t'.appFn!.appArg!.isAppOfArity ``Clif.Ty.isVec 1 && t'.appFn!.appArg!.appArg! == x then
+          let h ← Term.exprToSyntax d.toExpr
+          let hv ← Term.exprToSyntax d'.toExpr
+          evalTactic (← `(tactic| obtain ⟨_, _, _, _, _, _⟩ := pow2_width_facts $h $hv))
+          return
+  throwError "pow2_wfacts: no type with `≠ .i128` and `isVec = false` hypotheses"
 
 /-- Side conditions of the helper lemmas: a hypothesis, or linear arithmetic (with the width
 facts of `pow2_wfacts`, or once the widths are numerals). -/

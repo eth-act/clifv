@@ -12,20 +12,6 @@ namespace Backend.Stock
 
 open Isle Isle.Aarch64
 
-def instArgs : Clif.Inst → List Nat
-  | .iconst .. | .stackAddr .. | .fence | .nop | .symbolValue .. | .tlsValue ..
-  | .funcAddr .. => []
-  | .unary _ _ x | .bmask _ x | .extend _ _ x | .ireduce _ x | .isplit _ x
-  | .load _ _ _ x _ | .atomicLoad _ _ x | .bitcast _ _ x | .trapz x _ | .trapnz x _ => [x]
-  | .binary _ _ x y | .div _ _ x y | .overflow _ _ x y | .icmp _ _ x y
-  | .uaddOverflowTrap _ x y _ | .iconcat _ x y | .store _ _ _ x y _ | .atomicRmw _ _ _ x y
-  | .atomicStore _ _ x y => [x, y]
-  | .carry _ _ x y z | .select _ x y z | .selectSpectreGuard _ x y z | .bitselect _ x y z
-  | .atomicCas _ _ x y z => [x, y, z]
-  | .call _ args => args
-  | .callIndirect _ callee args => callee :: args
-  | .float _ _ args => args
-
 def termArgs : Clif.Terminator → List Nat
   | .jump bc => bc.args
   | .brif c t e => c :: t.args ++ e.args
@@ -240,7 +226,7 @@ def sourceMetadata (ctx : Ctx) (ranges : Array (Nat × Nat)) : SourceMetadata :=
     for (s, j) in b.body.zipIdx do
       let i := start + j
       blocks := blocks.set! i bi
-      args := args.set! i (instArgs s.inst)
+      args := args.set! i s.inst.operands
       if colored s.inst then
         colors := colors.set! i color
         color := color + 1

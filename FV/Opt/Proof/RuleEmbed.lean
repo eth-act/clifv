@@ -316,7 +316,7 @@ macro "ofInst_fwd" : tactic => `(tactic| (
   cases i
   case iconst t imm =>
     cases t <;> simp (config := {decide := true}) [ofInst, idata] at h <;>
-      exact ⟨_, _, by decide, rfl, h.symm⟩
+      exact ⟨_, _, by decide, by decide, rfl, h.symm⟩
   case extend op t x =>
     cases op <;> (try simp (config := {decide := true}) [ofInst, idata] at h) <;> (subst h; simp)
   all_goals (try simp (config := {decide := true}) [ofInst, idata] at h)
@@ -324,12 +324,12 @@ macro "ofInst_fwd" : tactic => `(tactic| (
 
 @[opt_match] theorem ofInst_unaryImm {i : Inst} {fs : List V} :
     ofInst i = some (.data 53 35 fs) ↔
-      ∃ t imm, t ≠ .i128 ∧ i = .iconst t imm ∧
+      ∃ t imm, t ≠ .i128 ∧ t.isVec = false ∧ i = .iconst t imm ∧
         fs = [opcode 57, .int (imm64OfBits imm)] := by
   constructor
   · ofInst_fwd
-  · rintro ⟨t, imm, ht, rfl, rfl⟩
-    cases t <;> first | rfl | exact absurd rfl ht
+  · rintro ⟨t, imm, ht, hv, rfl, rfl⟩
+    cases t <;> first | rfl | exact absurd rfl ht | exact absurd hv (by decide)
 
 @[opt_match] theorem ofInst_unary {i : Inst} {fs : List V} :
     ofInst i = some (.data 53 29 fs) ↔
@@ -383,8 +383,8 @@ macro "ofInst_fwd" : tactic => `(tactic| (
 @[opt_match] theorem CTy.ofClif_inj {a b : Ty} : CTy.ofClif a = CTy.ofClif b ↔ a = b := by
   cases a <;> cases b <;> simp [CTy.ofClif]
 
-/-- The `u64` of a presented (non-`i128`) `iconst` immediate is its bits. -/
-theorem asU64_imm64OfBits {t : Ty} (ht : t ≠ .i128) (b : BitVec t.width) :
+/-- The `u64` of a presented scalar `iconst` immediate is its bits. -/
+theorem asU64_imm64OfBits {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (b : BitVec t.width) :
     Rust.asU64 (imm64OfBits b) = b.toNat := by
   have hw : t.width ≤ 64 := by cases t <;> simp_all [Ty.width]
   have hlt : b.toNat < 2 ^ 64 := Nat.lt_of_lt_of_le b.isLt (Nat.pow_le_pow_right (by decide) hw)
@@ -408,12 +408,13 @@ variable {σ : Type} (G : EGraph σ)
   cases a <;> cases b <;> rfl
 
 @[opt_match] theorem fitsIn64_ofClif_eq {t : Ty} {w : CTy} :
-    Rust.fitsIn64 (CTy.ofClif t) = some w ↔ t ≠ .i128 ∧ w = CTy.ofClif t := by
+    Rust.fitsIn64 (CTy.ofClif t) = some w ↔
+      t ≠ .i128 ∧ t.isVec = false ∧ w = CTy.ofClif t := by
   cases t <;> simp [Rust.fitsIn64, CTy.ofClif, CTy.bits, CTy.laneBits, CTy.laneCount, eq_comm]
 
-@[opt_monad] theorem fitsIn64_ofClif {t : Ty} (ht : t ≠ .i128) :
+@[opt_monad] theorem fitsIn64_ofClif {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) :
     Rust.fitsIn64 (CTy.ofClif t) = some (CTy.ofClif t) := by
-  cases t <;> first | rfl | exact absurd rfl ht
+  cases t <;> first | rfl | exact absurd rfl ht | exact absurd hv (by decide)
 
 @[opt_match] theorem tyIntRefScalar64_ofClif_eq {t : Ty} {w : CTy} :
     Rust.tyIntRefScalar64 (CTy.ofClif t) = some w ↔ t.isInt ∧ t ≠ .i128 ∧ w = CTy.ofClif t := by

@@ -843,6 +843,33 @@ def block : P Block := do
       break
   malformed s!"block{id} has no terminator"
 
+/-- Until lane semantics land, vector values only participate in typed movement. Run
+after all blocks have been read so forward SSA operands are checked too. -/
+private def checkVectorMovement (blocks : Array Block) : P Unit := do
+  let tys := (← get).types
+  let isVec v := (tys.lookup v).any Ty.isVec
+  unless tys.any (fun p => p.2.isVec) do return
+  for b in blocks do
+    for s in b.body do
+      unless s.results.any isVec || s.inst.operands.any isVec do continue
+      let ok : Bool := match s.inst with
+        | .load .load t f p _ => t.isVec && tys.lookup p == some .i64 && f.endianness != some .big
+        | .store .store t f x p _ =>
+          t.isVec && tys.lookup x == some t && tys.lookup p == some .i64 && f.endianness != some .big
+        | .select t c x y =>
+          t.isVec && (tys.lookup c).any Ty.isInt && tys.lookup x == some t && tys.lookup y == some t
+        | .bitcast t f x => (tys.lookup x).any fun src =>
+          src.width == t.width && (src.laneBytes == t.laneBytes || f.endianness.isSome) &&
+            !f.aligned && !f.readonly && !f.canMove && f.trapCode == some .heapOob
+        | .call .. => true
+        | .callIndirect _ c _ => tys.lookup c == some .i64
+        | _ => false
+      unless ok do unsupported "vector instruction outside typed movement"
+    match b.term with
+    | .brif c _ _ | .brTable c _ _ | .tryCallIndirect c _ _ =>
+      if isVec c then malformed "vector branch index, condition, or callee"
+    | _ => pure ()
+
 /-- `function %name sig { decls blocks }` -/
 def function : P Function := do
   collectAliases
@@ -866,12 +893,25 @@ def function : P Function := do
   expectPunct '}'
   if !(← atEnd) then malformed s!"unexpected {← describe} after function body"
   checkDeferred
+  checkVectorMovement blocks
   return { name, sig, slots := slots.toList, globals := globals.toList,
            externs := externs.toList, sigDecls := sigDecls.toList, blocks := blocks.toList }
 
 /-! ## Run commands -/
 
 def dataValue (t : Ty) : P Val := do
+  if let .vec shape := t then
+    expectPunct '['
+    let laneTy := shape.laneTy
+    let mut bits := 0
+    for i in [:shape.lanes] do
+      let laneBits ← if laneTy.isFloat then
+          BitVec.toNat <$> floatLit laneTy
+        else
+          (fun n => (BitVec.ofInt laneTy.width n).toNat) <$> anyInt
+      bits := bits ||| laneBits <<< (i * shape.laneBits)
+    expectPunct ']'
+    return Val.ofNat t bits
   if t.isFloat then return ⟨t, ← floatLit t⟩
   match ← next with
   | .int s =>

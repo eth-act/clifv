@@ -251,7 +251,7 @@ theorem round_front {p : Program} (hp : Data p) {f : Clif.Function} {ctx : Ctx}
   obtain rfl := Option.some.inj (hsome.symm.trans hnm)
   have hres := float_resTy hctx (fun cc h => by subst h; simp [fUnaryOpcode] at hop) hi hic
   rw [hres] at hveq
-  cases ty <;> cases t <;> simp_all [CTy.ofClif]
+  cases ty <;> cases t <;> simp_all [CTy.ofClif, Clif.VShape.isFloatLane]
 
 /-! ## The eight roots -/
 

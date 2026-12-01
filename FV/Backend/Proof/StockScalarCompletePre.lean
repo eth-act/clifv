@@ -76,7 +76,9 @@ private theorem sigArgs_ok {s : Clif.Signature} (h : s.params.all Scalar.narrowA
   obtain ⟨normal,ty⟩ := hp
   have notWide : (p.ty == .i128) = false := by
     rcases ty with ((h | h) | h) | h <;> simp [h]
-  simp only [notWide,Bool.false_eq_true,ite_false,normal]
+  have notVec : p.ty.isVec = false := by
+    rcases ty with ((h | h) | h) | h <;> simp [h]
+  simp only [sigArgBytes,notWide,notVec,Bool.false_eq_true,ite_false,normal]
   rfl
 
 /-- Every precheck of `Stock.lower` passes: AAPCS64 calling convention, parameter placement,

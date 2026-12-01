@@ -1,3 +1,5 @@
+import FV.Clif.Vector
+
 /-!
 # CLIF syntax (subset `clif-subset-v1`, semantics list S)
 
@@ -17,16 +19,30 @@ Conventions:
 
 namespace Clif
 
-/-- CLIF scalar types: the integers and the IEEE 754 binary16/binary32/binary64 floats
-(`f16`/`f32`/`f64`). A float value is its raw bit pattern (`Val.bits`); the arithmetic of
-`f32`/`f64` is in `FV/Float` (`isArithFloat`), `f16` values are only moved (loaded, stored,
-bitcast, passed and returned: cg_clif lowers f16 arithmetic to libcalls). Vectors and `f128`
-are outside the subset. -/
+/-- CLIF integers, scalar floats and fixed vector shapes. Floats and vectors carry raw
+bits. `isArithFloat` identifies the scalar arithmetic types; scalar `f16` is move-only. -/
 inductive Ty where
   | i8 | i16 | i32 | i64 | i128
   | f32 | f64
   | f16
+  | vec (s : VShape)
   deriving DecidableEq, Repr, Inhabited, Hashable
+
+/-- Closed cases for type-indexed decisions in scalar proofs. -/
+@[elab_as_elim, cases_eliminator]
+def Ty.casesFlat {motive : Ty → Sort u} (i8 : motive .i8) (i16 : motive .i16)
+    (i32 : motive .i32) (i64 : motive .i64) (i128 : motive .i128)
+    (f32 : motive .f32) (f64 : motive .f64) (f16 : motive .f16)
+    (i8x8 : motive (.vec .i8x8)) (i16x4 : motive (.vec .i16x4))
+    (i32x2 : motive (.vec .i32x2)) (f32x2 : motive (.vec .f32x2))
+    (i8x16 : motive (.vec .i8x16)) (i16x8 : motive (.vec .i16x8))
+    (i32x4 : motive (.vec .i32x4)) (i64x2 : motive (.vec .i64x2))
+    (f32x4 : motive (.vec .f32x4)) (f64x2 : motive (.vec .f64x2)) : (t : Ty) → motive t
+  | .i8 => i8 | .i16 => i16 | .i32 => i32 | .i64 => i64 | .i128 => i128
+  | .f32 => f32 | .f64 => f64 | .f16 => f16
+  | .vec .i8x8 => i8x8 | .vec .i16x4 => i16x4 | .vec .i32x2 => i32x2 | .vec .f32x2 => f32x2
+  | .vec .i8x16 => i8x16 | .vec .i16x8 => i16x8 | .vec .i32x4 => i32x4
+  | .vec .i64x2 => i64x2 | .vec .f32x4 => f32x4 | .vec .f64x2 => f64x2
 
 namespace Ty
 
@@ -34,6 +50,9 @@ namespace Ty
 def width : Ty → Nat
   | i8 => 8 | i16 => 16 | i32 => 32 | i64 => 64 | i128 => 128 | f32 => 32 | f64 => 64
   | f16 => 16
+  | vec s => s.width
+
+attribute [simp] VShape.width VShape.lanes VShape.laneBits
 
 /-- Byte width of a type. -/
 def bytes (t : Ty) : Nat := t.width / 8
@@ -42,19 +61,32 @@ def bytes (t : Ty) : Nat := t.width / 8
 def name : Ty → String
   | i8 => "i8" | i16 => "i16" | i32 => "i32" | i64 => "i64" | i128 => "i128"
   | f32 => "f32" | f64 => "f64" | f16 => "f16"
+  | vec s => s.name
 
 def ofName? : String → Option Ty
   | "i8" => some i8 | "i16" => some i16 | "i32" => some i32 | "i64" => some i64
-  | "i128" => some i128 | "f32" => some f32 | "f64" => some f64 | "f16" => some f16 | _ => none
+  | "i128" => some i128 | "f32" => some f32 | "f64" => some f64 | "f16" => some f16
+  | n => (VShape.ofName? n).map vec
 
 /-- An integer type (`i8 … i128`). -/
 @[simp] def isInt : Ty → Bool
   | i8 | i16 | i32 | i64 | i128 => true
-  | f32 | f64 | f16 => false
+  | f32 | f64 | f16 | vec _ => false
 
-/-- A float type (`f16`, `f32`, `f64`; Cranelift's `Type::is_float`): a value of the float
-register class. -/
-@[simp] def isFloat (t : Ty) : Bool := !t.isInt
+/-- A scalar float type (`f16`, `f32`, `f64`). -/
+@[simp] def isFloat : Ty → Bool
+  | f16 | f32 | f64 => true
+  | _ => false
+
+/-- A fixed vector type. -/
+@[simp] def isVec : Ty → Bool
+  | vec _ => true
+  | _ => false
+
+/-- Bytes in one lane; a scalar occupies one lane. -/
+def laneBytes : Ty → Nat
+  | vec s => s.laneBits / 8
+  | t => t.bytes
 
 /-- A float type whose arithmetic, comparisons, conversions and ABI uses the typed scopes admit:
 `f32`, `f64` (not the move-only `f16`). -/
@@ -70,12 +102,12 @@ def ofWidth? : Nat → Option Ty
 /-- The integer type of twice the width (`iconcat` result), if any. -/
 def double? : Ty → Option Ty
   | i8 => some i16 | i16 => some i32 | i32 => some i64 | i64 => some i128 | i128 => none
-  | f32 | f64 | f16 => none
+  | f32 | f64 | f16 | vec _ => none
 
 /-- The integer type of half the width (`isplit` results), if any. -/
 def half? : Ty → Option Ty
   | i8 => none | i16 => some i8 | i32 => some i16 | i64 => some i32 | i128 => some i64
-  | f32 | f64 | f16 => none
+  | f32 | f64 | f16 | vec _ => none
 
 /-- The integer type of the same width as a float type (`bitcast` partner); integers map to
 themselves. -/
@@ -85,6 +117,15 @@ def intOfWidth : Ty → Ty
 @[simp] theorem width_pos (t : Ty) : 0 < t.width := by cases t <;> decide
 
 end Ty
+
+/-- The scalar type of each lane of a fixed vector. -/
+def VShape.laneTy : VShape → Ty
+  | .i8x8 | .i8x16 => .i8
+  | .i16x4 | .i16x8 => .i16
+  | .i32x2 | .i32x4 => .i32
+  | .i64x2 => .i64
+  | .f32x2 | .f32x4 => .f32
+  | .f64x2 => .f64
 
 /-- A CLIF runtime value: a width-indexed bit vector. -/
 structure Val where
@@ -389,6 +430,20 @@ inductive Inst where
   the result type, except for `fcmp` (the operand type; the result is `i8`). -/
   | float (op : FOp) (ty : Ty) (args : List ValueId)
   deriving DecidableEq, Repr, Inhabited
+
+/-- SSA values read by an instruction, in operand order. -/
+def Inst.operands : Inst → List ValueId
+  | .iconst .. | .stackAddr .. | .fence | .nop | .symbolValue .. | .tlsValue ..
+  | .funcAddr .. => []
+  | .unary _ _ x | .bmask _ x | .extend _ _ x | .ireduce _ x | .isplit _ x
+  | .load _ _ _ x _ | .atomicLoad _ _ x | .bitcast _ _ x | .trapz x _ | .trapnz x _ => [x]
+  | .binary _ _ x y | .div _ _ x y | .overflow _ _ x y | .icmp _ _ x y
+  | .uaddOverflowTrap _ x y _ | .iconcat _ x y | .store _ _ _ x y _ | .atomicRmw _ _ _ x y
+  | .atomicStore _ _ x y => [x, y]
+  | .carry _ _ x y z | .select _ x y z | .selectSpectreGuard _ x y z | .bitselect _ x y z
+  | .atomicCas _ _ x y z => [x, y, z]
+  | .call _ args | .float _ _ args => args
+  | .callIndirect _ callee args => callee :: args
 
 /-- An argument of a `try_call` successor block call: a value, the `i`-th return value of the
 call (`retN`, normal-return successor only) or the `i`-th exception payload (`exnN`, handler

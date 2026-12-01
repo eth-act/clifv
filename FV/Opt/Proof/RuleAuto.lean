@@ -263,9 +263,9 @@ elab_rules : tactic
     let ok ← g.withContext do
       let hs ← Term.exprToSyntax (mkFVar h)
       try
-        evalTactic (← `(tactic| (
+        withoutRecover <| evalTactic (← `(tactic| (
           have hty := GraphOk.typeOf_eq hG (by opt_P) $hs (by opt_den)
-          simp only at hty
+          simp (config := { failIfUnchanged := false }) only at hty
           subst hty)))
         pure true
       catch _ => pure false

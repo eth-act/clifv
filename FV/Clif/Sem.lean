@@ -19,6 +19,35 @@ namespace Clif.Sem
 
 variable {w : Nat}
 
+/-- Equal-width reinterpretation in the requested byte order. -/
+def bitcast {src dst : Ty} (h : src.width = dst.width) (endian : Option Endianness)
+    (bits : BitVec src.width) : BitVec dst.width :=
+  match endian with
+  | some .big => Vec.bitcastBE h src.laneBytes dst.laneBytes bits
+  | _ => Vec.bitcastLE h bits
+
+/-- Equal lane layouts preserve all bits, for either byte order. -/
+theorem bitcast_same_lanes {src dst : Ty} (h : src.width = dst.width)
+    (hl : src.laneBytes = dst.laneBytes) (endian : Option Endianness)
+    (bits : BitVec src.width) : bitcast h endian bits = h ▸ bits := by
+  have castBits : ∀ {n m : Nat} (e : n = m) (x : BitVec n),
+      Vec.bitcastLE e x = e ▸ x := by
+    intro n m e x
+    subst m
+    rfl
+  cases endian with
+  | none => exact castBits h bits
+  | some e => cases e <;> simp [bitcast, Vec.bitcastBE, hl, castBits]
+
+/-- Equal-width scalar casts have equal lane layouts. -/
+theorem bitcast_scalar {src dst : Ty} (h : src.width = dst.width)
+    (hs : src.isVec = false) (hd : dst.isVec = false) (endian : Option Endianness)
+    (bits : BitVec src.width) : bitcast h endian bits = h ▸ bits := by
+  apply bitcast_same_lanes
+  have laneBytes_eq {ty : Ty} (hv : ty.isVec = false) : ty.laneBytes = ty.width / 8 := by
+    cases ty <;> simp_all [Ty.laneBytes, Ty.bytes]
+  rw [laneBytes_eq hs, laneBytes_eq hd, h]
+
 /-! ## Arithmetic -/
 
 /-- `iadd`: wrapping addition. -/

@@ -269,7 +269,7 @@ theorem evalInst_total {f : Function} {tm : ValueId → Option Ty} {fr : Frame} 
     obtain ⟨a, ha, hta⟩ := hops x (by simp [operands])
     have hw : a.ty.width = ty.width := by
       rw [ht] at hta; rw [Option.some.inj hta]
-    refine ⟨⟨ty, hw ▸ a.bits⟩, ?_⟩
+    refine ⟨⟨ty, Sem.bitcast hw fl.endianness a.bits⟩, ?_⟩
     simp only [evalInst, Frame.get, ha, Res.ofOption_some, Res.ok_bind, dif_pos hw]
     rfl
   case stackAddr ty s off =>

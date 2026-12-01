@@ -24,11 +24,11 @@ theorem ok_rule_arithmetic_83 {p : Isle.Program} (hd : Data p) : SkelRuleOk p ru
 
 set_option maxHeartbeats 16000000 in
 theorem ok_rule_arithmetic_87 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_arithmetic_87 := by
-  pow2_auto_div rule_arithmetic_87 using exact pow2_sdiv_seq ‹_› (by omega) (by omega) _
+  pow2_auto_div rule_arithmetic_87 using exact pow2_sdiv_seq ‹_› ‹_› (by omega) (by omega) _
 
 set_option maxHeartbeats 16000000 in
 theorem ok_rule_arithmetic_102 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_arithmetic_102 := by
-  pow2_auto_div rule_arithmetic_102 using exact pow2_sdiv_neg_seq ‹_› (by omega) (by omega) _
+  pow2_auto_div rule_arithmetic_102 using exact pow2_sdiv_neg_seq ‹_› ‹_› (by omega) (by omega) _
 
 set_option maxHeartbeats 16000000 in
 theorem ok_rule_arithmetic_135 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_arithmetic_135 := by

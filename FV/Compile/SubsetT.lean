@@ -205,15 +205,17 @@ theorem resTy_not_float_of_instE {f : Function} (hx : f.externs.all (sigE ·.2.s
       revert this; cases p.ty <;> decide
   | callIndirect => simp [isCallIndirect] at hc
   | unary op ty x =>
-    cases op <;> simp_all [Inst.resultTypes, instE, unaryTyE, unaryE, tyE] <;>
-      (subst ht; revert hi; cases ty <;> decide)
+    cases ty <;> cases op <;> simp_all [Inst.resultTypes, instE, unaryTyE, unaryE, tyE]
   | _ =>
     simp_all [Inst.resultTypes, instE, tyE, binaryE, flagsE] <;>
+      try subst t
+    all_goals
       first
-      | (subst ht; rfl)
-      | (subst ht; revert hi; rename_i ty _; cases ty <;> decide)
-      | (revert hi; rename_i ty; subst ht; cases ty <;> decide)
-      | skip
+      | (rename_i ty; cases ty <;> simp_all; done)
+      | (rename_i ty _; cases ty <;> simp_all; done)
+      | (rename_i ty _ _; cases ty <;> simp_all; done)
+      | (rename_i ty _ _ _; cases ty <;> simp_all; done)
+      | (rename_i ty _ _ _ _; cases ty <;> simp_all; done)
 
 /-- Subset E defines no float values. -/
 theorem floatDefs_of_functionE {f : Function} (hE : functionE f = true) : floatDefs f = [] := by

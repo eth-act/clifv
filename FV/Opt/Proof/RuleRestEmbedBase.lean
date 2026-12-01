@@ -176,9 +176,9 @@ theorem imm64Masked_i128 (x : Int) :
     Rust.imm64Masked (CTy.ofClif .i128) x = throw "ty_mask: unimplemented for > 64 bits" := rfl
 
 /-- `i64_sextend_u64` below 128 bits (`iconst_s`'s re-extension check). -/
-@[opt_imm] theorem i64SextendU64_spec {t : Ty} (ht : t ≠ .i128) (x : Int) :
+@[opt_imm] theorem i64SextendU64_spec {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (x : Int) :
     Rust.i64SextendU64 (CTy.ofClif t) x = .ok (Rust.sext t.width (Rust.asI64 x)) := by
-  cases t <;> first | exact absurd rfl ht | rfl
+  cases t <;> first | exact absurd rfl ht | exact absurd hv (by decide) | rfl
 
 /-- `rule_bits_xb` that also decides closed side facts once the types are split (`Ty.i16 ==
 Ty.i8`, `decide (8 < 16)` from the rules of `iadd_uextend`/`isub_uextend`). -/
@@ -262,19 +262,19 @@ macro_rules
 
 set_option linter.unusedSimpArgs false
 
-theorem width_cases_of_ne_i128 {t : Ty} (ht : t ≠ .i128) :
+theorem width_cases_of_ne_i128 {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) :
     t.width = 8 ∨ t.width = 16 ∨ t.width = 32 ∨ t.width = 64 := by
   cases t <;> simp_all [Ty.width]
 
-/-- `imm_wcases ht b…` (`ht : t ≠ .i128`): `imm_cases t b…` by width. Once `imm_pre` has
+/-- `imm_wcases ht hv b…`: `imm_cases t b…` by scalar width. Once `imm_pre` has
 unfolded a helper, `t` occurs in the goal only as `t.width`, so split on its four widths
 (`f32`/`f64` are the `i32`/`i64` cases: 16 cases for two types instead of `imm_cases`' 36),
 reverting the given bit vectors. -/
-syntax "imm_wcases " ident (ppSpace ident)* : tactic
+syntax "imm_wcases " ident ident (ppSpace ident)* : tactic
 macro_rules
-  | `(tactic| imm_wcases $ht $bs*) => `(tactic| (
+  | `(tactic| imm_wcases $ht $hv $bs*) => `(tactic| (
     revert $bs*
-    rcases width_cases_of_ne_i128 $ht with h | h | h | h <;> rw [h] <;> clear h <;>
+    rcases width_cases_of_ne_i128 $ht $hv with h | h | h | h <;> rw [h] <;> clear h <;>
       (try simp only [Nat.reducePow, Nat.reduceSub]) <;> intro $bs*))
 
 theorem toNat_beq_zero {w : Nat} (x : BitVec w) : (x.toNat == 0) = (x == 0#w) := by

@@ -17,7 +17,7 @@ open Isle Isle.Opt Isle.Interp Clif
 set_option maxHeartbeats 16000000 in
 theorem ok_rule_arithmetic_142 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_arithmetic_142 := by
   pow2_auto_div rule_arithmetic_142 using first
-    | (pow2_neg_goal; exact pow2_srem_neg_seq ‹_› (by omega) (by omega) _)
-    | exact pow2_srem_pos_seq ‹_› (by omega) (by omega) _
+    | (pow2_neg_goal; exact pow2_srem_neg_seq ‹_› ‹_› (by omega) (by omega) _)
+    | exact pow2_srem_pos_seq ‹_› ‹_› (by omega) (by omega) _
 
 end Opt.Proof
