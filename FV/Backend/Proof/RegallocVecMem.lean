@@ -463,4 +463,143 @@ theorem corr_qStore_frame (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env)
   cases hex
   exact ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef], fun r hr _ => hOther r hr⟩
 
+/-- `Corr` gives the existing checked operand contract directly for the canonical
+straight-line semantics, without consulting the scalar form whitelist. -/
+theorem os_of_straight_corr {F : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} {i : MInst}
+    {ops : Array Operand} (hops : i.operands = .ok ops) (mk : Array Reg → MInst)
+    (hmk : ∀ regs : Array Reg, regs.size = ops.size → i.assign regs = .ok (mk regs))
+    (hcl : i.clobbers = []) (hc : Corr F ctx env ops mk) :
+    OperandsSound F (execMInst ctx env) (straightSem F ctx) i := by
+  intro c wh ops' regs i' s w outs w' hops' hst hasg hw hal _ hsem
+  rw [hops] at hops'
+  cases hops'
+  have ha := allocOk_of_checkStatic hst
+  rw [hmk regs ha.size] at hasg
+  cases hasg
+  simp only [straightSem, hops, hmk _ (canonRegs_size ops)] at hsem
+  split at hsem
+  · rename_i hacc
+    split at hsem
+    · rename_i t' ht
+      split at hsem
+      · rename_i herr
+        simp only [Option.some.injEq, Prod.mk.injEq] at hsem
+        obtain ⟨rfl, rfl, -⟩ := hsem
+        obtain ⟨s', hs', hW, hK, hD, hO⟩ := hc regs s w t' ha hw hal hacc ht herr.1
+        refine ⟨s', hs', hW, hK, ?_, fun r hr hnd _ => hO r hr hnd, fun r hr => by simp [hcl] at hr⟩
+        intro p hp
+        rw [defRegs, ← hD, defVals] at hp
+        exact (mem_zip_map hp).symm
+      · simp at hsem
+    · simp at hsem
+  · simp at hsem
+
+/-- Address modes that the native Q rules may emit with virtual integer operands. -/
+inductive QMemAddr : AMode → Prop where
+  | slot (off : Int) : QMemAddr (.slotOffset off)
+  | sp (off : Int) : QMemAddr (.spOffset off)
+  | fp (off : Int) : QMemAddr (.fpOffset off)
+  | unscaled (n : Nat) (off : Int) : -256 ≤ off → off < 256 →
+      QMemAddr (.unscaled (.vreg n .int) off)
+  | unsigned (n off : Nat) : off % 16 = 0 → off / 16 < 4096 →
+      QMemAddr (.unsignedOffset (.vreg n .int) off)
+  | reg (n m : Nat) : QMemAddr (.regReg (.vreg n .int) (.vreg m .int))
+  | scaled (n m : Nat) : QMemAddr (.regScaled (.vreg n .int) (.vreg m .int))
+  | extended (n m : Nat) (e : ExtendOp) : e = .uxtw ∨ e = .sxtw →
+      QMemAddr (.regExtended (.vreg n .int) (.vreg m .int) e)
+  | scaledExtended (n m : Nat) (e : ExtendOp) : e = .uxtw ∨ e = .sxtw →
+      QMemAddr (.regScaledExtended (.vreg n .int) (.vreg m .int) e)
+
+/-- Every native Q load address mode satisfies the existing operand-checker contract. -/
+theorem os_qLoad {F : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} (d : Nat)
+    (fl : Clif.MemFlags) {am : AMode} (h : QMemAddr am) :
+    OperandsSound F (execMInst ctx env) (straightSem F ctx) (.load .fpuLoad128 (.vreg d .float) am fl) := by
+  cases h
+  case slot off =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_frame F ctx env d fl (.slotOffset off) .sp (off + ctx.slotBase) (.inl rfl) rfl (fun _ => rfl))
+    assign_tac
+  case sp off =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_frame F ctx env d fl (.spOffset off) .sp off (.inl rfl) rfl (fun _ => rfl))
+    assign_tac
+  case fp off =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_frame F ctx env d fl (.fpOffset off) (.x 29) off (.inr rfl) rfl (fun _ => rfl))
+    assign_tac
+  case unscaled n off hlo hhi =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_unscaled F ctx env d n off fl hlo hhi)
+    assign_tac
+  case unsigned n off hm hq =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_unsigned F ctx env d n off fl hm hq)
+    assign_tac
+  case reg n m =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_reg F ctx env d n m fl)
+    assign_tac
+  case scaled n m =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_scaled F ctx env d n m fl)
+    assign_tac
+  case extended n m e he =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_extended F ctx env d n m fl e he false)
+    assign_tac
+  case scaledExtended n m e he =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qLoad_extended F ctx env d n m fl e he true)
+    assign_tac
+
+/-- Every native Q store address mode satisfies the existing operand-checker contract. -/
+theorem os_qStore {F : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} (d : Nat)
+    (fl : Clif.MemFlags) {am : AMode} (h : QMemAddr am) :
+    OperandsSound F (execMInst ctx env) (straightSem F ctx) (.store .fpuStore128 (.vreg d .float) am fl) := by
+  cases h
+  case slot off =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_frame F ctx env d fl (.slotOffset off) .sp (off + ctx.slotBase) (.inl rfl) rfl (fun _ => rfl))
+    assign_tac
+  case sp off =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_frame F ctx env d fl (.spOffset off) .sp off (.inl rfl) rfl (fun _ => rfl))
+    assign_tac
+  case fp off =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_frame F ctx env d fl (.fpOffset off) (.x 29) off (.inr rfl) rfl (fun _ => rfl))
+    assign_tac
+  case unscaled n off hlo hhi =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_unscaled F ctx env d n off fl hlo hhi)
+    assign_tac
+  case unsigned n off hm hq =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_unsigned F ctx env d n off fl hm hq)
+    assign_tac
+  case reg n m =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_reg F ctx env d n m fl)
+    assign_tac
+  case scaled n m =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_scaled F ctx env d n m fl)
+    assign_tac
+  case extended n m e he =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_extended F ctx env d n m fl e he false)
+    assign_tac
+  case scaledExtended n m e he =>
+    refine os_of_straight_corr rfl _ ?_ rfl (corr_qStore_extended F ctx env d n m fl e he true)
+    assign_tac
+
+/-- A successful virtual Q address computation exposes exactly an operand-checker form. -/
+theorem qMemAddr_of_amodeAddr {sb : Nat} {am : AMode} {uses : List CV} {w : Arm.ArmState}
+    {a : BitVec 64} (h : amodeAddr sb am 16 uses w = some a) : QMemAddr am := by
+  unfold amodeAddr at h
+  split at h
+  · exact .reg _ _
+  · exact .scaled _ _
+  · split at h
+    · exact .scaledExtended _ _ _ (by assumption)
+    · cases h
+  · split at h
+    · exact .extended _ _ _ (by assumption)
+    · cases h
+  · split at h
+    · rename_i hbound
+      exact .unscaled _ _ hbound.1 (by have := hbound.2; omega)
+    · cases h
+  · split at h
+    · rename_i hbound
+      exact .unsigned _ _ hbound.1 (by have := hbound.2; omega)
+    · cases h
+  · exact .slot _
+  · exact .sp _
+  · exact .fp _
+  · cases h
+
 end Backend.Proof
