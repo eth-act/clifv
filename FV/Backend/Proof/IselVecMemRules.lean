@@ -211,7 +211,7 @@ theorem store_q_root_ok {p : Program} (hp : Data p) (hpin : Nonempty (p = progra
   have hwidth : termOf p 117 = pure T.ty_128 := Classical.choice hpin ▸ q_ty128_term
   have hterm : termOf p 548 = pure T.aarch64_fpustore128 := Classical.choice hpin ▸ q_store_term
   have hA64 := hctx.addr64 _ _ _ _ hi hic rfl
-  have hIP := hctx.intOps _ _ _ hi hic y (by simp [intArgs])
+  have hIP := hctx.intOps _ _ _ hi hic y (by simp)
   have hxr : ctx.valueReg? x = some (.vreg x .float) := by
     have hr := hctx.typedReg _ _ hxt
     cases sh <;> exact hr
@@ -284,21 +284,29 @@ theorem qMemRootInst_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String �
   | store _ _ _ _ _ hw hf hv =>
     exact store_q_root_ok data_program ⟨rfl⟩ hR hMR hS hctx hMRo hi hw hf hic hv hco hm hn hvb hmatch heval
 
-/-- Check that a pinned rule receipt corresponds to the original fixed-width Q access. -/
-def qMemRootInstB (ctx : Ctx) (r : Rule) : Clif.Inst → Bool
+private def qMemRootIdB (ctx : Ctx) (id : RuleId) : Clif.Inst → Bool
   | .load .load (.vec sh) fl _ _ =>
-      r.id == 1049 && sh.width == 128 && fl.endianness != some .big
+      id == 1049 && sh.width == 128 && fl.endianness != some .big
   | .store .store (.vec sh) fl value _ _ =>
-      r.id == 1075 && sh.width == 128 && fl.endianness != some .big &&
+      id == 1075 && sh.width == 128 && fl.endianness != some .big &&
         decide (ctx.valueType? value = some (CTy.ofClif (.vec sh)))
   | _ => false
+
+/-- Check that a pinned rule receipt corresponds to the original fixed-width Q access. -/
+def qMemRootInstB (ctx : Ctx) (r : Rule) (i : Clif.Inst) : Bool := qMemRootIdB ctx r.id i
+
+/-- The last trace entry is the enclosing lowering rule, not a nested helper. -/
+def qMemTraceB (ctx : Ctx) (i : Clif.Inst) (tr : Array RuleId) : Bool :=
+  match tr.back? with
+  | some id => qMemRootIdB ctx id i
+  | none => false
 
 /-- Checking a receipt against the generated rule table and original operands yields
 the exact source conditions used by the native memory theorem. -/
 theorem qMemRootInstB_sound {ctx : Ctx} {r : Rule} {i : Clif.Inst}
     (hr : r ∈ program.rulesOf TId.lower) (h : qMemRootInstB ctx r i = true) :
     QMemRootInst ctx r i := by
-  unfold qMemRootInstB at h
+  unfold qMemRootInstB qMemRootIdB at h
   split at h
   · simp only [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] at h
     have hroot : qMemRootRule r = true := by simp [qMemRootRule, h.1.1]
@@ -317,5 +325,31 @@ theorem qMemRootInstB_sound {ctx : Ctx} {r : Rule} {i : Clif.Inst}
     · cases h.1.1.1
     · exact .store _ _ _ _ _ h.1.1.2 h.1.2 h.2
   · cases h
+
+/-- A successful interpreter call with a validated Q trace is covered by the
+generated rule proof for the original CLIF instruction. -/
+theorem qMemTrace_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR)
+    (hL : QLoadRefines Rd F sb isem) (hS : QStoreRefines F sb isem)
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR)
+    {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : ctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    {cfg : Config} (hco : cfg.checkOverlap = false) {n : Nat}
+    (hf : 1002 + (program.rulesOf TId.lower).length ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} {out : V}
+    (hvb : ValsBelow ctx st) (hcheck : qMemTraceB ctx inst tr' = true)
+    (h : (applyTerm program (sem ctx) cfg (n + 1) 25 TId.lower [.inst ii]).run (st, tr) =
+      .ok (some out, (st', tr'))) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx inst info.results st rss st' ms := by
+  obtain ⟨r, hr, m, bindings, s1, st1, tr1, hmn, hmatch, heval, heq⟩ :=
+    applyTerm_internal_some hco program_term_686 term_686_kind rfl h
+  cases heq
+  have hroot : qMemRootInstB ctx r inst = true := by
+    simpa [qMemTraceB, qMemRootInstB] using hcheck
+  change n ≤ m + 2 + (program.rulesOf TId.lower).length at hmn
+  exact qMemRootInst_ok hR hMR hL hS hctx hMRo hi hic (qMemRootInstB_sound hr hroot)
+    hco (by omega) (by omega) hvb hmatch heval
 
 end Backend.Proof
