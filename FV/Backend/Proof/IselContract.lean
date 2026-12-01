@@ -1412,6 +1412,10 @@ contracts imply the `CtxInv` ones (`LowerRuleOkT.toOk`, `MemRuleOkRT.toR`). S11e
 /-- The value types of the float-capable lowering: E's integers, `f32` and `f64`. -/
 def mCTys : List CTy := eCTys ++ [.float 32, .float 64]
 
+/-- Widen the class-aware context only when the caller explicitly requests native Q data. -/
+def mCtxTy (allowQMem : Bool) (t : CTy) : Prop :=
+  if allowQMem then t ∈ mCTys ∨ (t.isVector = true ∧ t.bits = 128) else t ∈ mCTys
+
 /-- A float type `instData` accepts (`valTyOk`) is an arithmetic one (not `f16`). -/
 theorem isArithFloat_of_valTyOk {ty : Clif.Ty} (h : ty.isFloat = true) (hv : valTyOk ty = true) :
     ty.isArithFloat = true := by
@@ -1463,10 +1467,10 @@ theorem mem_intArgsE {i : Clif.Inst} {x : Nat} (h : x ∈ intArgs i) : x ∈ int
 /-- **The invariant of a float-capable lowering context** (`CtxInv` with class-aware vregs,
 `f32`/`f64` types and the integer typing of `intArgs`; S11g: not of a `call`'s arguments, which
 `CallArgsInt` records where they are integers). -/
-structure CtxInvT (f : Clif.Function) (ctx : Ctx) : Prop where
+structure CtxInvT (f : Clif.Function) (ctx : Ctx) (allowQMem : Bool := false) : Prop where
   func : ctx.func = f
   data : ∀ (ii : Nat) (info : IInfo) (inst : Clif.Inst), ctx.insts[ii]? = some info → info.clif = some inst →
-    instData f inst = .ok info.data
+    instData f inst (allowQMem := allowQMem) = .ok info.data
   resTys : ∀ (ii : Nat) (info : IInfo) (inst : Clif.Inst), ctx.insts[ii]? = some info → info.clif = some inst →
     ∃ tys, inst.resultTypes (fun r => (f.extern? r).map (·.sig)) (f.sigDecls.lookup ·) = some tys ∧
       info.resTys = tys.map CTy.ofClif ∧ info.results.length = tys.length
@@ -1478,10 +1482,9 @@ structure CtxInvT (f : Clif.Function) (ctx : Ctx) : Prop where
   defClif : ∀ (x d : Nat) (info : IInfo), ctx.defInst? x = some d → ctx.insts[d]? = some info →
     info.clif.isSome = true
   slotOff : ctx.slotOff = (slotLayout f.slots).1
-  /-- result types are `i8..i64`, `f32`, `f64` -/
-  resTysM : ∀ (ii : Nat) (info : IInfo), ctx.insts[ii]? = some info → ∀ t ∈ info.resTys, t ∈ mCTys
-  /-- value types are `i8..i64`, `f32`, `f64` -/
-  valTyM : ∀ (x : Nat) (t : CTy), ctx.valueType? x = some t → t ∈ mCTys
+  /-- Result and value types use the explicitly selected typed context domain. -/
+  resTysM : ∀ (ii : Nat) (info : IInfo), ctx.insts[ii]? = some info → ∀ t ∈ info.resTys, mCtxTy allowQMem t
+  valTyM : ∀ (x : Nat) (t : CTy), ctx.valueType? x = some t → mCtxTy allowQMem t
   addr64 : ∀ (ii : Nat) (info : IInfo) (inst : Clif.Inst) (x : Nat), ctx.insts[ii]? = some info →
     info.clif = some inst → memAddr? inst = some x → ctx.valueType? x = some (.int 64)
   /-- the operands in integer positions are integers -/
@@ -1528,7 +1531,8 @@ theorem CtxInv.toT {f : Clif.Function} {ctx : Ctx} (h : CtxInv f ctx) : CtxInvT 
   intOps _ _ _ _ _ x _ t ht := h.valTyE x t ht
 
 /-- An integer-position value's vreg is an X register. -/
-theorem CtxInvT.valueReg_int {f : Clif.Function} {ctx : Ctx} (h : CtxInvT f ctx) {x : Nat} {r : Reg}
+theorem CtxInvT.valueReg_int {f : Clif.Function} {ctx : Ctx} {allowQMem : Bool}
+    (h : CtxInvT f ctx (allowQMem := allowQMem)) {x : Nat} {r : Reg}
     (hr : ctx.valueReg? x = some r) (hx : IntPos ctx x) : r = .vreg x .int := by
   rw [h.valueReg x r hr]
   unfold valClassOf

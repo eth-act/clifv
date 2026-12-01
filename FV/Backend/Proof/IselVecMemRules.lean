@@ -59,7 +59,7 @@ source load contract. -/
 theorem qload_root_finish {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
     {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR) (hQ : QLoadRefines Rd F sb isem)
-    (hctx : CtxInvT f ctx) (hMRo : MemRelOk F sb syms f MR) {cfg : Config}
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR) {cfg : Config}
     (hco : cfg.checkOverlap = false) {n1 n2 n3 : Nat}
     (hn1 : 300 ≤ n1) (hn2 : 40 ≤ n2) (hn3 : 20 ≤ n3)
     {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
@@ -90,7 +90,7 @@ theorem qload_root_finish {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String 
 theorem qstore_root_finish {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
     {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR) (hQ : QStoreRefines F sb isem)
-    (hctx : CtxInvT f ctx) (hMRo : MemRelOk F sb syms f MR) {cfg : Config}
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR) {cfg : Config}
     (hco : cfg.checkOverlap = false) {n1 n2 n3 : Nat}
     (hn1 : 300 ≤ n1) (hn2 : 40 ≤ n2) (hn3 : 60 ≤ n3)
     {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)

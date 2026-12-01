@@ -44,7 +44,7 @@ contracts. The existing lowering interface does not assert memory-trap refinemen
 theorem qload_lower_ok {Rd F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {ctx : Ctx}
     (hMR : MRStable F MR) (hQ : QLoadRefines Rd F sb isem)
-    (hctx : CtxInvT f ctx) (hMRo : MemRelOk F sb syms f MR) {st st2 : LState} {ms : List MInst}
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR) {st st2 : LState} {ms : List MInst}
     {am : AMode} {ty : Clif.Ty} {fl : Clif.MemFlags} {p : Nat} {off : Int} {results : List Nat}
     (hok : AmOk F isem sb ctx st st2 ms am 16 p off) (hbt : ty.bytes = 16)
     (hfl : fl.endianness ≠ some .big) (hp64 : ctx.valueType? p = some (.int 64)) :
@@ -127,7 +127,7 @@ private theorem qstore_ops (v : Nat) {am : AMode} (h : AmVregs am) (fl : Clif.Me
 theorem qstore_lower_ok {F : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
     {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {ctx : Ctx}
     (hMR : MRStable F MR) (hQ : QStoreRefines F sb isem)
-    (hctx : CtxInvT f ctx) (hMRo : MemRelOk F sb syms f MR) {st st2 : LState} {ms : List MInst}
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR) {st st2 : LState} {ms : List MInst}
     {am : AMode} {ty : Clif.Ty} {fl : Clif.MemFlags} {x p : Nat} {off : Int} {results : List Nat}
     (hok : AmOk F isem sb ctx st st2 ms am 16 p off) (hbytes : ty.bytes = 16)
     (hfl : fl.endianness ≠ some .big) (hp64 : ctx.valueType? p = some (.int 64))
