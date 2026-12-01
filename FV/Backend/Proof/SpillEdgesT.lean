@@ -22,9 +22,9 @@ theorem valClassOf_of_type {ctx : Ctx} {x : Nat} {t : CTy} (h : ctx.valueType? x
     valClassOf ctx x = t.valClass := by
   simp [valClassOf, h]
 
-theorem valClass_int_of_not_float {ty : Clif.Ty} (h : ty.isFloat = false) :
+private theorem valClass_int_of_isInt {ty : Clif.Ty} (h : ty.isInt = true) :
     (CTy.ofClif ty).valClass = .int := by
-  cases ty <;> simp_all [Clif.Ty.isFloat, CTy.ofClif, CTy.valClass, CTy.regClass?]
+  cases ty <;> simp_all [Clif.Ty.isInt, CTy.ofClif, CTy.valClass, CTy.regClass?]
 
 theorem zip_mem_of_idx {α β : Type} {as : List α} {bs : List β} {k : Nat} {a : α} {b : β}
     (ha : as[k]? = some a) (hb : bs[k]? = some b) : (a, b) ∈ as.zip bs :=
@@ -152,7 +152,7 @@ theorem LowT.edge_clsE (hd : Dominated f) (hE : Compile.edgeClassOk f = true)
     have hok := hai ta (List.mem_of_getElem? hta)
     have hint : (∀ v, ta ≠ .val v) → valClassOf ctx q.1 = .int := fun hv => by
       rw [H.param_cls hd (block?_mem htb) (List.of_mem_zip hz).2]
-      exact valClass_int_of_not_float
+      exact valClass_int_of_isInt
         (Compile.tryArgClassOk_sound htc B hBm et het p.1 htd tb htb ta q hz hv)
     cases ta with
     | val v =>

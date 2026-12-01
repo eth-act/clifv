@@ -22,7 +22,7 @@ def tryArgClassOk (f : Function) : Bool :=
       match f.block? td.block with
       | some tb => (td.args.zip tb.params).all fun
         | (.val _, _) => true
-        | (_, p) => !p.2.isFloat
+        | (_, p) => p.2.isInt
       | none => true
     | _ => true
 
@@ -32,15 +32,15 @@ theorem tryArgClassOk_sound {f : Function} (h : tryArgClassOk f = true) :
       ((∃ fn args, b.term = .tryCall fn args et) ∨ (∃ c args, b.term = .tryCallIndirect c args et)) →
       ∀ td ∈ et.dests, ∀ tb, f.block? td.block = some tb →
       ∀ (a : TryArg) (p : ValueId × Ty), (a, p) ∈ td.args.zip tb.params → (∀ v, a ≠ .val v) →
-        p.2.isFloat = false := by
+        p.2.isInt = true := by
   intro b hb et het td htd tb htb a p hap hv
   have hb' := List.all_eq_true.mp h b hb
   have hd : ∀ et' : ExnTable, et' = et → (et'.dests.all fun td =>
       match f.block? td.block with
       | some tb => (td.args.zip tb.params).all fun
         | (.val _, _) => true
-        | (_, p) => !p.2.isFloat
-      | none => true) = true → p.2.isFloat = false := by
+        | (_, p) => p.2.isInt
+      | none => true) = true → p.2.isInt = true := by
     intro et' he h2
     subst he
     have h3 := List.all_eq_true.mp h2 td htd
@@ -57,13 +57,16 @@ theorem tryArgClassOk_of_functionE {f : Function} (hE : functionE f = true) :
     tryArgClassOk f = true := by
   simp only [functionE, Bool.and_eq_true, List.all_eq_true] at hE
   obtain ⟨-, hb⟩ := hE
-  have hblk : ∀ {bid tb}, f.block? bid = some tb → ∀ p ∈ tb.params, p.2.isFloat = false :=
-    fun htb p hp => isFloat_of_tyE ((hb _ (List.mem_of_find?_eq_some htb)).1.1 p hp)
+  have hblk : ∀ {bid tb}, f.block? bid = some tb → ∀ p ∈ tb.params, p.2.isInt = true := by
+    intro bid tb htb p hp
+    have h := (hb _ (List.mem_of_find?_eq_some htb)).1.1 p hp
+    revert h
+    cases p.2 <;> decide
   have hdests : ∀ et : ExnTable, (et.dests.all fun td =>
       match f.block? td.block with
       | some tb => (td.args.zip tb.params).all fun
         | (.val _, _) => true
-        | (_, p) => !p.2.isFloat
+        | (_, p) => p.2.isInt
       | none => true) = true := by
     intro et
     refine List.all_eq_true.mpr fun td _ => ?_
@@ -73,8 +76,7 @@ theorem tryArgClassOk_of_functionE {f : Function} (hE : functionE f = true) :
       split
       · rfl
       · rename_i _ q _
-        have := hblk htb _ (List.of_mem_zip hm).2
-        revert this; cases q.2 <;> decide
+        exact hblk htb _ (List.of_mem_zip hm).2
     · rfl
   refine List.all_eq_true.mpr fun b _ => ?_
   split
