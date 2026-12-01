@@ -85,6 +85,8 @@ private theorem γ_val_int {x : Nat} (h : (ctx.valueType? x).isSome) (hi : IntPo
 theorem instArgs_intArgs {c : Clif.Inst} (hE : Compile.instE c = true) {x : Nat}
     (hx : x ∈ Driver.instArgs c) : x ∈ intArgsE c := by
   cases c <;> simp_all [Driver.instArgs, intArgsE, Compile.instE, Compile.tyE, Clif.Ty.isFloat]
+  case select ty _ _ _ => cases ty <;> simp_all
+  case store _ ty _ _ _ _ => cases ty <;> simp_all
 
 /-- A pruned abstract value describes nothing. -/
 private theorem isBot_γ {a : PA} (h : a.isBot = true) (v : V) : ¬ γ f ctx a v := by
