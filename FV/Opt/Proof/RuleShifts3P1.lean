@@ -1,5 +1,4 @@
-import FV.Opt.Proof.RuleRestEmbed
-import FV.Opt.Proof.RuleInfraShiftAmt
+import FV.Opt.Proof.RuleShiftsExtend
 
 /-!
 # Part 1 of 2 of `RuleShifts3.lean`
@@ -28,6 +27,16 @@ theorem ok_rule_shifts_41 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shift
 set_option maxHeartbeats 8000000 in
 /-- `shifts.isle:61`. -/
 theorem ok_rule_shifts_61 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_61 := by
-  first | rule_auto_v rule_shifts_61 | rule_auto_w rule_shifts_61
+  rule_shift_extend_prefix rule_shifts_61
+  all_goals rule_rhs []
+  all_goals opt_some_subst
+  all_goals apply Valuation.le_trans hle1 hle3
+  all_goals opt_rw_lhs
+  rule_shift_extend_bits
+  all_goals symm
+  all_goals apply ShiftAmt.sshr_shl_setWidth
+  all_goals first
+  | (congr 1 <;> assumption)
+  | (apply Nat.lt_of_le_of_lt (Nat.add_le_add_left (Nat.mod_le _ _) _); omega)
 
 end Opt.Proof
