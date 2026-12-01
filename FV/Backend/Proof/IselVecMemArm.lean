@@ -564,4 +564,90 @@ theorem execMInst_qstore_unsigned_sp (ctx : FnCtx) (env : Env) {rd off : Nat}
   rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
   rfl
 
+/-- The physical encoder's unscaled Q load transfers 16 bytes at the signed displacement. -/
+theorem execMInst_qload_unscaled_sp (ctx : FnCtx) (env : Env) {rd : Nat} {off : Int}
+    (hd : rd < 32) (hmin : -256 ≤ off) (hmax : off < 256)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (halign : Arm.CheckSPAlignment s) :
+    execMInst ctx env (.load .fpuLoad128 (.v rd) (.unscaled .sp off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (spOf s + BitVec.ofInt 64 off) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unscaled_imm
+    { size := 0#2, VR := 1#1, opc := 3#2, imm9 := BitVec.ofInt 9 off,
+      Rn := 31#5, Rt := rnum rd })
+  have ht : (Insn.load .fpuLoad128 (.v rd) (.unscaled .sp off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega,
+      rnum, sField, hmin, hmax]
+  have he := exec_ldur_q (31#5) (rnum rd) (BitVec.ofInt 9 off) s (fun _ => halign)
+  rw [simm9_value off hmin hmax] at he
+  have hl := lines_fpuLoad128 (ctx := ctx) (m := .unscaled .sp off) (pre := []) rfl (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+  rfl
+
+/-- The physical encoder's unscaled Q store writes 16 bytes at the signed displacement. -/
+theorem execMInst_qstore_unscaled_sp (ctx : FnCtx) (env : Env) {rd : Nat} {off : Int}
+    (hd : rd < 32) (hmin : -256 ≤ off) (hmax : off < 256)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (halign : Arm.CheckSPAlignment s) :
+    execMInst ctx env (.store .fpuStore128 (.v rd) (.unscaled .sp off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (spOf s + BitVec.ofInt 64 off)
+          (Arm.read_sfp 128 (rnum rd) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unscaled_imm
+    { size := 0#2, VR := 1#1, opc := 2#2, imm9 := BitVec.ofInt 9 off,
+      Rn := 31#5, Rt := rnum rd })
+  have ht : (Insn.store .fpuStore128 (.v rd) (.unscaled .sp off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega,
+      rnum, sField, hmin, hmax]
+  have he := exec_stur_q (31#5) (rnum rd) (BitVec.ofInt 9 off) s (fun _ => halign)
+  rw [simm9_value off hmin hmax] at he
+  have hl := lines_fpuStore128 (ctx := ctx) (m := .unscaled .sp off) (pre := []) rfl (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+  rfl
+
+/-- The emitted large-offset Q load line uses the entire scratch register as a byte index. -/
+theorem qload_frameScratch_line (env : Env) (b : Reg) (hb : b = .sp ∨ b = .x 29) {rd : Nat}
+    (hd : rd < 32) (s : Arm.ArmState) (ha : Arm.CheckSPAlignment s) :
+    ∃ ai, (Insn.load .fpuLoad128 (.v rd) (.regExtended b (.x 16) .sxtx)).toArmInst env = .ok ai ∧
+      Arm.exec_inst ai s = Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_sfp 128 (rnum rd) (Arm.read_mem_bytes 16
+          (regX s b + regX s (.x 16)) s) s) := by
+  have hb' : BaseOk b := by rcases hb with rfl | rfl <;> simp [BaseOk]
+  obtain ⟨rn, hrn, hbase, _⟩ := enc_base hb' s
+  let ai := Arm.ArmInst.LDST (.Reg_reg_offset
+    { size := 0#2, V := 1#1, opc := 3#2, Rn := rn, Rt := rnum rd,
+      Rm := 16#5, option := 7#3, S := 0#1 })
+  refine ⟨ai, ?_, ?_⟩
+  · simp [ai, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+      Reg.encV, hrn, Reg.encZR, show rd ≤ 31 by omega, ExtendOp.bits, rnum]
+  · change Arm.exec_inst (.LDST (.Reg_reg_offset
+      { size := 0#2, V := 1#1, opc := 3#2, Rn := rn, Rt := rnum rd,
+        Rm := 16#5, option := 7#3, S := 0#1 })) s = _
+    rw [exec_ldr_q_reg _ _ _ _ _ _ (by decide) (fun _ => ha)]
+    rw [hbase]
+    simp [Arm.LDST.Reg_offset.value, sxtx_id, Arm.read_gpr_zr, Arm.read_gpr, regX, rnum]
+
+/-- The emitted large-offset Q store line uses the entire scratch register as a byte index. -/
+theorem qstore_frameScratch_line (env : Env) (b : Reg) (hb : b = .sp ∨ b = .x 29) {rd : Nat}
+    (hd : rd < 32) (s : Arm.ArmState) (ha : Arm.CheckSPAlignment s) :
+    ∃ ai, (Insn.store .fpuStore128 (.v rd) (.regExtended b (.x 16) .sxtx)).toArmInst env = .ok ai ∧
+      Arm.exec_inst ai s = Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (regX s b + regX s (.x 16)) (Arm.read_sfp 128 (rnum rd) s) s) := by
+  have hb' : BaseOk b := by rcases hb with rfl | rfl <;> simp [BaseOk]
+  obtain ⟨rn, hrn, hbase, _⟩ := enc_base hb' s
+  let ai := Arm.ArmInst.LDST (.Reg_reg_offset
+    { size := 0#2, V := 1#1, opc := 2#2, Rn := rn, Rt := rnum rd,
+      Rm := 16#5, option := 7#3, S := 0#1 })
+  refine ⟨ai, ?_, ?_⟩
+  · simp [ai, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+      Reg.encV, hrn, Reg.encZR, show rd ≤ 31 by omega, ExtendOp.bits, rnum]
+  · change Arm.exec_inst (.LDST (.Reg_reg_offset
+      { size := 0#2, V := 1#1, opc := 2#2, Rn := rn, Rt := rnum rd,
+        Rm := 16#5, option := 7#3, S := 0#1 })) s = _
+    rw [exec_str_q_reg _ _ _ _ _ _ (by decide) (fun _ => ha)]
+    rw [hbase]
+    simp [Arm.LDST.Reg_offset.value, sxtx_id, Arm.read_gpr_zr, Arm.read_gpr, regX, rnum]
+
 end Backend.Proof
