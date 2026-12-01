@@ -2,7 +2,7 @@ import FV.Opt.Proof.RuleInfraIcmp
 import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
-import FV.Opt.Proof.RuleIntSplit
+import FV.Opt.Proof.RuleFloatArms
 
 /-!
 # Signed-zero and repeated-operand XOR comparisons
@@ -31,7 +31,7 @@ local macro "icmp_arithmetic_prefix " r:ident : tactic => `(tactic| (
   all_goals try opt_den_subst
   all_goals opt_split_i128
   all_goals opt_split_int
-  all_goals rule_rhs_y [tyInt_ofClif_notInt]
+  all_goals rule_rhs_w [tyInt_ofClif_notInt, tyInt_ofClif_vector, ty_isFloat_vector]
   all_goals opt_some_subst
   all_goals try opt_den_subst
   all_goals (apply GraphOk.make_val hG (by opt_P); opt_node_x)
