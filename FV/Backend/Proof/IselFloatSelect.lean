@@ -366,4 +366,120 @@ theorem lower_select_cond_okQ {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Con
     change (if lane * lanes == 64 then Isle.ExtResult.ok _ else Isle.ExtResult.fail) = _ at hbad
     simp [hw] at hbad
 
+set_option maxHeartbeats 8000000 in
+
+/-- The pinned `lower_select` rules preserve the condition and emit a full-width Q select. -/
+theorem lower_select_okQ {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {n : Nat} (hn : 160 ≤ n)
+    {lane lanes : Nat} {fp : Bool} (hw : lane * lanes = 128)
+    {c : V} {P : Nat → Prop} (hsh : CondShape c P) {x y : Nat} {s s' : LState × Array RuleId} {v : V}
+    (h : ApplyInternal p (sem ctx) cfg n 22 659 [.ty (.vec lane lanes fp), c, .value x, .value y] s v s') :
+    ∃ m cond rx ry, CondFlag cmpXzr c m cond ∧ ctx.valueReg? x = some rx ∧ ctx.valueReg? y = some ry ∧
+      v = .regs [(s.1.fresh .float).1] ∧
+      s'.1 = (((s.1.fresh .float).2.emit m).emit (.vecCSel (s.1.fresh .float).1 rx ry cond)) := by
+  rcases hsh with ⟨k, i, sz, rfl, hi, -⟩ | ⟨k, i, sz, rfl, hi, -⟩ | ⟨mi, m, cond, rfl, hm0, -⟩ <;>
+  isel_split' hp hc h 659 <;>
+  (try (isel_refute hp at hm; done))
+  all_goals try (first
+    | (obtain ⟨m', s1, h2⟩ := hpre rule_inst_5320 (List.mem_cons_self ..)
+       revert h2
+       isel_eval [rule_inst_5320, hp.t2236, hp.t2237, hp.t2238]
+       simp
+       done)
+    | (obtain ⟨m', s1, h2⟩ := hpre rule_inst_5322 (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+       revert h2
+       isel_eval [rule_inst_5322, hp.t2236, hp.t2237, hp.t2238]
+       simp
+       done)
+    | (obtain ⟨m', s1, h2⟩ := hpre rule_inst_5324 (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
+       revert h2
+       isel_eval [rule_inst_5324, hp.t2236, hp.t2237, hp.t2238]
+       simp
+       done)
+    )
+  all_goals isel_inv' hp [] at hm he
+  all_goals isel_call hp hc [cmp_ok]
+  all_goals
+    obtain ⟨h660⟩ : Nonempty (ApplyInternal p (sem ctx) cfg _ 22 660 _ _ _ _) := ⟨‹_›⟩
+    obtain ⟨m1, rx, ry, c, hm1, hrx, hry, hc', rfl, hs⟩ :=
+      lower_select_cond_okQ hp hc (hf := by omega) hw h660
+    try simp only at hs
+    clear h660
+    subst_vars
+    first
+      | (rw [ofV_cmpXzr hi] at hm1; cases hm1
+         rw [V.cond?_data, cond_ofIdx_0] at hc'; cases hc'
+         exact ⟨_, _, .inl ⟨k, i, sz, rfl, hi, rfl, rfl⟩, _, hrx, _, hry, by simp_all, by simp_all⟩)
+      | (rw [ofV_cmpXzr hi] at hm1; cases hm1
+         rw [V.cond?_data, cond_ofIdx_1] at hc'; cases hc'
+         exact ⟨_, _, .inr (.inl ⟨k, i, sz, rfl, hi, rfl, rfl⟩), _, hrx, _, hry, by simp_all, by simp_all⟩)
+      | (rw [hm0] at hm1; cases hm1
+         rw [V.cond?_data, cond_ofIdx_idx] at hc'; cases hc'
+         exact ⟨_, _, .inr (.inr ⟨mi, rfl, hm0⟩), _, hrx, _, hry, by simp_all, by simp_all⟩)
+
+/-- A native select reads its two full-width operands and does not modify the world. -/
+def QSelectRefines (F : BitVec 64 → Prop) (isem : Sem) : Prop :=
+  ∀ (d x y : Nat) (ca cb : RegClass) (c : Cond) (a b : CV) (s : Arm.ArmState),
+    ∃ t, isem (.vecCSel (.vreg d .float) (.vreg x ca) (.vreg y cb) c) [a, b] s =
+      some ([if Arm.ConditionHolds c.bits s then a else b], t, .next) ∧ SameWorld F t s
+
+private theorem vdefs_qselect (d a b : Nat) (ca cb : RegClass) (c : Cond) :
+    vdefs (.vecCSel (.vreg d .float) (.vreg a ca) (.vreg b cb) c) = [d] := rfl
+
+private theorem vuseNums_qselect (d a b : Nat) (ca cb : RegClass) (c : Cond) :
+    vuseNums (.vecCSel (.vreg d .float) (.vreg a ca) (.vreg b cb) c) = [a, b] := rfl
+
+private theorem runs_flags_qselect {F : BitVec 64 → Prop} {isem : Sem}
+    (hR : Refines F isem) (hQ : QSelectRefines F isem) {m : MInst} {ρ : Nat → CV} {ps : Arm.PState}
+    {cond : Cond} {b : Bool} (hm : SetsFlags m ρ ps) (hb : condOn cond.bits ps = b)
+    (d x y : Nat) (ca cb : RegClass) (s : Arm.ArmState) :
+    Runs F isem [m, .vecCSel (.vreg d .float) (.vreg x ca) (.vreg y cb) cond] ρ s (fun ρ' _ =>
+      ρ' = upd ρ d (if b then ρ x else ρ y)) := by
+  refine Runs.append (ms1 := [m]) (Runs.flags hR hm s) fun ρ1 w1 ⟨h1, h2⟩ => ?_
+  subst h1
+  obtain ⟨t, h, hw⟩ := hQ d x y ca cb cond (ρ1 x) (ρ1 y) w1
+  rw [h2, hb] at h
+  refine ⟨_, t, ?_, ⟨fun f hf _ => hw.1 f hf, hw.2.1, hw.2.2⟩, rfl⟩
+  have hops : (MInst.vecCSel (.vreg d .float) (.vreg x ca) (.vreg y cb) cond).operands =
+      .ok #[⟨d, .float, .def, .late, .reg⟩, ⟨x, ca, .use, .early, .reg⟩,
+        ⟨y, cb, .use, .early, .reg⟩] := rfl
+  simp [seqRun, hops, vuses, Operand.isUse, Operand.isDef, Operand.isEarly, Operand.isLate,
+    vdefUpd, writeV, h, SeqEnd.succ]
+
+/-- Combine the source condition's flag code with the chosen full Q payload. -/
+theorem condCode_qselect {F : BitVec 64 → Prop} {isem : Sem}
+    (hR : Refines F isem) (hQ : QSelectRefines F isem) {ctx : Ctx} {st st1 : LState} {c : V}
+    {T : Clif.Frame → Bool → Prop} (hcc : CondCode F isem ctx st st1 c T) {m : MInst} {cond : Cond}
+    (hflag : CondFlag cmpXzr c m cond) {x y : Nat}
+    {ca cb : RegClass} (hx : x < st.nextVreg) (hy : y < st.nextVreg) :
+    st.nextVreg ≤ st1.nextVreg ∧
+    ∃ ms, Frag st (((st1.fresh .float).2.emit m).emit
+        (.vecCSel (.vreg st1.nextVreg .float) (.vreg x ca) (.vreg y cb) cond)) ms ∧
+      ∀ (fr : Clif.Frame) (ρ : Nat → CV) (b : Bool), ValsHeld fr ρ → DFGCons ctx fr → T fr b →
+        (fr.regs x).isSome → (fr.regs y).isSome →
+        UsesOk st fr ms ∧ ∀ s, Runs F isem ms ρ s
+          (fun ρ' _ => ρ' st1.nextVreg = (if b then ρ x else ρ y)) := by
+  obtain ⟨ms, hf, hsh, hr⟩ := hcc
+  obtain ⟨-, -, hd, -⟩ := hflag.shape cmpXzr_regs hsh
+  refine ⟨hf.mono, ms ++ [m, .vecCSel (.vreg st1.nextVreg .float) (.vreg x ca) (.vreg y cb) cond],
+    hf.append (Frag.fresh_emit2_c st1 .float hd (by rw [vdefs_qselect]; exact List.Subset.refl _)),
+    fun fr ρ b hh hdf hT hxs hys => ?_⟩
+  obtain ⟨hu, hsh', hrun⟩ := hr fr ρ b hh hdf hT
+  obtain ⟨-, -, -, hum⟩ := hflag.shape cmpXzr_regs hsh'
+  refine ⟨UsesLo.append hu ?_, fun s => ?_⟩
+  · intro i hi u hu'
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hi
+    rcases hi with rfl | rfl
+    · exact hum u hu'
+    · rw [vuseNums_qselect] at hu'
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hu'
+      rcases hu' with rfl | rfl
+      · exact .inr hxs
+      · exact .inr hys
+  refine Runs.append ((hrun s).imp fun ρ1 w1 hs1 hc1 => And.intro hs1 hc1) fun ρ1 w1 ⟨hs1, hc1⟩ => ?_
+  obtain ⟨ps, hps, hb⟩ := hflag.sem setsFlags_cmpXzr hc1
+  refine (runs_flags_qselect hR hQ hps hb st1.nextVreg x y ca cb w1).imp fun ρ' _ _ h => ?_
+  rw [h, hf.frame hs1 hx, hf.frame hs1 hy]
+  simp [upd]
+
 end Backend.Proof
