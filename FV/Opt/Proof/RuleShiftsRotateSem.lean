@@ -32,7 +32,7 @@ theorem rotate_sub_amount (t k : Ty) (a b : BitVec k.width) :
       (t.width + a.toNat % t.width - b.toNat % t.width) % t.width := by
   have hb := b.isLt
   rw [BitVec.toNat_sub, Nat.mod_mod_of_dvd _ (rotate_width_dvd t k)]
-  cases t <;> cases k <;> simp only [Ty.width, Nat.reducePow] at * <;> omega
+  cases t <;> cases k <;> simp only [Ty.width, VShape.width, VShape.lanes, VShape.laneBits, Nat.reduceMul, Nat.reducePow] at * <;> omega
 
 -- These proofs reason about indices, not SAT circuits. Only the five data
 -- widths are split; the amounts and the entire data word remain symbolic.
@@ -48,25 +48,29 @@ local macro "rotate_indices" : tactic => `(tactic| (
 theorem rotate_ll (t : Ty) (x : BitVec t.width) (a b c : Nat)
     (h : c % t.width = (a % t.width + b % t.width) % t.width) :
     (x.rotateLeft a).rotateLeft b = x.rotateLeft c := by
-  cases t <;> simp only [Ty.width] at * <;> rotate_indices
+  revert x
+  cases t <;> simp only [Ty.width, VShape.width, VShape.lanes, VShape.laneBits, Nat.reduceMul] at * <;> intro x <;> rotate_indices
 
 /-- Right/right composition at arbitrary amounts. -/
 theorem rotate_rr (t : Ty) (x : BitVec t.width) (a b c : Nat)
     (h : c % t.width = (a % t.width + b % t.width) % t.width) :
     (x.rotateRight a).rotateRight b = x.rotateRight c := by
-  cases t <;> simp only [Ty.width] at * <;> rotate_indices
+  revert x
+  cases t <;> simp only [Ty.width, VShape.width, VShape.lanes, VShape.laneBits, Nat.reduceMul] at * <;> intro x <;> rotate_indices
 
 /-- Right after left subtracts the outer amount from the inner amount. -/
 theorem rotate_lr (t : Ty) (x : BitVec t.width) (a b c : Nat)
     (h : c % t.width = (t.width + a % t.width - b % t.width) % t.width) :
     (x.rotateLeft a).rotateRight b = x.rotateLeft c := by
-  cases t <;> simp only [Ty.width] at * <;> rotate_indices
+  revert x
+  cases t <;> simp only [Ty.width, VShape.width, VShape.lanes, VShape.laneBits, Nat.reduceMul] at * <;> intro x <;> rotate_indices
 
 /-- Left after right uses the same difference, in the right orientation. -/
 theorem rotate_rl (t : Ty) (x : BitVec t.width) (a b c : Nat)
     (h : c % t.width = (t.width + a % t.width - b % t.width) % t.width) :
     (x.rotateRight a).rotateLeft b = x.rotateRight c := by
-  cases t <;> simp only [Ty.width] at * <;> rotate_indices
+  revert x
+  cases t <;> simp only [Ty.width, VShape.width, VShape.lanes, VShape.laneBits, Nat.reduceMul] at * <;> intro x <;> rotate_indices
 
 -- Concrete witnesses cover all helper premises, both orientations, overflow,
 -- underflow, high amount bits, data i128, and narrower/wider/equal amounts.

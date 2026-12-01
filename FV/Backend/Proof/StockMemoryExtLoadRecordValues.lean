@@ -122,9 +122,10 @@ private theorem source_width (kind : Kind) {ty : Clif.Ty}
     {i x : Nat} {info : IInfo} {flags : Clif.MemFlags}
     (source : ctx.insts[i]? = some info)
     (clif : info.clif = some (.load kind.sourceOp ty flags x 0)) : ty.width ≤ 64 := by
-  cases ty <;> try decide
-  have data := inv.data i info _ source clif
-  simp [instData,eTy] at data
+  cases ty <;> first
+  | decide
+  | have data := inv.data i info _ source clif
+    simp [instData, eTy] at data
 
 /-- A retained parameter-load record executes on the original source memory and
 transfers the source-available demanded set. Code, fresh definitions, binding,
