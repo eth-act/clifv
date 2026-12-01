@@ -284,7 +284,8 @@ def instData (f : Clif.Function) (inst : Clif.Inst) (allowQMem : Bool := false) 
     if valTyOk ty then pure (instDataV "Ternary" [opcodeV "Select", .values [c, x, y]])
     else throw s!"select.{ty.name}"
   | .bitcast ty flags x =>
-    if valTyOk ty then pure (instDataV "LoadNoOffset" [opcodeV "Bitcast", .value x, .op (.memFlags flags)])
+    if valTyOk ty || (allowQMem && ty.isVec && ty.width == 128 && flags.endianness != some .big) then
+      pure (instDataV "LoadNoOffset" [opcodeV "Bitcast", .value x, .op (.memFlags flags)])
     else throw s!"bitcast.{ty.name}"
   | .nop => pure (instDataV "NullAry" [opcodeV "Nop"])
   | .symbolValue ty gv =>
@@ -1557,6 +1558,12 @@ def buildCtx (f : Clif.Function) (allowQMem : Bool := false) :
     if let some p := addr? then
       if (valTy[p]?).join != some (.int 64) then
         throw s!"`{instText info.clif.get!}`: address v{p} is not i64 (pointer width 64)"
+    if allowQMem then
+      if let some (.bitcast (.vec _) _ x) := info.clif then
+        match (valTy[x]?).join with
+        | some (.vec lane lanes _) =>
+          if lane * lanes != 128 then throw "native Q bitcast source is not 128 bits"
+        | _ => throw "native Q bitcast source is not a vector"
   -- value registers: vreg n for value n, of the class of its type
   let valReg : Array (Option Reg) := (Array.range maxV).map fun v =>
     ((valTy[v]?).join).map fun t => .vreg v t.valClass
