@@ -183,4 +183,37 @@ theorem stackArgAt_blr {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
   exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
     (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
 
+/-- Whole-signature argument placement for the opt-in native ABI. Exact layout
+and argument counts rule out a vacuously true truncated zip. -/
+def NativeQArgsIn (sig : Clif.Signature) (args : List Clif.Val) (s : Arm.ArmState) : Prop :=
+  ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+    args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty ∧ locs.length = args.length ∧
+    ∀ loc v, (loc, v) ∈ locs.zip args → match loc with
+      | .reg r => VHolds v (regVal s r)
+      | .stack off => StackArgAt v off s
+
+/-- The entry-state effect of a direct or indirect call preserves every argument
+in a checked native signature, including full V registers and all stack bytes. -/
+theorem nativeQArgsIn_call {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args s) (pc lr : BitVec 64) :
+    NativeQArgsIn sig args (Arm.w .PC pc (Arm.w (.GPR 30#5) lr s)) := by
+  obtain ⟨locs, area, hl, ht, hlen, ha⟩ := h
+  obtain ⟨_, ls, bs, _, hl', _, _, _, _, hp⟩ := nativeQStackLayoutB_sound hsig
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  refine ⟨locs, area, hl, ht, hlen, fun loc v hm => ?_⟩
+  have hv := ha loc v hm
+  cases loc with
+  | stack off =>
+    exact stackArgAt_of_callState hv (by simp [spv, Arm.r_of_w_different])
+      (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+  | reg r =>
+    have hr := List.all_eq_true.mp hp _ (List.of_mem_zip hm).1
+    cases r <;> simp [nativeQArgLocB] at hr
+    case x n =>
+      have hne : rnum n ≠ 30#5 := rnum_ne (by omega) (by decide) (by omega)
+      simpa [regVal, Arm.r_of_w_different, hne] using hv
+    case v n =>
+      simpa [regVal, Arm.r_of_w_different] using hv
+
 end E2E

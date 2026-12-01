@@ -69,4 +69,42 @@ theorem nativeQStackTransfer (ctx : FnCtx) (env : Env) (off : Nat) {src dst : Na
   rw [hreg, hm, Arm.read_mem_bytes_of_w]
   exact Arm.read_mem_bytes_of_write_mem_bytes_same (by decide)
 
+/-- Native argument registers are the ordinary AAPCS64 pins, including x8 for sret. -/
+def nativeQArgLocB : ArgLoc → Bool
+  | .reg (.x n) => n < 9
+  | .reg (.v n) => n < 8
+  | .stack _ => true
+  | _ => false
+
+/-- Validate the actual native ABI placements and the resulting stack region.
+Register-only signatures still need matching parameter and location counts. -/
+def nativeQStackLayoutB (sig : Clif.Signature) : Bool :=
+  match sig.params.mapM nativeQArgBytes with
+  | .error _ => false
+  | .ok bytes =>
+    match paramLocs sig.params bytes with
+    | .error _ => false
+    | .ok (locs, area) =>
+      locs.length == sig.params.length && bytes.length == sig.params.length &&
+        area % 16 == 0 && slotsOk (stackSlots locs bytes) 0 area &&
+        locs.all nativeQArgLocB
+
+/-- A checked layout records the exact locations used by native call lowering. -/
+theorem nativeQStackLayoutB_sound {sig : Clif.Signature} (h : nativeQStackLayoutB sig = true) :
+    ∃ bytes locs area, sig.params.mapM nativeQArgBytes = .ok bytes ∧
+      sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+      locs.length = sig.params.length ∧ bytes.length = sig.params.length ∧
+      area % 16 = 0 ∧ slotsOk (stackSlots locs bytes) 0 area = true ∧
+      locs.all nativeQArgLocB = true := by
+  unfold nativeQStackLayoutB at h
+  split at h
+  · cases h
+  · rename_i bytes hb
+    split at h
+    · cases h
+    · rename_i locs area hl
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      exact ⟨bytes, locs, area, hb, by simp [sigArgLocsWithQMem, hb, bind, Except.bind, hl],
+        h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+
 end Backend.Proof
