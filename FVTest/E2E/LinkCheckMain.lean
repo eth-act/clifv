@@ -16,6 +16,7 @@ import FV.E2E.DeadCleanupLinkCheckT
 import FV.E2E.SemanticPipelineCheckT
 import FVTest.E2E.TypedRouteChoice
 import FV.Link.ConstPhiCompile
+import FV.Link.RetypeInput
 import FV.E2E.StaticShare
 import FV.E2E.StaticShareR
 import FV.E2E.StaticShareRI
@@ -176,9 +177,15 @@ def main (args : List String) : IO UInt32 := do
   let A ← match Front.assemble b with
     | .ok A => pure A
     | .error e => do IO.eprintln s!"link-check: {exe}: {e}"; return 1
-  -- the CLIF `lean-backend` compiled: each function after constant-phi removal when
-  -- `Opt.ConstPhi.keeps` holds (`FnInput.cp`, `lean-backend`'s decision, #990)
-  let fis := (A.funcs.map FnInput.cp).toArray
+  -- Reconstruct the input used by lean-backend before the i128 and constant-phi passes.
+  -- The binary verifier below proves its claims about the resulting legalized program;
+  -- lean-link's separate source theorem composes the original bundle through retyping.
+  let retypeVec := o.deadCleanup && A.funcs.any (fun fi => Opt.Retype.useVec128 fi.src)
+  let fs ← if !retypeVec then pure A.funcs else
+    match A.funcs.mapM Link.retypeInput with
+    | .ok fs => pure fs
+    | .error e => do IO.eprintln s!"link-check: {exe}: {e}"; return 1
+  let fis := (fs.map FnInput.cp).toArray
   -- #1119 (`cargo fv --midval`): the functions compiled from Cranelift's optimised dumps carry
   -- their unoptimised dumps (`src_dump`); the program the theorem is about is the bundle's with
   -- those (`src0`: name → the function link-check's theorem is about without --midval, as `fis`
@@ -192,6 +199,11 @@ def main (args : List String) : IO UInt32 := do
   -- at that table decides.
   let b0 ← try Front.readSrcBundle dir
     catch e => do IO.eprintln s!"link-check: {exe}: {e}"; return 1
+  if retypeVec && b0.isSome then
+    IO.eprintln s!"link-check: {exe}: vector retyping requires the original dumps, not src_dump pairs"
+    return 1
+  if retypeVec then
+    IO.println "  binary checks use the legalized program after checked vector retyping"
   let src0 : Option (Std.HashMap String Clif.Function) ← match b0 with
     | none => pure none
     | some (b0, _) => match Front.assemble b0 with
