@@ -201,4 +201,35 @@ theorem straight_qStore_scaled (F : BitVec 64 → Prop) (ctx : FnCtx) (d base id
   simp [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc,
     Arm.read_sfp, regVal, rnum, Arm.r_of_w_same, Arm.decode_reg_extend, uxtx_shift]
 
+/-- Canonical Q loading uses the unscaled GPR index as a byte displacement. -/
+theorem straight_qLoad_reg (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
+    (fl : Clif.MemFlags) (b j : CV) (w : Arm.ArmState)
+    (hav : Avoids F 16 (lo64 b + lo64 j)) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.load .fpuLoad128 (.vreg d .float)
+      (.regReg (.vreg base .int) (.vreg idx .int)) fl) [b, j] w =
+      some ([Arm.read_mem_bytes 16 (lo64 b + lo64 j) w], w', .next) ∧ SameWorld F w' w := by
+  refine ss_qLoad (am := .regReg (.x 1) (.x 2)) rfl rfl (by mr_fin)
+    (by mr_fin) herr (by mr_fin) hav ?_
+  dsimp only
+  rw [execMInst_qload_reg _ _ (rd := 0) (rn := 1) (rm := 2) (by decide) (by decide) (by decide)]
+  mr_simp
+  simp [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc,
+    Arm.write_sfp, Arm.r_of_w_same, Arm.decode_reg_extend, uxtx_shift]
+
+/-- Canonical Q storing at an unscaled GPR index writes all sixteen bytes. -/
+theorem straight_qStore_reg (F : BitVec 64 → Prop) (ctx : FnCtx) (d base idx : Nat)
+    (fl : Clif.MemFlags) (v b j : CV) (w : Arm.ArmState)
+    (hav : Avoids F 16 (lo64 b + lo64 j)) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.store .fpuStore128 (.vreg d .float)
+      (.regReg (.vreg base .int) (.vreg idx .int)) fl) [v, b, j] w =
+      some ([], w', .next) ∧
+      SameWorld F w' (Arm.write_mem_bytes 16 (lo64 b + lo64 j) v w) := by
+  refine ss_qStore (am := .regReg (.x 1) (.x 2)) rfl rfl (by mr_fin)
+    (by mr_fin) (by simp [regVal]; mr_simp) herr (by mr_fin) hav ?_
+  dsimp only
+  rw [execMInst_qstore_reg _ _ (rd := 0) (rn := 1) (rm := 2) (by decide) (by decide) (by decide)]
+  mr_simp
+  simp [Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, Arm.read_gpr, Arm.read_pc, Arm.write_pc,
+    Arm.read_sfp, regVal, rnum, Arm.r_of_w_same, Arm.decode_reg_extend, uxtx_shift]
+
 end Backend.Proof
