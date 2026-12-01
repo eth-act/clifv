@@ -125,4 +125,48 @@ theorem straight_qStore_unsigned (F : BitVec 64 → Prop) (ctx : FnCtx) (d base 
     simp [Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.read_sfp, regVal, rnum, Arm.r_of_w_same]
   · cases ha
 
+/-- A checked signed-immediate virtual Q load refines the canonical 16-byte read. -/
+theorem straight_qLoad_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (d base : Nat)
+    (off : Int) (fl : Clif.MemFlags) (b : CV) (w : Arm.ArmState) (a : BitVec 64)
+    (ha : amodeAddr ctx.slotBase (.unscaled (.vreg base .int) off) 16 [b] w = some a)
+    (hav : Avoids F 16 a) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.load .fpuLoad128 (.vreg d .float)
+      (.unscaled (.vreg base .int) off) fl) [b] w =
+      some ([Arm.read_mem_bytes 16 a w], w', .next) ∧ SameWorld F w' w := by
+  change (if -256 ≤ off ∧ off ≤ 255 then
+    some (lo64 b + BitVec.ofInt 64 off) else none) = some a at ha
+  split at ha
+  · rename_i h
+    cases ha
+    refine ss_qLoad (am := .unscaled (.x 1) off) rfl rfl (by mr_fin)
+      (by mr_fin) herr (by mr_fin) hav ?_
+    dsimp only
+    rw [execMInst_qload_unscaled _ _ (rd := 0) (rn := 1) (by decide) (by decide)
+      h.1 (by have := h.2; omega)]
+    mr_simp
+    simp [Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.write_sfp, Arm.r_of_w_same]
+  · cases ha
+
+/-- A checked signed-immediate virtual Q store refines the canonical 16-byte write. -/
+theorem straight_qStore_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (d base : Nat)
+    (off : Int) (fl : Clif.MemFlags) (v b : CV) (w : Arm.ArmState) (a : BitVec 64)
+    (ha : amodeAddr ctx.slotBase (.unscaled (.vreg base .int) off) 16 [b] w = some a)
+    (hav : Avoids F 16 a) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.store .fpuStore128 (.vreg d .float)
+      (.unscaled (.vreg base .int) off) fl) [v, b] w =
+      some ([], w', .next) ∧ SameWorld F w' (Arm.write_mem_bytes 16 a v w) := by
+  change (if -256 ≤ off ∧ off ≤ 255 then
+    some (lo64 b + BitVec.ofInt 64 off) else none) = some a at ha
+  split at ha
+  · rename_i h
+    cases ha
+    refine ss_qStore (am := .unscaled (.x 1) off) rfl rfl (by mr_fin)
+      (by mr_fin) (by simp [regVal]; mr_simp) herr (by mr_fin) hav ?_
+    dsimp only
+    rw [execMInst_qstore_unscaled _ _ (rd := 0) (rn := 1) (by decide) (by decide)
+      h.1 (by have := h.2; omega)]
+    mr_simp
+    simp [Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.read_sfp, regVal, rnum, Arm.r_of_w_same]
+  · cases ha
+
 end Backend.Proof
