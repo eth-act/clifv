@@ -135,4 +135,56 @@ theorem instData_qstore (f : Clif.Function) (sh : Clif.VShape) (hs : sh.width = 
       .ok (instDataV "Store" [opcodeV (storeOpcode .store), .values [x, p], .op (.memFlags fl), .int off]) := by
   cases sh <;> simp_all [instData, Clif.Ty.width, eTy, Clif.Ty.isArithFloat]
 
+private theorem q_ty128_term : termOf program 117 = pure T.ty_128 := rfl
+private theorem q_ty128_kind : T.ty_128.kind =
+    .decl ⟨false, false, false, false⟩ none (some (.external "ty_128" false)) := rfl
+
+set_option maxHeartbeats 800000 in
+/-- The pinned `load_ty_vec128` root refines an original fixed-width CLIF vector load. -/
+theorem load_q_root_ok {p : Program} (hp : Data p) (hpin : Nonempty (p = program))
+    {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR) (hQ : QLoadRefines Rd F sb isem)
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR)
+    {ii : Nat} {info : IInfo} (hi : ctx.insts[ii]? = some info)
+    {sh : Clif.VShape} (hs : sh.width = 128) {fl : Clif.MemFlags} (hf : fl.endianness ≠ some .big)
+    {x : Nat} {off : Int} (hic : info.clif = some (.load .load (.vec sh) fl x off))
+    {cfg : Config} (hco : cfg.checkOverlap = false)
+    {m n : Nat} (hm : 1000 ≤ m) (hn : 1000 ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {env' : Interp.Env V} {s1 : LState × Array RuleId} {out : V}
+    (hmatch : (matchRule p (sem ctx) cfg m rule_lower_2633 [.inst ii]).run (st, tr) =
+      .ok (some env', s1))
+    (heval : (evalExpr p (sem ctx) cfg n rule_lower_2633.rhs env').run s1 =
+      .ok (some out, (st', tr'))) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx (.load .load (.vec sh) fl x off) info.results st rss st' ms := by
+  have hwidth : termOf p 117 = pure T.ty_128 := Classical.choice hpin ▸ q_ty128_term
+  have hterm : termOf p 539 = pure T.aarch64_fpuload128 := Classical.choice hpin ▸ q_load_term
+  have hA64 := hctx.addr64 _ _ _ _ hi hic rfl
+  have hIP := hctx.intOps _ _ _ hi hic x (by simp [intArgs])
+  have hdata := hctx.data _ _ _ hi hic
+  rw [instData_qload f sh hs fl hf] at hdata
+  change Except.ok (V.data 152 16 [.data 151 29 [], .value x, .op (.memFlags fl), .int off]) =
+    Except.ok info.data at hdata
+  simp only [Except.ok.injEq] at hdata
+  have hbytes : (Clif.Ty.vec sh).bytes = 16 := by
+    simp only [Clif.Ty.bytes, Clif.Ty.width, hs, Nat.reduceDiv]
+  obtain ⟨m, rfl⟩ : ∃ m', m = m' + 100 := ⟨m - 100, by omega⟩
+  obtain ⟨n, rfl⟩ : ∃ n', n = n' + 100 := ⟨n - 100, by omega⟩
+  mem_inv hp [hwidth, q_ty128_kind, ext_ty_float_or_vec_iff] at hmatch heval
+  simp only [hi, Option.some.injEq] at *
+  isel_destruct
+  subst_vars
+  simp only [← hdata] at *
+  repeat (mem_inv_simp [hterm, q_load_kind] at * <;> isel_destruct <;> subst_vars)
+  have hA := ‹ApplyInternal _ _ _ _ 89 574 _ _ _ _›
+  have hH := ‹ApplyInternal _ _ _ _ 27 539 _ _ _ _›
+  have hO := ‹ApplyInternal _ _ _ _ 25 172 _ _ _ _›
+  simp only [Classical.choice hpin] at hA hH hO
+  obtain ⟨ms, hms, rss, hrss, hok⟩ := qload_root_finish hR hMR hQ hctx hMRo hco
+    (n1 := n + 94) (n2 := n + 96) (n3 := n + 98)
+    (by omega) (by omega) (by omega) hvb hbytes hf hA64 hIP (t := .float 128) rfl hA hH hO
+  exact ⟨ms, hms, rss, hrss, hok⟩
+
 end Backend.Proof
