@@ -2,6 +2,7 @@ import FV.E2E.GuardedFP
 import FV.Backend.Proof.IselVecMemArm
 import FV.Backend.Proof.IselVecMemPayload
 import FV.Backend.Proof.IselVecMemRules
+import FV.Backend.Proof.RegallocVecMem
 
 namespace Backend.Proof
 
@@ -492,6 +493,7 @@ noncomputable def withQMem (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem
           if Arm.r .ERR w = .None ∧ Arm.CheckSPAlignment w then straightSem F ctx i us w
           else some ([], Arm.write_mem_bytes 16 a v w, .next)
         else none
+    | .store .fpuStore128 (.vreg _ .float) _ _, [] => none
     | _, _ => base i us w
 
 theorem withQMem_load (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem)
@@ -582,6 +584,7 @@ theorem withQMem_refines_base {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : 
   split
   · cases us <;> simp [ispec, ispecFP] at h
   · simp [ispec, ispecFP] at h
+  · simp [ispec, ispecFP] at h
   · exact hb i us w outs w' h
 
 /-- Extend the existing guarded scalar semantics and compose the selected Q root through
@@ -611,5 +614,44 @@ theorem qMemRootInst_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtS
   obtain ⟨hL, hS⟩ := withQMem_refines F Rd ctx base
   exact qMemRootInst_ok (withQMem_refines_base hb) hMR hL hS hctx hMRo hi hic hscope
     hco hm hn hvb hmatch heval
+
+/-- Accepted operands for a guarded Q load execute under arbitrary checked allocation. -/
+theorem os_withQMem_load {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env}
+    {base : Sem} (d : Nat) (am : AMode) (fl : Clif.MemFlags) :
+    OperandsSound F (execMInst ctx env) (withQMem F Rd ctx base)
+      (.load .fpuLoad128 (.vreg d .float) am fl) := by
+  intro c wh ops regs i' s w outs w' hops hst hasg hw hal herr hsem
+  have hg : Arm.r .ERR w = .None ∧ Arm.CheckSPAlignment w :=
+    ⟨(sw_r_eq hw (f := .ERR) (by simp [Masked])).trans herr,
+      align_of_spEq (sw_r_eq hw (f := .GPR 31#5) (by simp [Masked])) hal⟩
+  cases ha : amodeAddr ctx.slotBase am 16 (useVals ops regs s) w with
+  | none => simp [withQMem, ha] at hsem
+  | some a =>
+    by_cases hr : Avoids F 16 a ∧ (∀ k < 16, Rd (a + BitVec.ofNat 64 k))
+    · simp only [withQMem, ha, ite_eq_left hr, ite_eq_left hg] at hsem
+      exact os_qLoad d fl (qMemAddr_of_amodeAddr ha)
+        c wh ops regs i' s w outs w' hops hst hasg hw hal herr hsem
+    · simp [withQMem, ha, hr] at hsem
+
+/-- Accepted operands for a guarded Q store execute under arbitrary checked allocation. -/
+theorem os_withQMem_store {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env}
+    {base : Sem} (d : Nat) (am : AMode) (fl : Clif.MemFlags) :
+    OperandsSound F (execMInst ctx env) (withQMem F Rd ctx base)
+      (.store .fpuStore128 (.vreg d .float) am fl) := by
+  intro c wh ops regs i' s w outs w' hops hst hasg hw hal herr hsem
+  have hg : Arm.r .ERR w = .None ∧ Arm.CheckSPAlignment w :=
+    ⟨(sw_r_eq hw (f := .ERR) (by simp [Masked])).trans herr,
+      align_of_spEq (sw_r_eq hw (f := .GPR 31#5) (by simp [Masked])) hal⟩
+  cases hu : useVals ops regs s with
+  | nil => simp [withQMem, hu] at hsem
+  | cons v us =>
+    cases ha : amodeAddr ctx.slotBase am 16 us w with
+    | none => simp [withQMem, hu, ha] at hsem
+    | some a =>
+      by_cases hr : Avoids F 16 a
+      · simp only [hu, withQMem, ha, ite_eq_left hr, ite_eq_left hg] at hsem
+        exact os_qStore d fl (qMemAddr_of_amodeAddr ha)
+          c wh ops regs i' s w outs w' hops hst hasg hw hal herr (hu.symm ▸ hsem)
+      · simp [withQMem, hu, ha, hr] at hsem
 
 end E2E
