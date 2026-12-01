@@ -187,4 +187,60 @@ theorem load_q_root_ok {p : Program} (hp : Data p) (hpin : Nonempty (p = program
     (by omega) (by omega) (by omega) hvb hbytes hf hA64 hIP (t := .float 128) rfl hA hH hO
   exact ⟨ms, hms, rss, hrss, hok⟩
 
+set_option maxHeartbeats 800000 in
+/-- The pinned fixed-width Q store root refines the original CLIF store. -/
+theorem store_q_root_ok {p : Program} (hp : Data p) (hpin : Nonempty (p = program))
+    {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR) (hQ : QStoreRefines F sb isem)
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR)
+    {ii : Nat} {info : IInfo} (hi : ctx.insts[ii]? = some info)
+    {sh : Clif.VShape} (hs : sh.width = 128) {fl : Clif.MemFlags} (hf : fl.endianness ≠ some .big)
+    {x y : Nat} {off : Int} (hic : info.clif = some (.store .store (.vec sh) fl x y off))
+    (hxt : ctx.valueType? x = some (CTy.ofClif (.vec sh)))
+    {cfg : Config} (hco : cfg.checkOverlap = false)
+    {m n : Nat} (hm : 1000 ≤ m) (hn : 1000 ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {env' : Interp.Env V} {s1 : LState × Array RuleId} {out : V}
+    (hmatch : (matchRule p (sem ctx) cfg m rule_lower_2754 [.inst ii]).run (st, tr) =
+      .ok (some env', s1))
+    (heval : (evalExpr p (sem ctx) cfg n rule_lower_2754.rhs env').run s1 =
+      .ok (some out, (st', tr'))) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx (.store .store (.vec sh) fl x y off) info.results st rss st' ms := by
+  have hwidth : termOf p 117 = pure T.ty_128 := Classical.choice hpin ▸ q_ty128_term
+  have hterm : termOf p 548 = pure T.aarch64_fpustore128 := Classical.choice hpin ▸ q_store_term
+  have hA64 := hctx.addr64 _ _ _ _ hi hic rfl
+  have hIP := hctx.intOps _ _ _ hi hic y (by simp [intArgs])
+  have hxr : ctx.valueReg? x = some (.vreg x .float) := by
+    have hr := hctx.typedReg _ _ hxt
+    cases sh <;> exact hr
+  have hdata := hctx.data _ _ _ hi hic
+  rw [instData_qstore f sh hs fl hf] at hdata
+  change Except.ok (V.data 152 22 [.data 151 30 [], .values [x, y], .op (.memFlags fl), .int off]) =
+    Except.ok info.data at hdata
+  simp only [Except.ok.injEq] at hdata
+  have hbytes : (Clif.Ty.vec sh).bytes = 16 := by
+    simp only [Clif.Ty.bytes, Clif.Ty.width, hs, Nat.reduceDiv]
+  obtain ⟨m, rfl⟩ : ∃ m', m = m' + 100 := ⟨m - 100, by omega⟩
+  obtain ⟨n, rfl⟩ : ∃ n', n = n' + 100 := ⟨n - 100, by omega⟩
+  mem_inv hp [hwidth, q_ty128_kind, ext_ty_float_or_vec_iff] at hmatch heval
+  simp only [hi, Option.some.injEq] at *
+  isel_destruct
+  subst_vars
+  simp only [← hdata] at *
+  repeat (mem_inv_simp [hterm, q_store_kind, ctor_put_in_reg_iff] at * <;> isel_destruct <;> subst_vars)
+  simp only [hxr, Option.some.injEq] at *
+  subst_vars
+  have hxr' : ctx.valueReg? x = some (.vreg x .float) := by
+    have hr := hctx.typedReg _ _ hxt
+    cases sh <;> exact hr
+  have hA := ‹ApplyInternal _ _ _ _ 89 574 _ _ _ _›
+  have hH := ‹ApplyInternal _ _ _ _ 46 548 _ _ _ _›
+  have hS := ‹ApplyInternal _ _ _ _ 25 243 _ _ _ _›
+  simp only [Classical.choice hpin] at hA hH hS
+  exact qstore_root_finish hR hMR hQ hctx hMRo hco
+    (n1 := n + 94) (n2 := n + 96) (n3 := n + 98)
+    (by omega) (by omega) (by omega) hvb hbytes hf hA64 hIP hxr' (t := .float 128) rfl hA hH hS
+
 end Backend.Proof
