@@ -1446,6 +1446,17 @@ def intArgs : Clif.Inst → List Nat
   | .callIndirect _ c args => c :: args
   | _ => []
 
+/-- In a native context, vector payloads are not integer operands. Indirect-call
+arguments are checked against their declared ABI types; the callee is still an integer. -/
+@[simp] abbrev intArgsCtx (nativeQ : Bool) (i : Clif.Inst) : List Nat :=
+  if nativeQ then
+    match i with
+    | .store _ ty _ _ p _ => if ty.isVec then [p] else intArgs i
+    | .select ty c _ _ => if ty.isVec then [c] else intArgs i
+    | .callIndirect _ c _ => [c]
+    | _ => intArgs i
+  else intArgs i
+
 /-- `intArgs` with a direct `call`'s arguments: the integer positions of the scopes whose calls
 are integer-only (`Compile.intOperands`; this was `intArgs` before S11g). -/
 def intArgsE : Clif.Inst → List Nat
@@ -1489,7 +1500,7 @@ structure CtxInvT (f : Clif.Function) (ctx : Ctx) (allowQMem : Bool := false) : 
     info.clif = some inst → memAddr? inst = some x → ctx.valueType? x = some (.int 64)
   /-- the operands in integer positions are integers -/
   intOps : ∀ (ii : Nat) (info : IInfo) (inst : Clif.Inst), ctx.insts[ii]? = some info →
-    info.clif = some inst → ∀ x ∈ intArgs inst, IntPos ctx x
+    info.clif = some inst → ∀ x ∈ intArgsCtx allowQMem inst, IntPos ctx x
 
 /-- **The arguments of the context's `call` statements are in integer positions** (S11g: the
 part of `CtxInvT.intOps` that `intArgs` no longer lists; the contexts with integer calls,

@@ -101,7 +101,7 @@ theorem def_dataT' {f : Clif.Function} {ctx : Ctx} {q : Bool} (hctx : CtxInvT f 
 /-- An integer-position operand of a value's defining instruction is in an integer position. -/
 theorem CtxInvT.intPos_of_def {f : Clif.Function} {ctx : Ctx} {q : Bool}
     (hctx : CtxInvT f ctx q) {z : Nat}
-    {cl : Clif.Inst} (hd : ctx.defClif? z = some cl) {y : Nat} (hy : y ∈ intArgs cl) :
+    {cl : Clif.Inst} (hd : ctx.defClif? z = some cl) {y : Nat} (hy : y ∈ intArgsCtx q cl) :
     IntPos ctx y := by
   unfold Ctx.defClif? at hd
   cases hj : ctx.defInst? z with
@@ -985,7 +985,7 @@ theorem store_f32_okT (hR : Refines F isem) (hMR : MRStable F MR)
   have hH := ‹ApplyInternal _ _ _ _ 46 546 _ _ _ _›
   have hS := ‹ApplyInternal _ _ _ _ 25 243 _ _ _ _›
   exact fstore_root_finish hp hR hMR hFP hctx hMRo hco (by omega) (by omega) hvb ‹_› (hA64 _ rfl)
-    (hIP _ (addr_mem_intArgs_store ..)) ‹_› (t := .float 32) (sz := .size32) rfl (.inl rfl)
+    (hIP _ (by simp [intArgs] <;> split <;> simp)) ‹_› (t := .float 32) (sz := .size32) rfl (.inl rfl)
     (cond_fstore hvt (.inl ⟨rfl, rfl⟩))
     (fun rd amv am h => by rw [ofV_fpuStore32', h]; rfl) hA (fpustore32_helper_ok hp ctx hco (by omega) hH) hS
 
@@ -1013,7 +1013,7 @@ theorem store_f64_okT (hR : Refines F isem) (hMR : MRStable F MR)
   have hH := ‹ApplyInternal _ _ _ _ 46 547 _ _ _ _›
   have hS := ‹ApplyInternal _ _ _ _ 25 243 _ _ _ _›
   exact fstore_root_finish hp hR hMR hFP hctx hMRo hco (by omega) (by omega) hvb ‹_› (hA64 _ rfl)
-    (hIP _ (addr_mem_intArgs_store ..)) ‹_› (t := .float 64) (sz := .size64) rfl (.inr rfl)
+    (hIP _ (by simp [intArgs] <;> split <;> simp)) ‹_› (t := .float 64) (sz := .size64) rfl (.inr rfl)
     (cond_fstore hvt (.inr ⟨rfl, rfl⟩))
     (fun rd amv am h => by rw [ofV_fpuStore64', h]; rfl) hA (fpustore64_helper_ok hp ctx hco (by omega) hH) hS
 
