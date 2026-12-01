@@ -83,4 +83,73 @@ theorem qStackArg_load_entry {af : AFunc} {entry body : Arm.ArmState}
   rw [hb] at hbytes
   exact hbytes
 
+/-- The caller's actual SP-relative Q store establishes the stack-argument relation. -/
+theorem qStackArg_store_entry (ctx : FnCtx) (env : Env) (caller : Arm.ArmState)
+    (halign : Arm.CheckSPAlignment caller) {v : Clif.Val} {off d : Nat} (hd : d < 32)
+    (hb : v.ty.bytes = 16) (hv : VHolds v (regVal caller (.v d)))
+    (hfit : (spv caller).toNat + off + 16 ≤ 2 ^ 64)
+    (hnc : ∀ k < 16, ¬ CodeAddr caller (spv caller + BitVec.ofNat 64 (off + k))) :
+    ∃ stored, execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset off) trustedFlags)
+      caller = some stored ∧ StackArgAt v off stored := by
+  obtain ⟨pc, tmp, hstore⟩ := execMInst_qstore_frame ctx env .sp (.inl rfl)
+    (.spOffset off) off hd trustedFlags caller halign rfl
+  let a := spv caller + BitVec.ofNat 64 off
+  let payload := Arm.read_sfp 128 (rnum d) caller
+  let stored := Arm.w .PC pc (Arm.write_mem_bytes 16 a payload (x16w tmp caller))
+  have hs : spv stored = spv caller := by
+    change spOf stored = spOf caller
+    rw [show spOf stored = Arm.r (.GPR 31#5) stored from rfl]
+    simp only [stored, Arm.r_of_w_different (by simp : .GPR 31#5 ≠ .PC),
+      Arm.r_of_write_mem_bytes]
+    exact (x16w_facts tmp caller).2.2.2.2
+  have hp : stored.program = caller.program := by
+    simp only [stored, Arm.w_program, Arm.write_mem_bytes_program]
+    exact (x16w_facts tmp caller).2.2.1
+  refine ⟨stored, hstore, ⟨?_, ?_, ?_⟩⟩
+  · rwa [hs, hb]
+  · intro k hk
+    rw [hs, CodeAddr, hp]
+    apply hnc k
+    omega
+  · rw [hb, hs]
+    change (Arm.read_mem_bytes 16 a stored).setWidth v.ty.width = v.bits
+    simp only [stored, Arm.read_mem_bytes_of_w,
+      Arm.read_mem_bytes_of_write_mem_bytes_same (n := 16) (by decide)]
+    simpa [VHolds, payload, Arm.read_sfp, regVal] using hv
+
+/-- A call transfer that changes only control registers keeps the incoming stack argument. -/
+theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
+    (h : StackArgAt v off s) (hsp : spv t = spv s) (hmem : t.mem = s.mem)
+    (hprog : t.program = s.program) : StackArgAt v off t := by
+  constructor
+  · simpa [hsp] using h.fits
+  · intro k hk
+    simpa [hsp, CodeAddr, hprog] using h.noCode k hk
+  · rw [hsp, read_mem_bytes_congr (s := t) (t := s) _ _ (fun k _ => by rw [hmem])]
+    exact h.bytes
+
+/-- Compose the outgoing store with the callee's actual incoming Q load across a
+call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
+theorem qStackArg_call {v : Clif.Val} {off src dst : Nat} (hb : v.ty.bytes = 16)
+    (hs : src < 32) (hd : dst < 32) (ctx : FnCtx) (env : Env)
+    (caller : Arm.ArmState) (halign : Arm.CheckSPAlignment caller)
+    (hv : VHolds v (regVal caller (.v src)))
+    (hfit : (spv caller).toNat + off + 16 ≤ 2 ^ 64)
+    (hnc : ∀ k < 16, ¬ CodeAddr caller (spv caller + BitVec.ofNat 64 (off + k))) :
+    ∃ stored, execMInst ctx env (.store .fpuStore128 (.v src) (.spOffset off) trustedFlags)
+      caller = some stored ∧
+      ∀ (pc lr : BitVec 64) (af : AFunc) (body : Arm.ArmState),
+        let entry := Arm.w .PC pc (Arm.w (.GPR 30#5) lr stored)
+        BodyEntry af entry body → af.frame = true →
+        16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat →
+        Arm.CheckSPAlignment body →
+        ∃ loaded, execMInst ctx env (.load .fpuLoad128 (.v dst)
+          (.fpOffset (16 + (off : Int))) trustedFlags) body = some loaded ∧
+          VHolds v (regVal loaded (.v dst)) := by
+  obtain ⟨stored, hstore, harg⟩ := qStackArg_store_entry ctx env caller halign hs hb hv hfit hnc
+  refine ⟨stored, hstore, fun pc lr af body hentry hframe hroom ha => ?_⟩
+  apply qStackArg_load_entry hentry hframe hroom ha ctx env hd hb
+  exact stackArgAt_of_callState harg (by simp [spv, Arm.r_of_w_different])
+    (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+
 end E2E
