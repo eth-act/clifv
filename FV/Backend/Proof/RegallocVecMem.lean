@@ -354,7 +354,7 @@ theorem corr_qLoad_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (
     refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
     rw [h]
     cases scaled <;> simp [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr,
-      h31, Arm.read_gpr, Arm.read_sfp, Arm.write_pc, Arm.write_sfp, regVal] <;> rfl
+      h31, Arm.read_gpr, Arm.write_pc, Arm.write_sfp] <;> rfl
   · intro b j s
     cases scaled <;> rfl
 
@@ -374,9 +374,93 @@ theorem corr_qStore_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) 
     have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
     refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
     rw [h]
-    cases scaled <;> simp [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr,
-      h31, Arm.read_gpr, Arm.read_sfp, Arm.write_pc, Arm.write_sfp, regVal] <;> rfl
+    cases scaled <;> simp [x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr,
+      h31, Arm.read_gpr, Arm.read_sfp, Arm.write_pc, regVal] <;> rfl
   · intro b j s
     cases scaled <;> rfl
+
+/-- Checked allocation cannot change a frame-relative Q load's base or displacement. -/
+theorem corr_qLoad_frame (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env)
+    (d : Nat) (fl : Clif.MemFlags) (am : AMode) (b : Reg) (off : Int)
+    (hb : b = .sp ∨ b = .x 29)
+    (hf : memFinalize ctx am 16 = memFinalize ctx (.regOffset b off) 16)
+    (haddr : ∀ s, am.addr ctx 16 s = regX s b + BitVec.ofInt 64 off) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) am fl) := by
+  intro regs s w t' ha hw hal hacc hex _
+  have hf' := ha.fits
+  obtain ⟨r, rfl⟩ := regs1 ha.size
+  simp [RegFits] at hf'
+  obtain ⟨rd, rfl, hd⟩ := hf'
+  have hc : canonRegs #[⟨d, .float, .def, .late, .reg⟩] = #[.v 0] := by
+    simp [canonRegs, canonReg, canonBase, List.range_succ]
+  have hp : placeUses #[⟨d, .float, .def, .late, .reg⟩]
+      (canonRegs #[⟨d, .float, .def, .late, .reg⟩])
+      (useVals #[⟨d, .float, .def, .late, .reg⟩] #[.v rd] s) w = w := by
+    simp [hc, placeUses, useVals, Operand.isUse]
+  rw [hp, hc] at hex hacc
+  rw [hc]
+  have ha' : Arm.CheckSPAlignment w :=
+    align_of_spEq (sw_r_eq hw (f := .GPR 31#5) (by simp [Masked])) hal
+  have hbase : regX w b = regX s b := by
+    rcases hb with rfl | rfl
+    · exact sw_r_eq hw (f := .GPR 31#5) (by simp [Masked])
+    · exact sw_r_eq hw (f := .GPR 29#5) (by simp [Masked])
+  have hav : Avoids F 16 (regX s b + BitVec.ofInt 64 off) := by
+    have h := hacc (am.addr ctx 16 w, 16) (by simp [MInst.accesses, LoadOp.bytes])
+    rwa [haddr, hbase] at h
+  obtain ⟨_, _, hS⟩ := execMInst_qload_frame ctx env b hb am off hd fl s hal hf
+  obtain ⟨_, _, hC⟩ := execMInst_qload_frame ctx env0 b hb am off (rd := 0) (by decide) fl w ha' hf
+  rw [hbase] at hC
+  obtain ⟨S, T, hs, ht, hW, hF, hV, hOther⟩ := qLoad_core hd hw hav hS hC
+  change execMInst ctx env0 (.load .fpuLoad128 (.v 0) am fl) w = some t' at hex
+  rw [ht] at hex
+  cases hex
+  refine ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef, hV], ?_⟩
+  intro r hr hnd
+  exact hOther r hr (fun e => hnd ⟨⟨d, .float, .def, .late, .reg⟩, .v rd⟩ (by simp) rfl e.symm)
+
+/-- Checked allocation of a frame-relative Q store changes only the selected payload register. -/
+theorem corr_qStore_frame (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env)
+    (d : Nat) (fl : Clif.MemFlags) (am : AMode) (b : Reg) (off : Int)
+    (hb : b = .sp ∨ b = .x 29)
+    (hf : memFinalize ctx am 16 = memFinalize ctx (.regOffset b off) 16)
+    (haddr : ∀ s, am.addr ctx 16 s = regX s b + BitVec.ofInt 64 off) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) am fl) := by
+  intro regs s w t' ha hw hal hacc hex _
+  have hf' := ha.fits
+  obtain ⟨r, rfl⟩ := regs1 ha.size
+  simp [RegFits] at hf'
+  obtain ⟨rd, rfl, hd⟩ := hf'
+  have hc : canonRegs #[⟨d, .float, .use, .early, .reg⟩] = #[.v 0] := by
+    simp [canonRegs, canonReg, canonBase, List.range_succ]
+  let t := Arm.w (.SFP 0#5) (regVal s (.v rd)) w
+  have hp : placeUses #[⟨d, .float, .use, .early, .reg⟩]
+      (canonRegs #[⟨d, .float, .use, .early, .reg⟩])
+      (useVals #[⟨d, .float, .use, .early, .reg⟩] #[.v rd] s) w = t := by
+    simp [hc, placeUses, useVals, Operand.isUse, regVal, rnum, t]
+  rw [hp, hc] at hex hacc
+  rw [hc]
+  have hw' : SameWorld F s t := SameWorld.w_right (by simp [Masked]) hw
+  have ha' : Arm.CheckSPAlignment t :=
+    align_of_spEq (sw_r_eq hw' (f := .GPR 31#5) (by simp [Masked])) hal
+  have hbase : regX t b = regX s b := by
+    rcases hb with rfl | rfl
+    · exact sw_r_eq hw' (f := .GPR 31#5) (by simp [Masked])
+    · exact sw_r_eq hw' (f := .GPR 29#5) (by simp [Masked])
+  have hav : Avoids F 16 (regX s b + BitVec.ofInt 64 off) := by
+    have h := hacc (am.addr ctx 16 t, 16) (by simp [MInst.accesses, StoreOp.bytes])
+    rwa [haddr, hbase] at h
+  have hv : Arm.read_sfp 128 (rnum 0) t = Arm.read_sfp 128 (rnum rd) s := by
+    simp [t, Arm.read_sfp, regVal, rnum]
+  obtain ⟨_, _, hS⟩ := execMInst_qstore_frame ctx env b hb am off hd fl s hal hf
+  obtain ⟨_, _, hC⟩ := execMInst_qstore_frame ctx env0 b hb am off (rd := 0) (by decide) fl t ha' hf
+  rw [hbase, hv] at hC
+  obtain ⟨S, T, hs, ht, hW, hF, hOther⟩ := qStore_core hw' hav hS hC
+  change execMInst ctx env0 (.store .fpuStore128 (.v 0) am fl) t = some t' at hex
+  rw [ht] at hex
+  cases hex
+  exact ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef], fun r hr _ => hOther r hr⟩
 
 end Backend.Proof
