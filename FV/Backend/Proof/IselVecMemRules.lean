@@ -1,5 +1,6 @@
 import FV.Backend.Proof.IselFloatMem
 import FV.Backend.Proof.IselVecMemArm
+import FV.Backend.Proof.IselVecMemPayload
 
 namespace Backend.Proof
 open Isle Isle.Interp Isle.Aarch64
@@ -52,5 +53,72 @@ theorem fpustore128_helper_ok (ctx : Ctx) {cfg : Config} (hc : cfg.checkOverlap 
   rw [q_store_rules] at hL
   isel_rule_cases hL
   mem_inv hp [q_store_ctor, q_store_ctor_kind] at hm he
+
+/-- Compose the emitted address, pinned Q load helper, and output register with the
+source load contract. -/
+theorem qload_root_finish {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR) (hQ : QLoadRefines Rd F sb isem)
+    (hctx : CtxInvT f ctx) (hMRo : MemRelOk F sb syms f MR) {cfg : Config}
+    (hco : cfg.checkOverlap = false) {n1 n2 n3 : Nat}
+    (hn1 : 300 ≤ n1) (hn2 : 40 ≤ n2) (hn3 : 20 ≤ n3)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {ty : Clif.Ty} {fl : Clif.MemFlags} {x : Nat} {off : Int} {results : List Nat}
+    (hbt : ty.bytes = 16) (hfl : fl.endianness ≠ some .big)
+    (hp64 : ctx.valueType? x = some (.int 64)) (hx : IntPos ctx x)
+    {t : CTy} (htb : t.bytes = 16) {amv r out : V} {s2 s3 : LState × Array RuleId}
+    (hA : ApplyInternal program (sem ctx) cfg n1 89 574 [.ty t, .value x, .int off]
+      (st, tr) amv s2)
+    (hH : ApplyInternal program (sem ctx) cfg n2 27 539 [amv, .op (.memFlags fl)] s2 r s3)
+    (hO : ApplyInternal program (sem ctx) cfg n3 25 172 [r] s3 out (st', tr')) :
+    ∃ ms, st'.emitted = st.emitted ++ ms.toArray ∧ ∃ rss, out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx (.load .load ty fl x off) results st rss st' ms := by
+  obtain ⟨ms, am, ham, hok⟩ :=
+    amode_bound_okT data_program ctx hco hR hctx hn1 hx hvb (by rw [htb]; decide) hA (sb := sb)
+  obtain ⟨mi, hmi, rfl, hs3⟩ := fpuload128_helper_ok ctx hco hn2 hH
+  rw [ofV_fpuLoad128 ham, Option.some.injEq] at hmi
+  subst mi
+  obtain ⟨rfl, hs'⟩ := output_reg_inv data_program ctx hco hn3 hO
+  simp only at hs'
+  rw [hs3] at hs'
+  subst st'
+  rw [htb] at hok
+  refine ⟨_, ?_, _, rfl, qload_lower_ok hMR hQ hctx hMRo hok hbt hfl hp64⟩
+  simp [LState.emit, LState.fresh, hok.frag.emitted]
+
+/-- Compose the selected address and pinned Q store helper with the source store contract. -/
+theorem qstore_root_finish {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR) (hQ : QStoreRefines F sb isem)
+    (hctx : CtxInvT f ctx) (hMRo : MemRelOk F sb syms f MR) {cfg : Config}
+    (hco : cfg.checkOverlap = false) {n1 n2 n3 : Nat}
+    (hn1 : 300 ≤ n1) (hn2 : 40 ≤ n2) (hn3 : 60 ≤ n3)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {ty : Clif.Ty} {fl : Clif.MemFlags} {x y : Nat} {off : Int} {results : List Nat}
+    (hbt : ty.bytes = 16) (hfl : fl.endianness ≠ some .big)
+    (hp64 : ctx.valueType? y = some (.int 64)) (hy : IntPos ctx y)
+    (hxr : ctx.valueReg? x = some (.vreg x .float))
+    {t : CTy} (htb : t.bytes = 16) {amv sv out : V} {s2 s4 : LState × Array RuleId}
+    (hA : ApplyInternal program (sem ctx) cfg n1 89 574 [.ty t, .value y, .int off]
+      (st, tr) amv s2)
+    (hH : ApplyInternal program (sem ctx) cfg n2 46 548
+      [amv, .op (.memFlags fl), .reg (.vreg x .float)] s2 sv s4)
+    (hS : ApplyInternal program (sem ctx) cfg n3 25 243 [sv] s4 out (st', tr')) :
+    ∃ ms, st'.emitted = st.emitted ++ ms.toArray ∧ ∃ rss, out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx (.store .store ty fl x y off) results st rss st' ms := by
+  obtain ⟨ms, am, ham, hok⟩ :=
+    amode_bound_okT data_program ctx hco hR hctx hn1 hy hvb (by rw [htb]; decide) hA (sb := sb)
+  obtain ⟨rfl, hs4⟩ := fpustore128_helper_ok ctx hco hn2 hH
+  obtain ⟨mi, hmi, hs', rfl⟩ := side_effect_inst_ok data_program hco (ctx := ctx) hn3 hS
+  rw [ofV_fpuStore128 ham, Option.some.injEq] at hmi
+  subst mi
+  simp only at hs'
+  rw [hs4] at hs'
+  subst st'
+  rw [htb] at hok
+  have hlo := qstore_lower_ok (env := env) (cp := cp) (results := results) hMR hQ hctx hMRo
+    hok hbt hfl hp64 (hvb x _ hxr)
+  refine ⟨_, ?_, _, rfl, hlo.toR⟩
+  simp [LState.emit, hok.frag.emitted]
 
 end Backend.Proof
