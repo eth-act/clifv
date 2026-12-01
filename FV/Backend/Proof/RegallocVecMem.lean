@@ -1,4 +1,5 @@
 import FV.Backend.Proof.RegallocMemFP
+import FV.Backend.Proof.IselVecMemArm
 
 namespace Backend.Proof
 
@@ -53,5 +54,69 @@ theorem qStore_core {F : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} {d : Nat}
     · have h16 : rnum k ≠ 16#5 := rnum_ne (a := k) (b := 16) (by omega) (by omega) (by omega)
       cases o <;> simp [regVal, x16w, Arm.r_of_w_different, Arm.r_of_write_mem_bytes, h16]
     · cases o <;> simp [regVal, x16w, Arm.r_of_w_different, Arm.r_of_write_mem_bytes]
+
+/-- The checked two-operand assignment places the base in a GPR and the result in a
+SIMD register. A one-base address computation therefore survives arbitrary allocation. -/
+theorem corr_qLoad1 (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n : Nat)
+    (fl : Clif.MemFlags) (A : Reg → AMode) (g : BitVec 64 → BitVec 64)
+    (hA : ∀ (e : Env) (r b : Nat), r < 32 → b < 29 → ∀ s,
+      ∃ pc o, execMInst ctx e (.load .fpuLoad128 (.v r) (A (.x b)) fl) s =
+        some (fldPost s pc r (Arm.read_mem_bytes 16 (g (Arm.r (.GPR (rnum b)) s)) s) o))
+    (hg : ∀ b s, (A (.x b)).addr ctx 16 s = g (Arm.r (.GPR (rnum b)) s)) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) (A (r.getD 1 .xzr)) fl) := by
+  intro regs s w t' ha hw _ hacc hex _
+  have hs := ha.size
+  simp only [List.size_toArray, List.length_cons, List.length_nil] at hs
+  have hf := ha.fits
+  obtain ⟨r0, r1, rfl⟩ := regs2 hs
+  simp [RegFits] at hf
+  rcases hf with ⟨⟨n0, rfl, hn0⟩, ⟨n1, rfl, hn1⟩⟩
+  have hcanon : canonRegs #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩] =
+      #[.v 0, .x 1] := by
+    simp [canonRegs, canonReg, canonBase, List.range_succ]
+  let t := Arm.w (.GPR 1#5) (Arm.r (.GPR (rnum n1)) s) w
+  have ht : placeUses #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (canonRegs #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩])
+      (useVals #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩] #[.v n0, .x n1] s) w = t := by
+    simp [placeUses, useVals, hcanon, Operand.isUse, lo64, regVal, rnum, t]
+  rw [ht, hcanon] at hex hacc
+  rw [hcanon]
+  have hw' : SameWorld F s t := SameWorld.w_right (by simp [Masked]) hw
+  have haddr : g (Arm.r (.GPR (rnum 1)) t) = g (Arm.r (.GPR (rnum n1)) s) := by
+    simp [t, rnum]
+  have hav : Avoids F 16 (g (Arm.r (.GPR (rnum n1)) s)) := by
+    have h := hacc ((A (.x 1)).addr ctx 16 t, 16) (by simp [MInst.accesses, LoadOp.bytes])
+    rwa [hg, haddr] at h
+  obtain ⟨_, _, hS⟩ := hA env n0 n1 hn0 hn1.1 s
+  obtain ⟨_, _, hC⟩ := hA env0 0 1 (by decide) (by decide) t
+  rw [haddr] at hC
+  obtain ⟨S, T, hs, ht, hW, hF, hV, hOther⟩ := qLoad_core hn0 hw' hav hS hC
+  change execMInst ctx env0 (.load .fpuLoad128 (.v 0) (A (.x 1)) fl) t = some t' at hex
+  rw [ht] at hex
+  cases hex
+  refine ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef, hV], ?_⟩
+  intro r hr hnd
+  exact hOther r hr (fun e => hnd ⟨⟨d, .float, .def, .late, .reg⟩, .v n0⟩ (by simp) rfl e.symm)
+
+/-- A checked allocated Q load with an encodable scaled displacement refines its canonical run. -/
+theorem corr_qLoad_unsigned (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n off : Nat)
+    (fl : Clif.MemFlags) (hmod : off % 16 = 0) (hmax : off / 16 < 4096) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) (.unsignedOffset (r.getD 1 .xzr) off) fl) := by
+  refine corr_qLoad1 F ctx env d n fl (fun b => .unsignedOffset b off)
+    (fun x => x + BitVec.ofNat 64 off) ?_ (fun _ _ => rfl)
+  intro e rd rn hd hb s
+  exact ⟨Arm.read_pc s + 4#64, none, execMInst_qload_unsigned ctx e hd (by omega) hmod hmax fl s⟩
+
+/-- A checked allocated Q load with a signed unscaled displacement refines its canonical run. -/
+theorem corr_qLoad_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n : Nat)
+    (off : Int) (fl : Clif.MemFlags) (hmin : -256 ≤ off) (hmax : off < 256) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) (.unscaled (r.getD 1 .xzr) off) fl) := by
+  refine corr_qLoad1 F ctx env d n fl (fun b => .unscaled b off)
+    (fun x => x + BitVec.ofInt 64 off) ?_ (fun _ _ => rfl)
+  intro e rd rn hd hb s
+  exact ⟨Arm.read_pc s + 4#64, none, execMInst_qload_unscaled ctx e hd (by omega) hmin hmax fl s⟩
 
 end Backend.Proof
