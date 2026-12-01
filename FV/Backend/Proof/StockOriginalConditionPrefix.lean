@@ -24,8 +24,10 @@ theorem comparison_prefix {f : Clif.Function} {ctx : Ctx}
   case i8 => exact stock_select_narrow_comparison_prefix inv cc false typeX typeY enough run
   case i16 | f16 => exact stock_select_narrow_comparison_prefix inv cc true typeX typeY enough run
   case i32 | f32 => exact stock_select_wide_comparison_prefix inv cc false typeX typeY enough run
-  case i64 | f64 => exact stock_select_wide_comparison_prefix inv cc true typeX typeY enough run
-  case i128 => simp [Clif.Ty.width] at width
+  case i64 | f64 | i8x8 | i16x4 | i32x2 | f32x2 =>
+    exact stock_select_wide_comparison_prefix inv cc true typeX typeY enough run
+  case i128 | i8x16 | i16x8 | i32x4 | i64x2 | f32x4 | f64x2 =>
+    simp [Clif.Ty.width] at width
 
 /-- Original650 derives its real fresh-only prefix from source condition
 provenance and original DFG/typing. A later companion destination is outside its
