@@ -185,4 +185,198 @@ theorem corr_qStore_unscaled (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) 
   intro e rd rn hd hb s
   exact ⟨Arm.read_pc s + 4#64, none, execMInst_qstore_unscaled ctx e hd (by omega) hmin hmax fl s⟩
 
+/-- A checked indexed Q load preserves the base and index values across allocations. -/
+theorem corr_qLoad2 (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) (A : Reg → Reg → AMode) (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (hA : ∀ (e : Env) (r b j : Nat), r < 32 → b < 29 → j < 29 → ∀ s,
+      ∃ pc o, execMInst ctx e (.load .fpuLoad128 (.v r) (A (.x b) (.x j)) fl) s =
+        some (fldPost s pc r (Arm.read_mem_bytes 16 (g (Arm.r (.GPR (rnum b)) s) (Arm.r (.GPR (rnum j)) s)) s) o))
+    (hg : ∀ b j s, (A (.x b) (.x j)).addr ctx 16 s = g (Arm.r (.GPR (rnum b)) s) (Arm.r (.GPR (rnum j)) s)) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) (A (r.getD 1 .xzr) (r.getD 2 .xzr)) fl) := by
+  intro regs s w t' ha hw _ hacc hex _
+  have hs := ha.size
+  simp only [List.size_toArray, List.length_cons, List.length_nil] at hs
+  have hf := ha.fits
+  obtain ⟨r0, r1, r2, rfl⟩ := regs3 hs
+  simp [RegFits] at hf
+  rcases hf with ⟨⟨n0, rfl, hn0⟩, ⟨n1, rfl, hn1⟩, ⟨n2, rfl, hn2⟩⟩
+  have hcanon : canonRegs #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩] =
+      #[.v 0, .x 1, .x 2] := by
+    simp [canonRegs, canonReg, canonBase, List.range_succ]
+  let t := Arm.w (.GPR 2#5) (Arm.r (.GPR (rnum n2)) s)
+    (Arm.w (.GPR 1#5) (Arm.r (.GPR (rnum n1)) s) w)
+  have ht : placeUses #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩]
+      (canonRegs #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩])
+      (useVals #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩] #[.v n0, .x n1, .x n2] s) w = t := by
+    simp [placeUses, useVals, hcanon, Operand.isUse, lo64, regVal, rnum, t]
+  rw [ht, hcanon] at hex hacc
+  rw [hcanon]
+  have hw' : SameWorld F s t := SameWorld.w_right (by simp [Masked])
+    (SameWorld.w_right (by simp [Masked]) hw)
+  have haddr : g (Arm.r (.GPR (rnum 1)) t) (Arm.r (.GPR (rnum 2)) t) = g (Arm.r (.GPR (rnum n1)) s) (Arm.r (.GPR (rnum n2)) s) := by
+    simp [t, rnum]
+  have hav : Avoids F 16 (g (Arm.r (.GPR (rnum n1)) s) (Arm.r (.GPR (rnum n2)) s)) := by
+    have h := hacc ((A (.x 1) (.x 2)).addr ctx 16 t, 16) (by simp [MInst.accesses, LoadOp.bytes])
+    rwa [hg, haddr] at h
+  obtain ⟨_, _, hS⟩ := hA env n0 n1 n2 hn0 hn1.1 hn2.1 s
+  obtain ⟨_, _, hC⟩ := hA env0 0 1 2 (by decide) (by decide) (by decide) t
+  rw [haddr] at hC
+  obtain ⟨S, T, hs, ht, hW, hF, hV, hOther⟩ := qLoad_core hn0 hw' hav hS hC
+  change execMInst ctx env0 (.load .fpuLoad128 (.v 0) (A (.x 1) (.x 2)) fl) t = some t' at hex
+  rw [ht] at hex
+  cases hex
+  refine ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef, hV], ?_⟩
+  intro r hr hnd
+  exact hOther r hr (fun e => hnd ⟨⟨d, .float, .def, .late, .reg⟩, .v n0⟩ (by simp) rfl e.symm)
+
+/-- A checked indexed Q store preserves both address components and all payload bits. -/
+theorem corr_qStore2 (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) (A : Reg → Reg → AMode) (g : BitVec 64 → BitVec 64 → BitVec 64)
+    (hA : ∀ (e : Env) (r b j : Nat), r < 32 → b < 29 → j < 29 → ∀ s,
+      ∃ pc o, execMInst ctx e (.store .fpuStore128 (.v r) (A (.x b) (.x j)) fl) s =
+        some (Arm.w .PC pc (Arm.write_mem_bytes 16 (g (Arm.r (.GPR (rnum b)) s) (Arm.r (.GPR (rnum j)) s))
+          (regVal s (.v r)) (x16w o s))))
+    (hg : ∀ b j s, (A (.x b) (.x j)).addr ctx 16 s = g (Arm.r (.GPR (rnum b)) s) (Arm.r (.GPR (rnum j)) s)) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) (A (r.getD 1 .xzr) (r.getD 2 .xzr)) fl) := by
+  intro regs s w t' ha hw _ hacc hex _
+  have hs := ha.size
+  simp only [List.size_toArray, List.length_cons, List.length_nil] at hs
+  have hf := ha.fits
+  obtain ⟨r0, r1, r2, rfl⟩ := regs3 hs
+  simp [RegFits] at hf
+  rcases hf with ⟨⟨n0, rfl, hn0⟩, ⟨n1, rfl, hn1⟩, ⟨n2, rfl, hn2⟩⟩
+  have hcanon : canonRegs #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩] =
+      #[.v 0, .x 1, .x 2] := by
+    simp [canonRegs, canonReg, canonBase, List.range_succ]
+  let t := Arm.w (.GPR 2#5) (Arm.r (.GPR (rnum n2)) s)
+    (Arm.w (.GPR 1#5) (Arm.r (.GPR (rnum n1)) s)
+      (Arm.w (.SFP 0#5) (regVal s (.v n0)) w))
+  have ht : placeUses #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩]
+      (canonRegs #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩])
+      (useVals #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩, ⟨m, .int, .use, .early, .reg⟩] #[.v n0, .x n1, .x n2] s) w = t := by
+    simp [placeUses, useVals, hcanon, Operand.isUse, lo64, regVal, rnum, t]
+  rw [ht, hcanon] at hex hacc
+  rw [hcanon]
+  have hw' : SameWorld F s t := SameWorld.w_right (by simp [Masked])
+    (SameWorld.w_right (by simp [Masked]) (SameWorld.w_right (by simp [Masked]) hw))
+  have haddr : g (Arm.r (.GPR (rnum 1)) t) (Arm.r (.GPR (rnum 2)) t) = g (Arm.r (.GPR (rnum n1)) s) (Arm.r (.GPR (rnum n2)) s) := by
+    simp [t, rnum]
+  have hv : regVal t (.v 0) = regVal s (.v n0) := by
+    simp [t, regVal, rnum]
+  have hav : Avoids F 16 (g (Arm.r (.GPR (rnum n1)) s) (Arm.r (.GPR (rnum n2)) s)) := by
+    have h := hacc ((A (.x 1) (.x 2)).addr ctx 16 t, 16) (by simp [MInst.accesses, StoreOp.bytes])
+    rwa [hg, haddr] at h
+  obtain ⟨_, _, hS⟩ := hA env n0 n1 n2 hn0 hn1.1 hn2.1 s
+  obtain ⟨_, _, hC⟩ := hA env0 0 1 2 (by decide) (by decide) (by decide) t
+  rw [haddr, hv] at hC
+  obtain ⟨S, T, hs, ht, hW, hF, hOther⟩ := qStore_core hw' hav hS hC
+  change execMInst ctx env0 (.store .fpuStore128 (.v 0) (A (.x 1) (.x 2)) fl) t = some t' at hex
+  rw [ht] at hex
+  cases hex
+  exact ⟨S, hs, hW, hF, by simp [defVals, Operand.isDef], fun r hr _ => hOther r hr⟩
+
+/-- Checked allocation correspondence for a load with a byte Q index. -/
+theorem corr_qLoad_reg (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩,
+      ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) (.regReg (r.getD 1 .xzr) (r.getD 2 .xzr)) fl) := by
+  refine corr_qLoad2 F ctx env d n m fl AMode.regReg (fun b j => b + j) ?_ (fun _ _ _ => rfl)
+  intro e rd rn rm hd hn hm s
+  have h := execMInst_qload_reg ctx e hd (by omega : rn < 31) (by omega : rm < 31) fl s
+  have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
+  refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+  rw [h]
+  simp [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, h31,
+    Arm.read_gpr, Arm.write_pc, Arm.write_sfp, Arm.decode_reg_extend, uxtx_shift]
+  rfl
+
+/-- Checked allocation correspondence for a load with a scaled Q index. -/
+theorem corr_qLoad_scaled (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩,
+      ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr) (.regScaled (r.getD 1 .xzr) (r.getD 2 .xzr)) fl) := by
+  refine corr_qLoad2 F ctx env d n m fl AMode.regScaled (fun b j => b + (j <<< 4)) ?_ (fun _ _ _ => rfl)
+  intro e rd rn rm hd hn hm s
+  have h := execMInst_qload_scaled ctx e hd (by omega : rn < 31) (by omega : rm < 31) fl s
+  have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
+  refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+  rw [h]
+  simp [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, h31,
+    Arm.read_gpr, Arm.write_pc, Arm.write_sfp, Arm.decode_reg_extend, uxtx_shift]
+  rfl
+
+/-- Checked allocation correspondence for a store with a byte Q index. -/
+theorem corr_qStore_reg (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩,
+      ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) (.regReg (r.getD 1 .xzr) (r.getD 2 .xzr)) fl) := by
+  refine corr_qStore2 F ctx env d n m fl AMode.regReg (fun b j => b + j) ?_ (fun _ _ _ => rfl)
+  intro e rd rn rm hd hn hm s
+  have h := execMInst_qstore_reg ctx e hd (by omega : rn < 31) (by omega : rm < 31) fl s
+  have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
+  refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+  simpa [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, h31,
+    Arm.read_gpr, Arm.write_pc, Arm.read_sfp, Arm.decode_reg_extend, uxtx_shift, regVal] using h
+
+/-- Checked allocation correspondence for a store with a scaled Q index. -/
+theorem corr_qStore_scaled (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩,
+      ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr) (.regScaled (r.getD 1 .xzr) (r.getD 2 .xzr)) fl) := by
+  refine corr_qStore2 F ctx env d n m fl AMode.regScaled (fun b j => b + (j <<< 4)) ?_ (fun _ _ _ => rfl)
+  intro e rd rn rm hd hn hm s
+  have h := execMInst_qstore_scaled ctx e hd (by omega : rn < 31) (by omega : rm < 31) fl s
+  have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
+  refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+  simpa [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr, h31,
+    Arm.read_gpr, Arm.write_pc, Arm.read_sfp, Arm.decode_reg_extend, uxtx_shift, regVal] using h
+
+/-- Checked allocation preserves the load address for either 32-bit index extension. -/
+theorem corr_qLoad_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) (e : ExtendOp) (he : e = .uxtw ∨ e = .sxtw) (scaled : Bool) :
+    Corr F ctx env #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩,
+      ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .load .fpuLoad128 (r.getD 0 .xzr)
+        (if scaled then .regScaledExtended (r.getD 1 .xzr) (r.getD 2 .xzr) e
+         else .regExtended (r.getD 1 .xzr) (r.getD 2 .xzr) e) fl) := by
+  refine corr_qLoad2 F ctx env d n m fl
+    (fun b j => if scaled then .regScaledExtended b j e else .regExtended b j e)
+    (fun b j => b + Arm.extend_reg j (Arm.decode_reg_extend e.bits) (if scaled then 4 else 0)) ?_ ?_
+  · intro env' rd rn rm hd hn hm s
+    have h := execMInst_qload_extended ctx env' hd (by omega : rn < 31) (by omega : rm < 31) e he scaled fl s
+    have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
+    refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+    rw [h]
+    cases scaled <;> simp [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr,
+      h31, Arm.read_gpr, Arm.read_sfp, Arm.write_pc, Arm.write_sfp, regVal] <;> rfl
+  · intro b j s
+    cases scaled <;> rfl
+
+/-- Checked allocation preserves the store address for either 32-bit index extension. -/
+theorem corr_qStore_extended (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (d n m : Nat)
+    (fl : Clif.MemFlags) (e : ExtendOp) (he : e = .uxtw ∨ e = .sxtw) (scaled : Bool) :
+    Corr F ctx env #[⟨d, .float, .use, .early, .reg⟩, ⟨n, .int, .use, .early, .reg⟩,
+      ⟨m, .int, .use, .early, .reg⟩]
+      (fun r => .store .fpuStore128 (r.getD 0 .xzr)
+        (if scaled then .regScaledExtended (r.getD 1 .xzr) (r.getD 2 .xzr) e
+         else .regExtended (r.getD 1 .xzr) (r.getD 2 .xzr) e) fl) := by
+  refine corr_qStore2 F ctx env d n m fl
+    (fun b j => if scaled then .regScaledExtended b j e else .regExtended b j e)
+    (fun b j => b + Arm.extend_reg j (Arm.decode_reg_extend e.bits) (if scaled then 4 else 0)) ?_ ?_
+  · intro env' rd rn rm hd hn hm s
+    have h := execMInst_qstore_extended ctx env' hd (by omega : rn < 31) (by omega : rm < 31) e he scaled fl s
+    have h31 : rnum rm ≠ 31#5 := rnum_ne (by omega) (by decide) (by omega)
+    refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+    rw [h]
+    cases scaled <;> simp [fldPost, x16w, Arm.LDST.Reg_offset.value, Arm.read_gpr_zr,
+      h31, Arm.read_gpr, Arm.read_sfp, Arm.write_pc, Arm.write_sfp, regVal] <;> rfl
+  · intro b j s
+    cases scaled <;> rfl
+
 end Backend.Proof
