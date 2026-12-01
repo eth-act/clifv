@@ -34,9 +34,10 @@ theorem stock_select_nonzero_actual_condition_shape {f : Clif.Function} {ctx : C
     obtain ⟨_,key,_,producer,_⟩ := stock_select_nonzero_wide_emitter_observed inv false enough typed run
     rw [producer]
     exact Or.inr (Or.inl ⟨key,0,.size32,rfl,rfl,trivial⟩)
-  case i64 | f64 =>
+  case i64 | f64 | i8x8 | i16x4 | i32x2 | f32x2 =>
     obtain ⟨_,key,_,producer,_⟩ := stock_select_nonzero_wide_emitter_observed inv true enough typed run
     rw [producer]
     exact Or.inr (Or.inl ⟨key,1,.size64,rfl,rfl,trivial⟩)
-  case i128 => simp [Clif.Ty.width] at width
+  case i128 | i8x16 | i16x8 | i32x4 | i64x2 | f32x4 | f64x2 =>
+    simp [Clif.Ty.width] at width
 end Backend.Stock.Proof.ScalarSelect

@@ -718,7 +718,7 @@ theorem fty_of_bits {ty : Clif.Ty} {w : Nat} {sz : ScalarSize}
     (h1 : ((CTy.ofClif ty).isFloat || (CTy.ofClif ty).isVector) = true)
     (h2 : ((CTy.ofClif ty).bits == w) = true) : FSz sz ty := by
   rcases hsz with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> cases ty <;>
-    simp_all [valTyOk, CTy.ofClif, CTy.isFloat, CTy.isVector, CTy.bits, FSz]
+    simp_all [valTyOk, eTy, CTy.ofClif, CTy.isFloat, CTy.isVector, CTy.bits, FSz]
 
 /-- The access size of a float `load` whose result type matched `ty_float_or_vec` and `ty_w`. -/
 theorem fsz_of_res {g sd : Nat → Option Clif.Signature} {ty : Clif.Ty} {fl : Clif.MemFlags}

@@ -116,10 +116,9 @@ theorem call_results_lengthC {f : Clif.Function} {ctx : Ctx} (hctx : CallCtxT f 
   simp only [Clif.Inst.resultTypes, hext, Option.map_some, Option.some.injEq] at htys
   rw [hl, ← htys, List.length_map]
 
-/-- Restated for `f16` (#35): `CTy.ofClif .f16 = .float 16` is of float class, so the type is
-`f32`/`f64` only away from `f16` (`h16`; `valClass_ofClif_float_old_false`). -/
+/-- A scalar float-classed value other than `f16` is `f32` or `f64`. -/
 theorem valClass_ofClif_float {t : Clif.Ty} (h : (CTy.ofClif t).valClass = .float)
-    (h16 : t ≠ .f16) : t = .f32 ∨ t = .f64 := by
+    (h16 : t ≠ .f16) (hv : t.isVec = false) : t = .f32 ∨ t = .f64 := by
   cases t <;> simp_all [CTy.ofClif, CTy.valClass, CTy.regClass?]
 
 /-- The statement of `valClass_ofClif_float` before `f16` is false: `f16`. -/
@@ -132,7 +131,7 @@ Restated for `f16` (#35, premise `h16`): the old text is false for a frame value
 `x` with `ctx.valueType? x = some (.float 16)` (`FVTest` `F16OldFalse.float_of_valClassOf_old_false`). -/
 theorem float_of_valClassOf {ctx : Ctx} {fr : Clif.Frame} (hft : FrameTyped ctx fr) {x : Nat}
     {v : Clif.Val} (hx : fr.regs x = some v) (hc : valClassOf ctx x = .float)
-    (h16 : v.ty ≠ .f16) : v.ty = .f32 ∨ v.ty = .f64 := by
+    (h16 : v.ty ≠ .f16) (hv : v.ty.isVec = false) : v.ty = .f32 ∨ v.ty = .f64 := by
   unfold valClassOf at hc
   cases ht : ctx.valueType? x with
   | none => rw [ht] at hc; cases hc
@@ -140,7 +139,7 @@ theorem float_of_valClassOf {ctx : Ctx} {fr : Clif.Frame} (hft : FrameTyped ctx 
     rw [ht] at hc
     simp only [Option.map_some, Option.getD_some] at hc
     rw [← hft x t v ht hx] at hc
-    exact valClass_ofClif_float hc h16
+    exact valClass_ofClif_float hc h16 hv
 
 /-! ## Class-general call operands -/
 
@@ -697,12 +696,34 @@ float-class argument holds a float value. Restated for `f16` (#35, premise `h16`
 value is an `f16`; `FVTest` `F16OldFalse.argClasses_of_frame_old_false`). -/
 theorem argClasses_of_frame {ctx : Ctx} {fr : Clif.Frame} (hdfg : DFGCons ctx fr) {args : List Nat}
     {vals : List Clif.Val} (hvals : fr.getMany args = .ok vals)
-    (h16 : ∀ v ∈ vals, v.ty ≠ .f16) :
+    (hscalar : ∀ v ∈ vals, v.ty ≠ .f16 ∧ v.ty.isVec = false) :
     ∀ (j : Nat) (v : Clif.Val) (x : Nat), vals[j]? = some v → args[j]? = some x →
       valClassOf ctx x = .float → v.ty = .f32 ∨ v.ty = .f64 := by
   intro j v x hv hx hc
   exact float_of_valClassOf hdfg.2 ((getMany_ok hvals).2 j x v hx hv) hc
-    (h16 v (List.mem_of_getElem? hv))
+    (hscalar v (List.mem_of_getElem? hv)).1 (hscalar v (List.mem_of_getElem? hv)).2
+
+private theorem params_scalar_of_layout {s : Clif.Signature} (hlay : stackLayoutOk s = true)
+    {p : Clif.AbiParam} (hp : p ∈ s.params) : p.ty.isVec = false := by
+  have hargs : ∃ bs, s.params.mapM sigArgBytes = .ok bs := by
+    unfold stackLayoutOk at hlay
+    cases h : sigArgs s with
+    | error e => simp [h] at hlay
+    | ok bs => exact ⟨bs, h⟩
+  obtain ⟨bs, hbs⟩ := hargs
+  generalize s.params = ps at hp hbs
+  induction ps generalizing bs with
+  | nil => simp at hp
+  | cons q qs ih =>
+    rw [List.mapM_cons] at hbs
+    cases hq : sigArgBytes q with
+    | error e => simp [hq, bind, Except.bind] at hbs
+    | ok n =>
+      rcases List.mem_cons.mp hp with rfl | hp
+      · cases ht : p.ty <;> simp_all [sigArgBytes, throw]
+      · cases hs : qs.mapM sigArgBytes with
+        | error e => simp [hq, hs, bind, Except.bind] at hbs
+        | ok ns => exact ih ns hp hs
 
 /-- `argClasses_of_frame` for the arguments of a call of a signature with a well-formed stack
 layout (`stackLayoutOk`, which rejects `f16` parameters). -/
@@ -712,12 +733,13 @@ theorem argClasses_of_frame_sig {ctx : Ctx} {fr : Clif.Frame} (hdfg : DFGCons ct
     (hlay : stackLayoutOk s = true) :
     ∀ (j : Nat) (v : Clif.Val) (x : Nat), vals[j]? = some v → args[j]? = some x →
       valClassOf ctx x = .float → v.ty = .f32 ∨ v.ty = .f64 := by
-  refine argClasses_of_frame hdfg hvals fun v hv h => ?_
+  refine argClasses_of_frame hdfg hvals fun v hv => ?_
   have hmem : v.ty ∈ Clif.AbiParam.tys s.params := by
     rw [← hty]; exact List.mem_map.mpr ⟨v, hv, rfl⟩
   obtain ⟨p, hp, hpt⟩ : ∃ p ∈ s.params, p.ty = v.ty := by
     simpa [Clif.AbiParam.tys] using hmem
-  exact params_ne_f16_of_stackLayoutOk hlay hp (hpt.trans h)
+  exact ⟨fun h => params_ne_f16_of_stackLayoutOk hlay hp (hpt.trans h),
+    hpt ▸ params_scalar_of_layout hlay hp⟩
 
 /-! ## `bl` and GOT + `blr` with typed arguments and returns -/
 
