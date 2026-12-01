@@ -60,4 +60,32 @@ theorem execF_ldr_q_reg_fault (mp : ArmFault.MemMap) (rn rt rm : BitVec 5) (ext 
   rw [hdeny] at h'
   cases h'
 
+/-- A denied write byte anywhere in a valid indexed Q store's range faults in the Arm model. -/
+theorem execF_str_q_reg_fault (mp : ArmFault.MemMap) (rn rt rm : BitVec 5) (ext : BitVec 3)
+    (scaled : BitVec 1) (s : ArmState) (he : Arm.BitVec.lsb ext 1 ≠ 0#1)
+    (ha : rn = 31#5 → CheckSPAlignment s) {k : Nat} (hk : k < 16)
+    (hdeny : (mp (read_gpr 64 rn s + LDST.Reg_offset.value (.reg rm ext scaled) 4 s +
+      BitVec.ofNat 64 k)).allows .W = false) :
+    ArmFault.execF mp (.LDST (.Reg_reg_offset
+      { size := 0#2, V := 1#1, opc := 2#2, Rn := rn, Rt := rt, Rm := rm,
+        option := ext, S := scaled })) s = write_err ArmFault.memFault s := by
+  apply ArmFault.execF_fault
+  have halign : ¬ (rn = 31#5 ∧ ¬ CheckSPAlignment s) := fun ⟨hr, hn⟩ => hn (ha hr)
+  simp only [ArmFault.InstFaults, instEvs, he, ite_false]
+  have hr : ArmFault.evsOk mp
+      (immEvs ⟨0#2, 2#2, rn, rt, true, false, false, .reg rm ext scaled⟩ s) =
+      ((List.range 16).all fun i =>
+        (mp (read_gpr 64 rn s + LDST.Reg_offset.value (.reg rm ext scaled) 4 s +
+          BitVec.ofNat 64 i)).allows .W) := by
+    simp [immEvs, halign, ArmFault.evsOk, ArmFault.evOk, LDST.supported_simd_reg_imm,
+      LDST.reg_imm_constrain_unpredictable, Arm.BitVec.lsb]
+    rfl
+  change ArmFault.evsOk mp (immEvs ⟨0#2, 2#2, rn, rt, true, false, false, .reg rm ext scaled⟩ s) =
+    false
+  rw [hr, Bool.eq_false_iff]
+  intro h
+  have h' := List.all_eq_true.mp h k (List.mem_range.mpr hk)
+  rw [hdeny] at h'
+  cases h'
+
 end E2E.ExecBytes
