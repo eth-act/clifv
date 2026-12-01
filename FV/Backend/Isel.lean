@@ -287,7 +287,8 @@ def instData (f : Clif.Function) (inst : Clif.Inst) (allowQMem : Bool := false) 
     else pure (instDataV "Store"
       [opcodeV (storeOpcode op), .values [x, p], .op (.memFlags flags), .int off])
   | .select ty c x y =>
-    if valTyOk ty then pure (instDataV "Ternary" [opcodeV "Select", .values [c, x, y]])
+    if valTyOk ty || (allowQMem && ty.isVec && ty.width == 128) then
+      pure (instDataV "Ternary" [opcodeV "Select", .values [c, x, y]])
     else throw s!"select.{ty.name}"
   | .bitcast ty flags x =>
     if valTyOk ty || (allowQMem && ty.isVec && ty.width == 128 && flags.endianness != some .big) then

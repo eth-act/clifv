@@ -555,6 +555,11 @@ def MInst.lines (c : FnCtx) (m : MInst) (ps : PState) : Except String (List Line
     let (pre, mem) ← memFinalize c mem s.bytes
     pure (pre ++ [.ins (.fpuStore s rd mem) fl.trapCode], ps)
   | .fpuCSel s rd rn rm cond => one (.fpuCSel s rd rn rm cond)
+  | .vecCSel rd rn rm cond =>
+    let yes := Lbl.loop ps.aloop
+    let out := Lbl.loop (ps.aloop + 1)
+    pure ([.ins (.bcond cond yes), .ins (.fpuMove128 rd rm), .ins (.b out),
+      .label yes, .ins (.fpuMove128 rd rn), .label out], { ps with aloop := ps.aloop + 2 })
   | .fpuMoveFPImm rd imm s => one (.fpuMoveFPImm s rd imm.imm.toNat)
   -- `emit.rs` `VecDupImm`: the plain `movi vd.<T>, #imm8` (no inversion, no shift, not the
   -- 64-bit byte mask); the other forms are not expanded
