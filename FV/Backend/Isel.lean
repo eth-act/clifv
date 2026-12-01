@@ -498,6 +498,15 @@ def sigArgBytes (p : Clif.AbiParam) : Except String Nat :=
 def sigArgs (s : Clif.Signature) : Except String (List Nat) :=
   s.params.mapM sigArgBytes
 
+/-- AAPCS64 short-vector parameters occupy one SIMD register or a naturally
+aligned 16-byte stack argument. Scalar and special-purpose checks are unchanged. -/
+def nativeQArgBytes (p : Clif.AbiParam) : Except String Nat :=
+  match p.ty with
+  | .vec sh =>
+    if sh.width == 128 && p.purpose == .normal then pure 16
+    else throw "native vector parameter must be a normal 128-bit argument"
+  | _ => sigArgBytes p
+
 /-- One step of `paramLocs`' placement of the parameters of an `sret` signature: the `sret`
 parameter in x8, every other parameter at the next location of `rest` (`argLocsC` of the
 non-`sret` parameters). -/
@@ -1599,16 +1608,25 @@ def loweredCold (f : Clif.Function) (bs : Array VBlock) : Array Bool :=
       | some (.jump t) => clifCold f t
       | _ => false
 
-/-- Lower one function to VCode. -/
-def lowerFunction (f : Clif.Function) : Except String VCode := do
+/-- Follow a virtual-register alias chain without changing the register class. -/
+def lowerFunction.resolve (alias : Array (Option Nat)) (fuel : Nat) (r : Reg) : Reg :=
+  match fuel, r with
+  | 0, _ => r
+  | fuel + 1, .vreg n c => match (alias[n]?).join with
+    | some o => lowerFunction.resolve alias fuel (.vreg o c)
+    | none => r
+  | _, _ => r
+
+/-- Lower one function to VCode. The native Q mode is not an executable admission check. -/
+def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String VCode := do
   if !aapcsConv f.sig.callConv then
     throw s!"calling convention {repr f.sig.callConv}"
-  let paramBytes ← sigParamBytes f.sig
+  let paramBytes ← if allowQMem then f.sig.params.mapM nativeQArgBytes else sigParamBytes f.sig
   if f.sig.returns.any (·.ty == .i128) then throw "i128 return value"
   if f.sig.params.any (·.purpose == .sret) && !f.sig.returns.isEmpty then
     throw "sret parameter together with return values (Cranelift rejects this)"
   if (abiRetRegs f.sig).isNone then throw "more than 8 return values of a register class"
-  let (ctx, ranges, st0) ← buildCtx f
+  let (ctx, ranges, st0) ← buildCtx f allowQMem
   let blockIdx (b : Nat) : Except String Nat :=
     match f.blocks.findIdx? (·.id == b) with
     | some i => pure i
@@ -1619,14 +1637,16 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
     let mut code : Array MInst := #[]
     -- gen_arg_setup
     if bi == 0 then
-      let (locs, _) ← sigArgLocs f.sig
+      let (locs, _) ← if allowQMem then paramLocs f.sig.params paramBytes else sigArgLocs f.sig
       let mut pairs : Array (Reg × Reg) := #[]
       for (((v, _), loc), bytes) in (b.params.zip locs).zip paramBytes do
         let some r := ctx.valueReg? v | throw s!"unknown value v{v}"
         match loc with
         | .reg p => pairs := pairs.push (r, p)
         | .stack off =>
-          code := code.push (stackArgLoad r bytes (.fpOffset (16 + off)))
+          let am := AMode.fpOffset (16 + off)
+          code := code.push (if allowQMem && bytes == 16 then .load .fpuLoad128 r am trustedFlags
+            else stackArgLoad r bytes am)
       code := #[MInst.args pairs.toList] ++ code
     -- body
     for i in [start:stop - 1] do
@@ -1748,13 +1768,7 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
   -- resolve aliases (chains are acyclic: an alias target is defined by the instruction that
   -- defines the aliased value, which only reads earlier values)
   let alias := d.alias
-  let rec resolve (fuel : Nat) (r : Reg) : Reg :=
-    match fuel, r with
-    | 0, _ => r
-    | fuel + 1, .vreg n c => match (alias[n]?).join with
-      | some o => resolve fuel (.vreg o c)
-      | none => r
-    | _, _ => r
+  let resolve := lowerFunction.resolve alias
   let fuel := alias.size + 1
   let fixBlock (vb : VBlock) : VBlock :=
     { vb with insts := vb.insts.map (MInst.mapRegs (resolve fuel)),
@@ -1763,5 +1777,8 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
   pure { name := f.name, blocks := (d.blocks ++ d.edges).map fixBlock, classes := d.st.classes,
          slotBytes, outgoing := d.st.outgoing, rulesFired := d.rules,
          cold := loweredCold f (d.blocks ++ d.edges), edgeFrom := if d.edges.isEmpty then none else some f.blocks.length }
+
+/-- Lower one function using the scalar driver. -/
+def lowerFunction (f : Clif.Function) : Except String VCode := lowerFunctionWithQMem false f
 
 end Backend
