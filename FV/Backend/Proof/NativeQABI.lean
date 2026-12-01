@@ -1,4 +1,6 @@
 import FV.Backend.Isel
+import FV.Backend.Proof.IselVecMemArm
+import FV.Arm.Memory.MemoryProofs
 
 namespace Backend.Proof
 
@@ -35,5 +37,36 @@ theorem qStackAddr_eq (sp fp : BitVec 64) (off : Nat) (h : fp = sp - 16) :
     fp + (16 + BitVec.ofNat 64 off) = sp + BitVec.ofNat 64 off := by
   subst fp
   rw [← BitVec.add_assoc, BitVec.sub_add_cancel]
+
+/-- A stack argument transfers all 128 bits when call/frame setup preserves the slot. -/
+theorem nativeQStackTransfer (ctx : FnCtx) (env : Env) (off : Nat) {src dst : Nat}
+    (hs : src < 32) (hd : dst < 32) (caller callee : Arm.ArmState)
+    (ha : Arm.CheckSPAlignment caller) (hb : Arm.CheckSPAlignment callee)
+    (hfp : regX callee (.x 29) = regX caller .sp - 16) :
+    ∃ stored loaded,
+      execMInst ctx env (.store .fpuStore128 (.v src) (.spOffset off) trustedFlags) caller =
+        some stored ∧
+      execMInst ctx env (.load .fpuLoad128 (.v dst) (.fpOffset (16 + (off : Int))) trustedFlags)
+        callee = some loaded ∧
+      (Arm.read_mem_bytes 16 (regX caller .sp + BitVec.ofNat 64 off) callee =
+        Arm.read_mem_bytes 16 (regX caller .sp + BitVec.ofNat 64 off) stored →
+        Arm.read_sfp 128 (rnum dst) loaded = Arm.read_sfp 128 (rnum src) caller) := by
+  obtain ⟨pc, tmp, hstore⟩ := execMInst_qstore_frame ctx env .sp (.inl rfl)
+    (.spOffset off) off hs trustedFlags caller ha rfl
+  obtain ⟨pc', tmp', hload⟩ := execMInst_qload_frame ctx env (.x 29) (.inr rfl)
+    (.fpOffset (16 + (off : Int))) (16 + (off : Int)) hd trustedFlags callee hb rfl
+  have haddr : regX callee (.x 29) + BitVec.ofInt 64 (16 + (off : Int)) =
+      regX caller .sp + BitVec.ofNat 64 off := by
+    rw [BitVec.ofInt_add]
+    exact qStackAddr_eq _ _ off hfp
+  rw [haddr] at hload
+  refine ⟨_, _, hstore, hload, ?_⟩
+  intro hm
+  have hreg (a : BitVec 128) :
+      Arm.read_sfp 128 (rnum dst) (Arm.w .PC pc' (Arm.write_sfp 128 (rnum dst) a (x16w tmp' callee))) =
+        a := by
+    simp [Arm.read_sfp, Arm.write_sfp, Arm.r_of_w_different, Arm.r_of_w_same]
+  rw [hreg, hm, Arm.read_mem_bytes_of_w]
+  exact Arm.read_mem_bytes_of_write_mem_bytes_same (by decide)
 
 end Backend.Proof
