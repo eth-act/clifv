@@ -284,22 +284,8 @@ theorem qMemRootInst_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String �
   | store _ _ _ _ _ hw hf hv =>
     exact store_q_root_ok data_program ⟨rfl⟩ hR hMR hS hctx hMRo hi hw hf hic hv hco hm hn hvb hmatch heval
 
-private def qMemRootIdB (ctx : Ctx) (id : RuleId) : Clif.Inst → Bool
-  | .load .load (.vec sh) fl _ _ =>
-      id == 1049 && sh.width == 128 && fl.endianness != some .big
-  | .store .store (.vec sh) fl value _ _ =>
-      id == 1075 && sh.width == 128 && fl.endianness != some .big &&
-        decide (ctx.valueType? value = some (CTy.ofClif (.vec sh)))
-  | _ => false
-
 /-- Check that a pinned rule receipt corresponds to the original fixed-width Q access. -/
 def qMemRootInstB (ctx : Ctx) (r : Rule) (i : Clif.Inst) : Bool := qMemRootIdB ctx r.id i
-
-/-- The last trace entry is the enclosing lowering rule, not a nested helper. -/
-def qMemTraceB (ctx : Ctx) (i : Clif.Inst) (tr : List RuleId) : Bool :=
-  match tr.getLast? with
-  | some id => qMemRootIdB ctx id i
-  | none => false
 
 /-- Checking a receipt against the generated rule table and original operands yields
 the exact source conditions used by the native memory theorem. -/

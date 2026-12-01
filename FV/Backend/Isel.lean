@@ -1635,6 +1635,21 @@ def loweredCold (f : Clif.Function) (bs : Array VBlock) : Array Bool :=
       | some (.jump t) => clifCold f t
       | _ => false
 
+/-- Check the root rule ID and source facts for a little-endian Q transfer. -/
+def qMemRootIdB (ctx : Ctx) (id : RuleId) : Clif.Inst → Bool
+  | .load .load (.vec sh) fl _ _ =>
+      id == 1049 && sh.width == 128 && fl.endianness != some .big
+  | .store .store (.vec sh) fl value _ _ =>
+      id == 1075 && sh.width == 128 && fl.endianness != some .big &&
+        decide (ctx.valueType? value = some (CTy.ofClif (.vec sh)))
+  | _ => false
+
+/-- The last trace entry is the enclosing lowering rule, not a nested helper. -/
+def qMemTraceB (ctx : Ctx) (i : Clif.Inst) (tr : List RuleId) : Bool :=
+  match tr.getLast? with
+  | some id => qMemRootIdB ctx id i
+  | none => false
+
 /-- Follow a virtual-register alias chain without changing the register class. -/
 def lowerFunction.resolve (alias : Array (Option Nat)) (fuel : Nat) (r : Reg) : Reg :=
   match fuel, r with
@@ -1675,10 +1690,19 @@ def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String
           code := code.push (if allowQMem && bytes == 16 then .load .fpuLoad128 r am trustedFlags
             else stackArgLoad r bytes am)
       code := #[MInst.args pairs.toList] ++ code
-    -- body
+
+    -- Body statements: native ABI externs are only needed for calls.
     for i in [start:stop - 1] do
       let info := ctx.insts[i]!
-      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] } allowQMem
+      let callABI := allowQMem && (match info.clif with
+        | some (.call ..) | some (.callIndirect ..) => true
+        | _ => false)
+      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] } callABI
+      if allowQMem then
+        match info.clif with
+        | some (src@(.load _ (.vec _) ..)) | some (src@(.store _ (.vec _) ..)) =>
+          if !qMemTraceB ctx src n then throw "native Q memory rule receipt disagrees with source"
+        | _ => pure ()
       let some (.regsVec rss) := out
         | throw s!"no lowering rule for {(repr info.clif).pretty.take 80}"
       -- `lower.rs:953` zips the outputs with the results; only `nop` (no results, one
