@@ -1,4 +1,5 @@
 import FV.E2E.GuardedFP
+import FV.Backend.Proof.IselVecMemArm
 
 namespace Backend.Proof
 
@@ -79,5 +80,49 @@ theorem ss_qStore {F : BitVec 64 → Prop} {ctx : FnCtx} {i : MInst} {uses : Lis
   rw [straightSem_of hops hic haccess hex' ?_ ?_, hdv]
   · rw [hsame.1 .ERR (by simp [Masked]), Arm.r_of_write_mem_bytes, herr]
   · rw [hsame.2.2, Arm.write_mem_bytes_program]
+
+/-- A checked scaled-immediate virtual Q load refines the 16-byte read on the canonical run. -/
+theorem straight_qLoad_unsigned (F : BitVec 64 → Prop) (ctx : FnCtx) (d base off : Nat)
+    (fl : Clif.MemFlags) (b : CV) (w : Arm.ArmState) (a : BitVec 64)
+    (ha : amodeAddr ctx.slotBase (.unsignedOffset (.vreg base .int) off) 16 [b] w = some a)
+    (hav : Avoids F 16 a) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.load .fpuLoad128 (.vreg d .float)
+      (.unsignedOffset (.vreg base .int) off) fl) [b] w =
+      some ([Arm.read_mem_bytes 16 a w], w', .next) ∧ SameWorld F w' w := by
+  change (if off % 16 = 0 ∧ off ≤ 4095 * 16 then
+    some (lo64 b + BitVec.ofNat 64 off) else none) = some a at ha
+  split at ha
+  · rename_i h
+    cases ha
+    refine ss_qLoad (am := .unsignedOffset (.x 1) off) rfl rfl (by mr_fin)
+      (by mr_fin) herr (by mr_fin) hav ?_
+    dsimp only
+    rw [execMInst_qload_unsigned _ _ (rd := 0) (rn := 1) (by decide) (by decide)
+      h.1 (by have := h.2; omega)]
+    mr_simp
+    simp [Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.write_sfp, Arm.r_of_w_same]
+  · cases ha
+
+/-- A checked scaled-immediate virtual Q store writes the full placed value on the canonical run. -/
+theorem straight_qStore_unsigned (F : BitVec 64 → Prop) (ctx : FnCtx) (d base off : Nat)
+    (fl : Clif.MemFlags) (v b : CV) (w : Arm.ArmState) (a : BitVec 64)
+    (ha : amodeAddr ctx.slotBase (.unsignedOffset (.vreg base .int) off) 16 [b] w = some a)
+    (hav : Avoids F 16 a) (herr : Arm.r .ERR w = .None) :
+    ∃ w', straightSem F ctx (.store .fpuStore128 (.vreg d .float)
+      (.unsignedOffset (.vreg base .int) off) fl) [v, b] w =
+      some ([], w', .next) ∧ SameWorld F w' (Arm.write_mem_bytes 16 a v w) := by
+  change (if off % 16 = 0 ∧ off ≤ 4095 * 16 then
+    some (lo64 b + BitVec.ofNat 64 off) else none) = some a at ha
+  split at ha
+  · rename_i h
+    cases ha
+    refine ss_qStore (am := .unsignedOffset (.x 1) off) rfl rfl (by mr_fin)
+      (by mr_fin) (by simp [regVal]; mr_simp) herr (by mr_fin) hav ?_
+    dsimp only
+    rw [execMInst_qstore_unsigned _ _ (rd := 0) (rn := 1) (by decide) (by decide)
+      h.1 (by have := h.2; omega)]
+    mr_simp
+    simp [Arm.read_gpr, Arm.read_pc, Arm.write_pc, Arm.read_sfp, regVal, rnum, Arm.r_of_w_same]
+  · cases ha
 
 end Backend.Proof
