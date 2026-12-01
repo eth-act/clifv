@@ -717,4 +717,112 @@ theorem qstore_frameScratch_steps (ctx : FnCtx) (env : Env) (b : Reg) (hb : b = 
   · change _ = Arm.exec_inst ai t
     rw [hex, haddr, hvalue]
 
+/-- The emitted scratch-form Q load reads the original frame address and preserves its trap tag. -/
+theorem execMInst_qload_frameScratch (ctx : FnCtx) (env : Env) (b : Reg)
+    (hb : b = .sp ∨ b = .x 29) (m : AMode) (off : Int) {rd : Nat} (hd : rd < 32)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (ha : Arm.CheckSPAlignment s)
+    (hf : memFinalize ctx m 16 =
+      .ok (loadConst64 (.x 16) (u64 off), .regExtended b (.x 16) .sxtx)) :
+    let pre := loadConst64 (.x 16) (u64 off)
+    let t := pcx s 16 (Arm.r .PC s + BitVec.ofNat 64 (4 * pre.length))
+      (BitVec.ofNat 64 (u64 off))
+    execMInst ctx env (.load .fpuLoad128 (.v rd) m fl) s =
+      some (Arm.write_pc (Arm.read_pc t + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (regX s b + BitVec.ofInt 64 off) s) t)) := by
+  dsimp only
+  rw [execMInst, lines_fpuLoad128 hf]
+  exact (qload_frameScratch_steps ctx env b hb off hd fl s ha).exec
+
+/-- The emitted scratch-form Q store writes the original Q payload at the original frame address. -/
+theorem execMInst_qstore_frameScratch (ctx : FnCtx) (env : Env) (b : Reg)
+    (hb : b = .sp ∨ b = .x 29) (m : AMode) (off : Int) {rd : Nat} (hd : rd < 32)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (ha : Arm.CheckSPAlignment s)
+    (hf : memFinalize ctx m 16 =
+      .ok (loadConst64 (.x 16) (u64 off), .regExtended b (.x 16) .sxtx)) :
+    let pre := loadConst64 (.x 16) (u64 off)
+    let t := pcx s 16 (Arm.r .PC s + BitVec.ofNat 64 (4 * pre.length))
+      (BitVec.ofNat 64 (u64 off))
+    execMInst ctx env (.store .fpuStore128 (.v rd) m fl) s =
+      some (Arm.write_pc (Arm.read_pc t + 4#64) (Arm.write_mem_bytes 16
+        (regX s b + BitVec.ofInt 64 off) (Arm.read_sfp 128 (rnum rd) s) t)) := by
+  dsimp only
+  rw [execMInst, lines_fpuStore128 hf]
+  exact (qstore_frameScratch_steps ctx env b hb off hd fl s ha).exec
+
+/-- A frame-relative Q load uses the address computed by the original pseudo addressing mode. -/
+theorem execMInst_qload_frame (ctx : FnCtx) (env : Env) (b : Reg)
+    (hb : b = .sp ∨ b = .x 29) (m : AMode) (off : Int) {rd : Nat} (hd : rd < 32)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (ha : Arm.CheckSPAlignment s)
+    (hf : memFinalize ctx m 16 = memFinalize ctx (.regOffset b off) 16) :
+    ∃ (pc : BitVec 64) (o : Option (BitVec 64)),
+      execMInst ctx env (.load .fpuLoad128 (.v rd) m fl) s =
+        some (Arm.w .PC pc (Arm.write_sfp 128 (rnum rd)
+          (Arm.read_mem_bytes 16 (regX s b + BitVec.ofInt 64 off) s) (x16w o s))) := by
+  rcases qMemFinalize_regOffset ctx b off with ⟨k, rfl, hlo, hhi, hk⟩ |
+      ⟨k, heq, hm, hq, hk⟩ | hk
+  · have hrun : execMInst ctx env (.load .fpuLoad128 (.v rd) m fl) s =
+        execMInst ctx env (.load .fpuLoad128 (.v rd) (.unscaled b k) fl) s := by
+      simp only [execMInst, lines_fpuLoad128 (hf.trans hk), lines_fpuLoad128
+        (show memFinalize ctx (.unscaled b k) 16 = .ok ([], .unscaled b k) from rfl)]
+    refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+    rw [hrun]
+    rcases hb with rfl | rfl
+    · exact execMInst_qload_unscaled_sp ctx env hd hlo hhi fl s ha
+    · exact execMInst_qload_unscaled ctx env hd (by decide : 29 < 31) hlo hhi fl s
+  · have hrun : execMInst ctx env (.load .fpuLoad128 (.v rd) m fl) s =
+        execMInst ctx env (.load .fpuLoad128 (.v rd) (.unsignedOffset b k) fl) s := by
+      simp only [execMInst, lines_fpuLoad128 (hf.trans hk), lines_fpuLoad128
+        (show memFinalize ctx (.unsignedOffset b k) 16 = .ok ([], .unsignedOffset b k) from rfl)]
+    refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+    rw [hrun, ← heq]
+    rcases hb with rfl | rfl
+    · exact execMInst_qload_unsigned_sp ctx env hd hm hq fl s ha
+    · exact execMInst_qload_unsigned ctx env hd (by decide : 29 < 31) hm hq fl s
+  · let c := BitVec.ofNat 64 (u64 off)
+    let pc := Arm.r .PC s + BitVec.ofNat 64 (4 * (loadConst64 (.x 16) (u64 off)).length)
+    let t := pcx s 16 pc c
+    refine ⟨Arm.read_pc t + 4#64, some c, ?_⟩
+    rw [execMInst_qload_frameScratch ctx env b hb m off hd fl s ha (hf.trans hk)]
+    change some (Arm.w .PC _ (Arm.write_sfp 128 _ _ (Arm.w .PC pc (Arm.w (.GPR 16#5) c s)))) = _
+    simp only [Arm.write_sfp, x16w]
+    rw [Arm.w_of_w_commute (fld1 := .SFP _) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+
+/-- A frame-relative Q store uses the address computed by the original pseudo addressing mode. -/
+theorem execMInst_qstore_frame (ctx : FnCtx) (env : Env) (b : Reg)
+    (hb : b = .sp ∨ b = .x 29) (m : AMode) (off : Int) {rd : Nat} (hd : rd < 32)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (ha : Arm.CheckSPAlignment s)
+    (hf : memFinalize ctx m 16 = memFinalize ctx (.regOffset b off) 16) :
+    ∃ (pc : BitVec 64) (o : Option (BitVec 64)),
+      execMInst ctx env (.store .fpuStore128 (.v rd) m fl) s =
+        some (Arm.w .PC pc (Arm.write_mem_bytes 16 (regX s b + BitVec.ofInt 64 off)
+          (Arm.read_sfp 128 (rnum rd) s) (x16w o s))) := by
+  rcases qMemFinalize_regOffset ctx b off with ⟨k, rfl, hlo, hhi, hk⟩ |
+      ⟨k, heq, hm, hq, hk⟩ | hk
+  · have hrun : execMInst ctx env (.store .fpuStore128 (.v rd) m fl) s =
+        execMInst ctx env (.store .fpuStore128 (.v rd) (.unscaled b k) fl) s := by
+      simp only [execMInst, lines_fpuStore128 (hf.trans hk), lines_fpuStore128
+        (show memFinalize ctx (.unscaled b k) 16 = .ok ([], .unscaled b k) from rfl)]
+    refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+    rw [hrun]
+    rcases hb with rfl | rfl
+    · exact execMInst_qstore_unscaled_sp ctx env hd hlo hhi fl s ha
+    · exact execMInst_qstore_unscaled ctx env hd (by decide : 29 < 31) hlo hhi fl s
+  · have hrun : execMInst ctx env (.store .fpuStore128 (.v rd) m fl) s =
+        execMInst ctx env (.store .fpuStore128 (.v rd) (.unsignedOffset b k) fl) s := by
+      simp only [execMInst, lines_fpuStore128 (hf.trans hk), lines_fpuStore128
+        (show memFinalize ctx (.unsignedOffset b k) 16 = .ok ([], .unsignedOffset b k) from rfl)]
+    refine ⟨Arm.read_pc s + 4#64, none, ?_⟩
+    rw [hrun, ← heq]
+    rcases hb with rfl | rfl
+    · exact execMInst_qstore_unsigned_sp ctx env hd hm hq fl s ha
+    · exact execMInst_qstore_unsigned ctx env hd (by decide : 29 < 31) hm hq fl s
+  · let c := BitVec.ofNat 64 (u64 off)
+    let pc := Arm.r .PC s + BitVec.ofNat 64 (4 * (loadConst64 (.x 16) (u64 off)).length)
+    let t := pcx s 16 pc c
+    refine ⟨Arm.read_pc t + 4#64, some c, ?_⟩
+    rw [execMInst_qstore_frameScratch ctx env b hb m off hd fl s ha (hf.trans hk)]
+    change some (Arm.w .PC _ (Arm.write_mem_bytes 16 _ _ (Arm.w .PC pc (Arm.w (.GPR 16#5) c s)))) = _
+    rw [write_mem_bytes_w (f := .PC), Arm.w_of_w_shadow]
+    rfl
+
 end Backend.Proof
