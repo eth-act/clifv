@@ -31,6 +31,11 @@ block0(v0: i64):
 CLIF
 lean_run FVTest/Backend/Main.lean "$d/copy.clif" "$d/copy.s" --regalloc spill 2>&1 | tee "$d/backend.log"
 grep -F 'verified by E2E.backend_correct_retype_legal_pass_wide_semantic_return_pins' "$d/backend.log"
+awk '/^function %copy_shim/ {exit} {print}' "$d/copy.clif" > "$d/copy-original.clif"
+lean_run FVTest/Backend/Main.lean "$d/copy-original.clif" "$d/copy-original.s" --regalloc spill \
+  --midval-opt "$d/copy-original.clif" > "$d/original.log" 2>&1
+grep -F 'midval: rejected (checked vector retyping is composed only with the original dump)' "$d/original.log"
+grep -F 'verified by E2E.backend_correct_retype_legal_pass_wide_semantic_return_pins' "$d/original.log"
 # LinkSpec leaves one word after each function for its synthetic return address.
 awk '/^[[:space:]]*\.globl copy_shim$/ {print " nop"} {print} END {print " nop"}' \
   "$d/copy.s" > "$d/region.s"

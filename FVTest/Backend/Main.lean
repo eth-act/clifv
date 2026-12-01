@@ -1253,6 +1253,8 @@ def midvalDecide (src srcOpt : String) :
   let f ← match p.func with
     | .ok f => pure f
     | .error _ => throw (some p.name, "the source function does not parse")
+  if Opt.Retype.useVec128 f then
+    throw (some p.name, "checked vector retyping is composed only with the original dump")
   let gs := (Clif.parseFile srcOpt).funcs
   let some k := gs.findIdx? (·.name == p.name)
     | throw (some p.name, "the optimised dump has no function of that name")
