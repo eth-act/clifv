@@ -1,4 +1,5 @@
 import FV.Backend.Proof.RegallocSlots
+import FV.Backend.Proof.RegallocMem
 
 namespace Backend.Proof
 
@@ -157,7 +158,6 @@ theorem execMInst_qload_unsigned (ctx : FnCtx) (env : Env) {rd rn off : Nat}
     simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
       Reg.encV, Reg.encSP, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
       rnum, uField, LoadOp.bytes, hmod, hmax]
-    rfl
   have hb : rnum rn ≠ 31#5 := by
     intro h
     have hh := congrArg BitVec.toNat h
@@ -188,7 +188,6 @@ theorem execMInst_qstore_unsigned (ctx : FnCtx) (env : Env) {rd rn off : Nat}
     simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
       Reg.encV, Reg.encSP, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
       rnum, uField, StoreOp.bytes, hmod, hmax]
-    rfl
   have hb : rnum rn ≠ 31#5 := by
     intro h
     have hh := congrArg BitVec.toNat h
@@ -201,6 +200,57 @@ theorem execMInst_qstore_unsigned (ctx : FnCtx) (env : Env) {rd rn off : Nat}
   rw [hoff] at he
   have hl := lines_fpuStore128 (ctx := ctx) (m := .unsignedOffset (.x rn) off) (pre := []) rfl
     (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+
+/-- The physical encoder's unscaled Q load transfers 16 bytes at the signed displacement. -/
+theorem execMInst_qload_unscaled (ctx : FnCtx) (env : Env) {rd rn : Nat} {off : Int}
+    (hd : rd < 32) (hn : rn < 31) (hmin : -256 ≤ off) (hmax : off < 256)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.load .fpuLoad128 (.v rd) (.unscaled (.x rn) off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s + BitVec.ofInt 64 off) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unscaled_imm
+    { size := 0#2, VR := 1#1, opc := 3#2, imm9 := BitVec.ofInt 9 off,
+      Rn := rnum rn, Rt := rnum rd })
+  have ht : (Insn.load .fpuLoad128 (.v rd) (.unscaled (.x rn) off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+      rnum, sField, hmin, hmax]
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have he := exec_ldur_q (rnum rn) (rnum rd) (BitVec.ofInt 9 off) s (fun h => (hb h).elim)
+  rw [simm9_value off hmin hmax] at he
+  have hl := lines_fpuLoad128 (ctx := ctx) (m := .unscaled (.x rn) off) (pre := []) rfl (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+
+/-- The physical encoder's unscaled Q store writes 16 bytes at the signed displacement. -/
+theorem execMInst_qstore_unscaled (ctx : FnCtx) (env : Env) {rd rn : Nat} {off : Int}
+    (hd : rd < 32) (hn : rn < 31) (hmin : -256 ≤ off) (hmax : off < 256)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.store .fpuStore128 (.v rd) (.unscaled (.x rn) off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s + BitVec.ofInt 64 off)
+          (Arm.read_sfp 128 (rnum rd) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unscaled_imm
+    { size := 0#2, VR := 1#1, opc := 2#2, imm9 := BitVec.ofInt 9 off,
+      Rn := rnum rn, Rt := rnum rd })
+  have ht : (Insn.store .fpuStore128 (.v rd) (.unscaled (.x rn) off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+      rnum, sField, hmin, hmax]
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have he := exec_stur_q (rnum rn) (rnum rd) (BitVec.ofInt 9 off) s (fun h => (hb h).elim)
+  rw [simm9_value off hmin hmax] at he
+  have hl := lines_fpuStore128 (ctx := ctx) (m := .unscaled (.x rn) off) (pre := []) rfl (.v rd) fl {}
   simp only [execMInst, hl, List.nil_append]
   rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
 
