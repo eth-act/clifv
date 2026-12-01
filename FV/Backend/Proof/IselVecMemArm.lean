@@ -254,4 +254,58 @@ theorem execMInst_qstore_unscaled (ctx : FnCtx) (env : Env) {rd rn : Nat} {off :
   simp only [execMInst, hl, List.nil_append]
   rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
 
+/-- The physical scaled GPR-indexed Q load shifts the index by four and reads 16 bytes. -/
+theorem execMInst_qload_scaled (ctx : FnCtx) (env : Env) {rd rn rm : Nat}
+    (hd : rd < 32) (hn : rn < 31) (hm : rm < 31)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.load .fpuLoad128 (.v rd) (.regScaled (.x rn) (.x rm)) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s +
+          Arm.LDST.Reg_offset.value (.reg (rnum rm) 3#3 1#1) 4 s) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_reg_offset
+    { size := 0#2, V := 1#1, opc := 3#2, Rn := rnum rn, Rt := rnum rd,
+      Rm := rnum rm, option := 3#3, S := 1#1 })
+  have ht : (Insn.load .fpuLoad128 (.v rd) (.regScaled (.x rn) (.x rm))).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, Reg.encZR, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+      show rm ≤ 30 by omega, rnum]
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have he := exec_ldr_q_reg (rnum rn) (rnum rd) (rnum rm) 3#3 1#1 s
+    (by decide) (fun h => (hb h).elim)
+  have hl := lines_fpuLoad128 (ctx := ctx) (m := .regScaled (.x rn) (.x rm)) (pre := []) rfl
+    (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+
+/-- The physical scaled GPR-indexed Q store writes exactly 16 bytes at the scaled address. -/
+theorem execMInst_qstore_scaled (ctx : FnCtx) (env : Env) {rd rn rm : Nat}
+    (hd : rd < 32) (hn : rn < 31) (hm : rm < 31)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) :
+    execMInst ctx env (.store .fpuStore128 (.v rd) (.regScaled (.x rn) (.x rm)) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (Arm.read_gpr 64 (rnum rn) s +
+          Arm.LDST.Reg_offset.value (.reg (rnum rm) 3#3 1#1) 4 s) (Arm.read_sfp 128 (rnum rd) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_reg_offset
+    { size := 0#2, V := 1#1, opc := 2#2, Rn := rnum rn, Rt := rnum rd,
+      Rm := rnum rm, option := 3#3, S := 1#1 })
+  have ht : (Insn.store .fpuStore128 (.v rd) (.regScaled (.x rn) (.x rm))).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, Reg.encZR, show rd ≤ 31 by omega, show rn ≤ 30 by omega,
+      show rm ≤ 30 by omega, rnum]
+  have hb : rnum rn ≠ 31#5 := by
+    intro h
+    have hh := congrArg BitVec.toNat h
+    simp [rnum, Nat.mod_eq_of_lt (show rn < 32 by omega)] at hh
+    omega
+  have he := exec_str_q_reg (rnum rn) (rnum rd) (rnum rm) 3#3 1#1 s
+    (by decide) (fun h => (hb h).elim)
+  have hl := lines_fpuStore128 (ctx := ctx) (m := .regScaled (.x rn) (.x rm)) (pre := []) rfl
+    (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+
 end Backend.Proof
