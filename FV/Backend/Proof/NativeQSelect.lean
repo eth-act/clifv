@@ -20,16 +20,15 @@ private theorem qmov_encoded (env : Env) (d n : Nat) (hd : d ≤ 31) (hn : n ≤
     pure, Except.pure, bind, Except.bind]
   rfl
 
-private theorem qbranch_encoded (env : Env) (l : Lbl) (cond : Cond)
-    (h : env.rel l = .ok 12) : (Insn.bcond cond l).toArmInst env = .ok (qbranch cond) := by
-  simp [Insn.toArmInst, Insn.armFields, Env.pcRel, h, qbranch,
-    pure, Except.pure, bind, Except.bind]
-  rfl
+private theorem qbranch_encoded (env : Env) (cond : Cond) :
+    (Insn.bcondRel cond 12).toArmInst env = .ok (qbranch cond) := rfl
 
-private theorem qskip_encoded (env : Env) (l : Lbl) (h : env.rel l = .ok 8) :
-    (Insn.b l).toArmInst env = .ok qskip := by
-  simp [Insn.toArmInst, Insn.armFields, Env.pcRel, h, qskip,
-    pure, Except.pure, bind, Except.bind]
+private theorem qskip_encoded (env : Env) : (Insn.b .skip).toArmInst env = .ok qskip := by
+  have h : env.rel .skip = .ok 8 := by
+    simp only [Env.rel, Env.target]
+    congr 1
+    omega
+  simp [Insn.toArmInst, Insn.armFields, Env.pcRel, h, qskip, pure, Except.pure, bind, Except.bind]
   rfl
 
 private theorem qmov_step (s : Arm.ArmState) (d n : BitVec 5) :
@@ -79,16 +78,13 @@ theorem nativeQSelect_step (s : Arm.ArmState) (d n m : BitVec 5) (cond : Cond) :
 /-- Select's four emitted instructions decode and execute at their local offsets. -/
 theorem nativeQSelect_encoded (env : Env) (ctx : FnCtx) (ps : PState)
     (d n m : Nat) (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (cond : Cond) :
-    let yes := Lbl.loop ps.aloop
-    let out := Lbl.loop (ps.aloop + 1)
-    env.lbl yes = some (env.pc + 12) → env.lbl out = some (env.pc + 16) →
     ∃ a b c e,
       (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines ctx ps =
-        .ok ([.ins (.bcond cond yes), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b out),
-          .label yes, .ins (.fpuMove128 (.v d) (.v n)), .label out], { ps with aloop := ps.aloop + 2 }) ∧
-      (Insn.bcond cond yes).toArmInst env = .ok a ∧
+        .ok ([.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b .skip),
+          .ins (.fpuMove128 (.v d) (.v n))], ps) ∧
+      (Insn.bcondRel cond 12).toArmInst env = .ok a ∧
       (Insn.fpuMove128 (.v d) (.v m)).toArmInst {env with pc := env.pc + 4} = .ok b ∧
-      (Insn.b out).toArmInst {env with pc := env.pc + 8} = .ok c ∧
+      (Insn.b .skip).toArmInst {env with pc := env.pc + 8} = .ok c ∧
       (Insn.fpuMove128 (.v d) (.v n)).toArmInst {env with pc := env.pc + 12} = .ok e ∧
       ∀ s : Arm.ArmState,
         (let t := Arm.exec_inst a s
@@ -97,17 +93,8 @@ theorem nativeQSelect_encoded (env : Env) (ctx : FnCtx) (ps : PState)
           Arm.w .PC (Arm.read_pc s + 16)
             (Arm.w (.SFP (rnum d)) (if Arm.ConditionHolds cond.bits s
               then Arm.r (.SFP (rnum n)) s else Arm.r (.SFP (rnum m)) s) s) := by
-  intro yes out hy ho
-  have hyes : env.rel yes = .ok 12 := by
-    simp only [Env.rel, yes, Env.target, hy]
-    congr 1
-    omega
-  have hout : ({env with pc := env.pc + 8} : Env).rel out = .ok 8 := by
-    simp only [Env.rel, out, Env.target, ho]
-    congr 1
-    omega
-  refine ⟨_, _, _, _, rfl, qbranch_encoded env yes cond hyes, qmov_encoded _ d m hd hm,
-    qskip_encoded _ out hout, qmov_encoded _ d n hd hn, ?_⟩
+  refine ⟨_, _, _, _, rfl, qbranch_encoded env cond, qmov_encoded _ d m hd hm,
+    qskip_encoded _, qmov_encoded _ d n hd hn, ?_⟩
   intro s
   exact nativeQSelect_step s (rnum d) (rnum n) (rnum m) cond
 
@@ -115,14 +102,12 @@ theorem nativeQSelect_encoded (env : Env) (ctx : FnCtx) (ps : PState)
 requiring the straight-line runner to follow an internal branch. -/
 def execQSelect (env : Env) (d n m : Nat) (cond : Cond) (s : Arm.ArmState) :
     Option Arm.ArmState := do
-  let lbl : Lbl → Option Nat
-    | .loop 0 => some (env.pc + 12)
-    | .loop 1 => some (env.pc + 16)
-    | _ => none
-  let a ← (Insn.bcond cond (.loop 0)).toArmInst { env with lbl } |>.toOption
-  let b ← (Insn.fpuMove128 (.v d) (.v m)).toArmInst { env with lbl, pc := env.pc + 4 } |>.toOption
-  let c ← (Insn.b (.loop 1)).toArmInst { env with lbl, pc := env.pc + 8 } |>.toOption
-  let e ← (Insn.fpuMove128 (.v d) (.v n)).toArmInst { env with lbl, pc := env.pc + 12 } |>.toOption
+  let .ok ([.ins ia _, .ins ib _, .ins ic _, .ins ie _], _) :=
+    (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines {k := 0, slotBase := 0} {} | none
+  let a ← (ia.toArmInst env).toOption
+  let b ← (ib.toArmInst { env with pc := env.pc + 4 }).toOption
+  let c ← (ic.toArmInst { env with pc := env.pc + 8 }).toOption
+  let e ← (ie.toArmInst { env with pc := env.pc + 12 }).toOption
   let t := Arm.exec_inst a s
   pure (if Arm.read_pc t = Arm.read_pc s + 12 then Arm.exec_inst e t
     else Arm.exec_inst c (Arm.exec_inst b t))
@@ -133,21 +118,11 @@ theorem execQSelect_ok (env : Env) (d n m : Nat) (hd : d ≤ 31) (hn : n ≤ 31)
       (Arm.w .PC (Arm.read_pc s + 16)
         (Arm.w (.SFP (rnum d)) (if Arm.ConditionHolds cond.bits s
           then Arm.r (.SFP (rnum n)) s else Arm.r (.SFP (rnum m)) s) s)) := by
-  let lbl : Lbl → Option Nat
-    | .loop 0 => some (env.pc + 12)
-    | .loop 1 => some (env.pc + 16)
-    | _ => none
-  obtain ⟨a, b, c, e, -, ha, hb, hc, he, h⟩ := nativeQSelect_encoded
-    {env with lbl} {k := 0, slotBase := 0} {} d n m hd hn hm cond rfl rfl
+  obtain ⟨a, b, c, e, hl, ha, hb, hc, he, h⟩ := nativeQSelect_encoded
+    env {k := 0, slotBase := 0} {} d n m hd hn hm cond
   unfold execQSelect
-  change (do
-    let a ← (Insn.bcond cond (.loop 0)).toArmInst {env with lbl} |>.toOption
-    let b ← (Insn.fpuMove128 (.v d) (.v m)).toArmInst {env with lbl, pc := env.pc + 4} |>.toOption
-    let c ← (Insn.b (.loop 1)).toArmInst {env with lbl, pc := env.pc + 8} |>.toOption
-    let e ← (Insn.fpuMove128 (.v d) (.v n)).toArmInst {env with lbl, pc := env.pc + 12} |>.toOption
-    let t := Arm.exec_inst a s
-    pure (if Arm.read_pc t = Arm.read_pc s + 12 then Arm.exec_inst e t
-      else Arm.exec_inst c (Arm.exec_inst b t))) = _
+  rw [hl]
+  dsimp only
   rw [ha, hb, hc, he]
   exact congrArg some (h s)
 
