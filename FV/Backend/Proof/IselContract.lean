@@ -1727,7 +1727,8 @@ theorem instData_callIndirect_int {f : Clif.Function} {sig : Nat} {c : Nat} {arg
     (hs : f.sigDecls.lookup sig = some s) : sigIntB s = true := by
   simp only [instData, hs] at h
   split at h
-  · assumption
+  · rename_i hg
+    simpa using hg
   · cases h
 
 /-- In an integer context (`CtxInv`: result types `i8..i64`) a `call`'s callee returns

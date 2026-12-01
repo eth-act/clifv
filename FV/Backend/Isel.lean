@@ -220,6 +220,12 @@ distinguish `tail`, `winch`, `preserve_all`, `apple_aarch64`). -/
 def aapcsConv (c : Option Clif.CallConv) : Bool :=
   c.isNone || c == some .systemV || c == some .fast
 
+/-- The opt-in indirect-call path extends only AAPCS64 signatures carrying a Q vector. -/
+def nativeQIndirectSig (s : Clif.Signature) : Bool :=
+  let values := s.params ++ s.returns
+  aapcsConv s.callConv && values.any (·.ty.isVec) &&
+    values.all (fun p => p.purpose == .normal && nativeQValTyOk p.ty)
+
 /-- Text of an instruction for error messages. -/
 def instText (i : Clif.Inst) : String := Clif.Print.inst (fun _ => none) i
 
@@ -307,7 +313,7 @@ def instData (f : Clif.Function) (inst : Clif.Inst) (allowQMem : Bool := false) 
   | .callIndirect sig callee args =>
     match f.sigDecls.lookup sig with
     | some s =>
-      if sigIntB s then
+      if sigIntB s || (allowQMem && nativeQIndirectSig s) then
         pure (instDataV "CallIndirect"
           [opcodeV "CallIndirect", .values (callee :: args), .op (.sig s)])
       else throw "call_indirect with f32/f64 parameters or returns"
