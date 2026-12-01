@@ -490,4 +490,78 @@ theorem qFrameScratch_addr (ctx : FnCtx) (base : Reg) (off : Int) (s : Arm.ArmSt
       (Arm.decode_reg_extend 7#3) 0 = _
   rw [hB, h16, sxtx_id, ofNat_u64]
 
+/-- A scaled-immediate Q load from aligned SP has the same 16-byte transfer as a GPR base. -/
+theorem exec_ldr_q_unsigned_sp (rt : BitVec 5) (off : BitVec 12) (s : Arm.ArmState)
+    (halign : Arm.CheckSPAlignment s) :
+    Arm.exec_inst (.LDST (.Reg_unsigned_imm
+      { size := 0#2, V := 1#1, opc := 3#2, imm12 := off, Rn := 31#5, Rt := rt })) s =
+      Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_sfp 128 rt (Arm.read_mem_bytes 16
+          (Arm.read_gpr 64 31#5 s + BitVec.ofNat 64 (off.toNat * 16)) s) s) := by
+  simp [Arm.exec_inst, Arm.LDST.exec_reg_imm_unsigned_offset, Arm.LDST.exec_reg_imm_common,
+    Arm.LDST.supported_simd_reg_imm, Arm.LDST.reg_imm_constrain_unpredictable,
+    Arm.LDST.reg_imm_operation, Arm.LDST.Reg_offset.value, halign, Arm.BitVec.lsb,
+    qOffset] <;> rfl
+
+/-- A scaled-immediate Q store to aligned SP writes the full register payload. -/
+theorem exec_str_q_unsigned_sp (rt : BitVec 5) (off : BitVec 12) (s : Arm.ArmState)
+    (halign : Arm.CheckSPAlignment s) :
+    Arm.exec_inst (.LDST (.Reg_unsigned_imm
+      { size := 0#2, V := 1#1, opc := 2#2, imm12 := off, Rn := 31#5, Rt := rt })) s =
+      Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (Arm.read_gpr 64 31#5 s + BitVec.ofNat 64 (off.toNat * 16))
+          (Arm.read_sfp 128 rt s) s) := by
+  simp [Arm.exec_inst, Arm.LDST.exec_reg_imm_unsigned_offset, Arm.LDST.exec_reg_imm_common,
+    Arm.LDST.supported_simd_reg_imm, Arm.LDST.reg_imm_constrain_unpredictable,
+    Arm.LDST.reg_imm_operation, Arm.LDST.Reg_offset.value, halign, Arm.BitVec.lsb,
+    Arm.ldst_read, qOffset] <;> rfl
+
+/-- Executing a scaled-immediate physical Q load from aligned SP reads the whole payload. -/
+theorem execMInst_qload_unsigned_sp (ctx : FnCtx) (env : Env) {rd off : Nat}
+    (hd : rd < 32) (hmod : off % 16 = 0) (hmax : off / 16 < 4096)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (halign : Arm.CheckSPAlignment s) :
+    execMInst ctx env (.load .fpuLoad128 (.v rd) (.unsignedOffset .sp off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64) (Arm.write_sfp 128 (rnum rd)
+        (Arm.read_mem_bytes 16 (spOf s + BitVec.ofNat 64 off) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unsigned_imm
+    { size := 0#2, V := 1#1, opc := 3#2, imm12 := BitVec.ofNat 12 (off / 16),
+      Rn := 31#5, Rt := rnum rd })
+  have ht : (Insn.load .fpuLoad128 (.v rd) (.unsignedOffset .sp off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, LoadOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega, rnum, uField, LoadOp.bytes, hmod, hmax]
+  have hoff : (BitVec.ofNat 12 (off / 16)).toNat * 16 = off := by
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmax]
+    omega
+  have he := exec_ldr_q_unsigned_sp (rnum rd) (BitVec.ofNat 12 (off / 16)) s halign
+  rw [hoff] at he
+  have hl := lines_fpuLoad128 (ctx := ctx) (m := .unsignedOffset .sp off) (pre := []) rfl
+    (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+  rfl
+
+/-- Executing a scaled-immediate physical Q store to aligned SP writes the whole payload. -/
+theorem execMInst_qstore_unsigned_sp (ctx : FnCtx) (env : Env) {rd off : Nat}
+    (hd : rd < 32) (hmod : off % 16 = 0) (hmax : off / 16 < 4096)
+    (fl : Clif.MemFlags) (s : Arm.ArmState) (halign : Arm.CheckSPAlignment s) :
+    execMInst ctx env (.store .fpuStore128 (.v rd) (.unsignedOffset .sp off) fl) s =
+      some (Arm.write_pc (Arm.read_pc s + 4#64)
+        (Arm.write_mem_bytes 16 (spOf s + BitVec.ofNat 64 off) (Arm.read_sfp 128 (rnum rd) s) s)) := by
+  let a := Arm.ArmInst.LDST (.Reg_unsigned_imm
+    { size := 0#2, V := 1#1, opc := 2#2, imm12 := BitVec.ofNat 12 (off / 16),
+      Rn := 31#5, Rt := rnum rd })
+  have ht : (Insn.store .fpuStore128 (.v rd) (.unsignedOffset .sp off)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Arm.ArmInst.norm, StoreOp.fields, ldstFields,
+      Reg.encV, Reg.encSP, show rd ≤ 31 by omega, rnum, uField, StoreOp.bytes, hmod, hmax]
+  have hoff : (BitVec.ofNat 12 (off / 16)).toNat * 16 = off := by
+    simp only [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmax]
+    omega
+  have he := exec_str_q_unsigned_sp (rnum rd) (BitVec.ofNat 12 (off / 16)) s halign
+  rw [hoff] at he
+  have hl := lines_fpuStore128 (ctx := ctx) (m := .unsignedOffset .sp off) (pre := []) rfl
+    (.v rd) fl {}
+  simp only [execMInst, hl, List.nil_append]
+  rw [execLines_one ht (by rw [he]; simp [Arm.read_pc, Arm.write_pc, Arm.r_of_w_same]), he]
+  rfl
+
 end Backend.Proof
