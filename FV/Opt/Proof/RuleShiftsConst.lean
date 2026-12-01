@@ -5,6 +5,7 @@ import FV.Opt.Proof.RuleInfraConst
 import FV.Opt.Proof.RuleShiftsConstSem
 import FV.Opt.Proof.RuleInfraIcmp
 import FV.Opt.Proof.RuleIntRetry
+import FV.Opt.Proof.RuleFloatArms
 
 set_option linter.unusedSimpArgs false
 set_option maxHeartbeats 4000000
@@ -27,27 +28,28 @@ local macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
   all_goals try opt_val_ty_subst
   opt_cases_val
   all_goals (try simp only [Val.ty, Val.bits] at *; subst_vars)
-  all_goals simp (disch := assumption) only [asU64_imm64OfBits] at *
-  all_goals rule_iflets_c [shifts_const_mask, shifts_const_sum,
+  all_goals try simp (disch := assumption) only [asU64_imm64OfBits] at *
+  all_goals rule_iflets_c [tyBits_fixed, shifts_const_mask, shifts_const_sum,
     Interp.matchAll.eq_1, Interp.matchAll.eq_2]
-  all_goals simp only [Option.map_some, except_ok_bind', toExt_ok_some,
+  all_goals try simp only [Option.map_some, except_ok_bind', toExt_ok_some,
     ExtResult.ok.injEq, Prod.mk.injEq, V.beq_int, beq_iff_eq,
-    beq_true, decide_eq_true_eq, ofClif_bits, Int.ofNat_lt, Int.ofNat_le] at *
+    beq_true, decide_eq_true_eq, bits_fixed, Int.ofNat_lt, Int.ofNat_le] at *
   opt_destruct
   all_goals subst_vars
-  all_goals simp only [Sem.shift, Option.some.injEq] at *
+  all_goals try simp only [Sem.shift, Option.some.injEq] at *
   all_goals subst_vars
   all_goals opt_split_i128
   all_goals try contradiction
-  all_goals opt_int_retry
-    rule_rhs_w [Interp.matchAll.eq_1, Interp.matchAll.eq_2, tyInt_ofClif_notInt]
+  all_goals first
+  | rule_scalar_zero_rhs
+  | opt_int_retry rule_rhs_w [tyBits_fixed, Interp.matchAll.eq_1, Interp.matchAll.eq_2, tyInt_ofClif_notInt]
   all_goals opt_some_subst
   all_goals try opt_den_subst
   all_goals (apply GraphOk.make_val hG (by opt_P); opt_node_x)
   all_goals try decide
   all_goals try (show _ < _; assumption)
   all_goals first | apply some_val_congr | apply val_congr | skip
-  all_goals simp (disch := assumption) only [ofInt_asI64_low, Sem.binary,
+  all_goals try simp (disch := assumption) only [ofInt_asI64_low, Sem.binary,
     Sem.uextend, Sem.sextend, BitVec.setWidth_zero,
     BitVec.ofInt_ofNat, shifts_const_mask, shifts_const_sum]
   all_goals first
@@ -64,6 +66,7 @@ local macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
 theorem ok_rule_shifts_161 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_161 := by
   shifts_const_prefix rule_shifts_161
 
+set_option maxHeartbeats 12000000 in
 /-- `shifts.isle:170`: repeated arithmetic right shifts below the width. -/
 theorem ok_rule_shifts_170 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_170 := by
   shifts_const_prefix rule_shifts_170

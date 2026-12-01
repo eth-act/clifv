@@ -10,6 +10,13 @@ namespace Opt.Proof
 open Isle Isle.Opt Clif
 attribute [local implicit_reducible] Ty.width
 
+/-- Every fixed CLIF type has a width that fits the pinned `ty_bits` result. -/
+theorem tyBits_fixed (t : Ty) : Rust.tyBits (CTy.ofClif t) = .ok (t.width : Int) := by
+  cases t <;> rfl
+
+theorem bits_fixed (t : Ty) : (CTy.ofClif t).bits = t.width := by
+  cases t <;> rfl
+
 /-- The unsigned mask observes precisely the low log2(width) bits, even after a u64 cast. -/
 theorem shifts_const_mask (t : Ty) (n : Nat) :
     Rust.band64 (n : Int) ((t.width : Int) - 1) = (n % t.width : Nat) := by
