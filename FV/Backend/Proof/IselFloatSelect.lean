@@ -289,4 +289,50 @@ theorem select_float_okT (F : BitVec 64 → Prop) (isem : Sem) (MR : MemRelT) (e
 
 end Root
 
+set_option maxHeartbeats 2000000 in
+/-- The pinned `vec_csel` constructor allocates a fresh Q register and builds the
+branch-backed select with the original two operands and condition. -/
+theorem vec_csel_ok {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {n : Nat} (hn : 30 ≤ n) {c a b : V}
+    {s s' : LState × Array RuleId} {v : V}
+    (h : ApplyInternal p (sem ctx) cfg n 49 407 [c, a, b] s v s') :
+    s'.1 = (s.1.fresh .float).2 ∧
+      v = .data 49 3 [.data 58 106 [.reg (s.1.fresh .float).1, a, b, c],
+        .reg (s.1.fresh .float).1] := by
+  isel_split' hp hc h 407
+  isel_inv' hp [ctor_temp_writable_reg_i8x16_iff] at hm he
+
+/-- The pinned Q select descriptor decodes with the original operand order. -/
+theorem ofV_vecCSel (rd rn rm : Reg) (c : V) :
+    MInst.ofV (.data 58 106 [.reg rd, .reg rn, .reg rm, c]) = c.cond?.map (.vecCSel rd rn rm) := by
+  have h : MInst.ofV (.data 58 106 [.reg rd, .reg rn, .reg rm, c]) =
+      (do return .vecCSel rd rn rm (← c.cond?)) := rfl
+  rw [h]
+  cases c.cond? <;> rfl
+
+set_option maxHeartbeats 4000000 in
+/-- The pinned 128-bit vector `lower_select_cond` rule emits the flag instruction
+and then a full-width select with a fresh destination. -/
+theorem lower_select_cond_q_rule {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {k n : Nat} (hn : 60 ≤ n) {ty : CTy}
+    {mi cd : V} {x y : Nat} {s s1 s' : LState × Array RuleId} {v : V} {bindings : Interp.Env V}
+    (hm : (matchRule p (sem ctx) cfg (k + 10) rule_inst_5345
+      [.ty ty, .data 47 1 [mi], cd, .value x, .value y]).run s = .ok (some bindings, s1))
+    (he : (evalExpr p (sem ctx) cfg n rule_inst_5345.rhs bindings).run s1 = .ok (some v, s')) :
+    ∃ m1 rx ry c, MInst.ofV mi = some m1 ∧ ctx.valueReg? x = some rx ∧ ctx.valueReg? y = some ry ∧
+      cd.cond? = some c ∧ v = .regs [(s.1.fresh .float).1] ∧
+      s'.1 = (((s.1.fresh .float).2.emit m1).emit (.vecCSel (s.1.fresh .float).1 rx ry c)) := by
+  obtain ⟨N, rfl⟩ : ∃ N, n = N + 60 := ⟨n - 60, by omega⟩
+  have hp' := hp
+  isel_inv' hp [] at hm he
+  obtain ⟨h407⟩ : Nonempty (ApplyInternal p (sem ctx) cfg _ 49 407 _ _ _ _) := ⟨‹_›⟩
+  obtain ⟨hs1, rfl⟩ := vec_csel_ok hp' hc (by omega) h407
+  obtain ⟨h254⟩ : Nonempty (ApplyInternal p (sem ctx) cfg _ 22 254 _ _ _ _) := ⟨‹_›⟩
+  obtain ⟨m1, m2, hm1, hm2, rfl, hs2⟩ := with_flags_ok hp' hc (by omega) h254
+  rw [ofV_vecCSel, Option.map_eq_some_iff] at hm2
+  obtain ⟨c, hcd, rfl⟩ := hm2
+  refine ⟨_, hm1, _, ‹_›, _, ‹_›, c, hcd, rfl, ?_⟩
+  simp only at hs1 hs2
+  rw [hs2, hs1]
+
 end Backend.Proof
