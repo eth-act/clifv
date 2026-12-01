@@ -2,6 +2,7 @@ import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
 import FV.Opt.Proof.RuleIntSplit
+import FV.Opt.Proof.RuleScalarWidth
 
 /-!
 # `opts/cprop.isle` (part 2): proven `simplify` rules
@@ -46,7 +47,15 @@ theorem ok_rule_cprop_99 {p : Isle.Program} (hd : Data p) : RuleOk p rule_cprop_
 set_option maxHeartbeats 4000000 in
 /-- `cprop.isle:125`. -/
 theorem ok_rule_cprop_125 {p : Isle.Program} (hd : Data p) : RuleOk p rule_cprop_125 := by
-  rule_auto_v rule_cprop_125
+  rule_intro rule_cprop_125
+  rule_lhs hG
+  all_goals try opt_val_ty_subst
+  opt_cases_val
+  all_goals try simp only [Clif.Val.ty, Clif.Val.bits] at *
+  all_goals obtain ⟨hn128, hnVec⟩ := narrow_scalar (by assumption) (by assumption) (by assumption)
+  all_goals rule_no_iflets
+  all_goals rule_rhs_x [tyMask_ofClif, panics_throw_bind, except_throw_bind, toExt_throw]
+  all_goals (opt_some_subst; rule_finish_w)
 
 set_option maxHeartbeats 4000000 in
 /-- `cprop.isle:130`. -/

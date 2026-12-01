@@ -1,4 +1,6 @@
 import FV.Opt.Proof.RuleExtEmbed
+import FV.Opt.Proof.RuleScalarWidth
+import FV.Opt.Proof.RuleShiftsConstSem
 
 /-!
 # `opts/extends.isle`: proven `simplify` rules
@@ -14,6 +16,19 @@ namespace Opt.Proof
 open Isle Isle.Opt
 
 set_option maxHeartbeats 4000000
+set_option Elab.async false
+
+set_option hygiene false in
+local macro "rule_ext_mask " r:ident : tactic => `(tactic| (
+  rule_intro $r
+  rule_lhs hG
+  all_goals (try opt_val_ty_subst)
+  opt_cases_val
+  all_goals try simp only [Clif.Val.ty, Clif.Val.bits] at *
+  all_goals obtain ⟨hn128, hnVec⟩ := narrow_scalar (by assumption) (by assumption) (by assumption)
+  all_goals rule_iflets_c [tyMask_ofClif, tyMask_ofClif_i128, Rust.tyUmax, panics_throw_bind,
+    except_throw_bind, toExt_throw]
+  all_goals (rule_rhs_x []; opt_some_subst; rule_finish_x)))
 
 
 /-- `extends.isle:2`. -/
@@ -34,11 +49,11 @@ theorem ok_rule_extends_12 {p : Isle.Program} (hd : Data p) : RuleOk p rule_exte
 
 /-- `extends.isle:17`. -/
 theorem ok_rule_extends_17 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_17 := by
-  rule_auto_xz rule_extends_17
+  rule_ext_mask rule_extends_17
 
 /-- `extends.isle:23`. -/
 theorem ok_rule_extends_23 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_23 := by
-  rule_auto_xz rule_extends_23
+  rule_ext_mask rule_extends_23
 
 /-- `extends.isle:28`. -/
 theorem ok_rule_extends_28 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_28 := by
@@ -56,21 +71,56 @@ theorem ok_rule_extends_50 {p : Isle.Program} (hd : Data p) : RuleOk p rule_exte
 theorem ok_rule_extends_51 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_51 := by
   first | rule_auto rule_extends_51 | rule_auto_b rule_extends_51 | rule_auto_i rule_extends_51 | rule_auto_z rule_extends_51
 
+private theorem truncate_signExtend {a b c : Nat} (x : BitVec a) (h : c ≤ b) :
+    (x.signExtend b).setWidth c = x.signExtend c := by
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  rw [BitVec.getLsbD_setWidth, BitVec.getLsbD_signExtend, BitVec.getLsbD_signExtend]
+  simp only [hi, show i < b by omega, decide_true, Bool.true_and]
+
+private theorem truncate_signExtend_small {a b c : Nat} (x : BitVec a) (hb : c ≤ b) (ha : c ≤ a) :
+    (x.signExtend b).setWidth c = x.setWidth c :=
+  (truncate_signExtend x hb).trans (BitVec.signExtend_eq_setWidth_of_le x ha)
+
+set_option hygiene false in
+local macro "rule_reduce_extend " r:ident : tactic => `(tactic| (
+  rule_intro $r
+  rule_lhs hG
+  all_goals try opt_val_ty_subst
+  opt_cases_val
+  all_goals try simp only [Clif.Val.ty, Clif.Val.bits] at *
+  all_goals rule_iflets_c [tyBits_fixed, bits_fixed]
+  all_goals (rule_rhs_x []; opt_some_subst)
+  all_goals (apply GraphOk.make_val hG (by opt_P); opt_node)
+  all_goals try simp only [Clif.Val.ty, Clif.Val.bits, bits_fixed, beq_true,
+    decide_eq_true_eq, Int.ofNat_lt] at *
+  all_goals try (show _ < _; omega)
+  all_goals try subst_vars
+  all_goals first | apply some_val_congr | apply val_congr
+  all_goals try simp only [Clif.Sem.ireduce, Clif.Sem.uextend, Clif.Sem.sextend] at *
+  all_goals first
+    | (symm; apply truncate_signExtend; omega)
+    | (apply truncate_signExtend; omega)
+    | (symm; apply truncate_signExtend_small <;> omega)
+    | (apply truncate_signExtend_small <;> omega)
+    | (symm; apply BitVec.setWidth_setWidth_of_le; omega)
+    | (apply BitVec.setWidth_setWidth_of_le; omega)))
+
 /-- `extends.isle:55`. -/
 theorem ok_rule_extends_55 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_55 := by
-  first | rule_auto rule_extends_55 | rule_auto_b rule_extends_55 | rule_auto_i rule_extends_55 | rule_auto_z rule_extends_55
+  rule_reduce_extend rule_extends_55
 
 /-- `extends.isle:58`. -/
 theorem ok_rule_extends_58 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_58 := by
-  first | rule_auto rule_extends_58 | rule_auto_b rule_extends_58 | rule_auto_i rule_extends_58 | rule_auto_z rule_extends_58
+  rule_reduce_extend rule_extends_58
 
 /-- `extends.isle:62`. -/
 theorem ok_rule_extends_62 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_62 := by
-  first | rule_auto rule_extends_62 | rule_auto_b rule_extends_62 | rule_auto_i rule_extends_62 | rule_auto_z rule_extends_62
+  rule_reduce_extend rule_extends_62
 
 /-- `extends.isle:65`. -/
 theorem ok_rule_extends_65 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_65 := by
-  first | rule_auto rule_extends_65 | rule_auto_b rule_extends_65 | rule_auto_i rule_extends_65 | rule_auto_z rule_extends_65
+  rule_reduce_extend rule_extends_65
 
 /-- `extends.isle:71`. -/
 theorem ok_rule_extends_71 {p : Isle.Program} (hd : Data p) : RuleOk p rule_extends_71 := by
