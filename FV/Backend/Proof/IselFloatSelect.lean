@@ -335,4 +335,35 @@ theorem lower_select_cond_q_rule {p : Program} (hp : Data p) {ctx : Ctx} {cfg : 
   simp only at hs1 hs2
   rw [hs2, hs1]
 
+set_option maxHeartbeats 4000000 in
+/-- At Q width, none of the scalar or paired-GPR conditional-select rules can match. -/
+theorem lower_select_cond_okQ {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {fuel : Nat} (hf : 100 ≤ fuel)
+    {lane lanes : Nat} {fp : Bool} (hw : lane * lanes = 128) {mi cd : V} {x y : Nat}
+    {s s' : LState × Array RuleId} {v : V}
+    (h : ApplyInternal p (sem ctx) cfg fuel 22 660
+      [.ty (.vec lane lanes fp), .data 47 1 [mi], cd, .value x, .value y] s v s') :
+    ∃ m1 rx ry c, MInst.ofV mi = some m1 ∧ ctx.valueReg? x = some rx ∧ ctx.valueReg? y = some ry ∧
+      cd.cond? = some c ∧ v = .regs [(s.1.fresh .float).1] ∧
+      s'.1 = (((s.1.fresh .float).2.emit m1).emit (.vecCSel (s.1.fresh .float).1 rx ry c)) := by
+  isel_split' hp hc h 660
+  · isel_refute hp at hm
+  · isel_refute hp at hm
+  · obtain ⟨m1, rx, ry, c, h1, h2, h3, h4, h5, h6⟩ :=
+      lower_select_cond_q_rule hp hc (Nat.le_trans (by decide : 60 ≤ 100) hf) hm he
+    exact ⟨m1, rx, ry, c, h1, h2, h3, h4, h5, h6⟩
+  · isel_refute hp at hm
+    have hb := hm.2.1
+    change lane * lanes ≤ 64 at hb
+    omega
+  · isel_refute hp at hm
+    obtain ⟨_, _, ⟨_, hbad, _⟩, _⟩ := hm
+    change (if (decide (lane * lanes ≤ 64) && true && false)
+      then Isle.ExtResult.ok _ else Isle.ExtResult.fail) = _ at hbad
+    simp at hbad
+  · isel_refute hp at hm
+    obtain ⟨_, _, ⟨_, hbad, _⟩, _⟩ := hm
+    change (if lane * lanes == 64 then Isle.ExtResult.ok _ else Isle.ExtResult.fail) = _ at hbad
+    simp [hw] at hbad
+
 end Backend.Proof
