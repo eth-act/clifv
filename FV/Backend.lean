@@ -143,20 +143,27 @@ theorem lowerForAllocation_verified (f : Clif.Function) (deadCleanup : Bool) :
     simp only [Except.map]
     rw [cleanupStageChecked_true (lowerChecked_lowerCheck h)]
 
-/-- The lowering validator's size measure: instructions (statements and terminators) × values.
-`lowerCheck` re-runs the lowering (its records keep no class arrays since #1057:
-`lowerCheck_eq_lite`), its dataflow keeps a blocks × values table of bytes and the entry values
-of every block, and its certificate check visits every block's entry values once and the target
-block's at every edge; the rest of it is (near-)linear in the function. -/
+/-- The lowering validator's size measure: blocks × values. `lowerCheck` re-runs the lowering
+(its records keep no class arrays since #1057: `lowerCheck_eq_lite`), computes the entry values of
+every block (`inFix`: sparse since #1090, `inFix_eq_sparse`; when the sparse computation does not
+settle, the dense fallback `inFixFast` keeps a blocks × values table of bytes), and its
+certificate check visits every block's entry values once and the target block's at every edge;
+the rest of it, and the skip of unused instructions after it (`skipDead`, `skipDead_eq_impl`), is
+(near-)linear in the instructions. The measure was instructions × values until three ark-bn254
+functions of the crate survey (4.2 × 10⁹ by it, 6.8 × 10⁸ blocks × values) showed that it counted
+the linear part once per value. -/
 def validationCost (f : Clif.Function) : Nat :=
-  (f.blocks.length + (f.blocks.map (·.body.length)).sum) * f.freshValue
+  f.blocks.length * f.freshValue
 
 /-- The validation budget (`docs/USAGE.md`): a function inside the theorem's scope whose
 `validationCost` exceeds it is compiled but not validated (`lowerCheck` does not run), and
 reported unverified ("validation budget"). It bounds the validator's time and memory on
 pathological inputs: the dataflow's blocks × values byte table is at most the budget in bytes.
-Measured (#1057, linear-memory validator): sha2's sha512 `compress_block` (cost 604600488, the
-largest function of std and `examples/`) validates in about 30 s at about 0.5 GB. -/
+Measured (#1057, linear-memory validator): sha2's sha512 `compress_block` validates in about 30 s
+at about 0.5 GB. The largest function measured under it: ark-ff's
+`MontConfig::into_bigint::<FqConfig, 4>` in ark-bn254 0.6.0's debug build (13,034 blocks,
+67,037 statements, 52,420 values: cost 683,242,280), `lowerCheck` 38 s and the skip (`skipDead`)
+46 s at 0.29 GB peak RSS. -/
 def validationBudget : Nat := 1000000000
 
 /-- The reason `f` is not validated although inside the theorem's scope: over the validation
@@ -164,7 +171,7 @@ budget. -/
 def overBudget? (f : Clif.Function) : Option String :=
   let c := validationCost f
   if c > validationBudget then
-    some s!"{c} instructions × values > {validationBudget}, lowerCheck not run"
+    some s!"{c} blocks × values > {validationBudget}, lowerCheck not run"
   else none
 
 /-- Compile one function with the stack-slot allocator (`k` = index in the file, for local
