@@ -1,0 +1,24 @@
+import FV.E2E.GuardedVecMem
+import FV.E2E.GuardedQSelect
+import FV.Backend.Proof.NativeQABI
+
+#print axioms Backend.Proof.qMemRootInstB_sound
+#print axioms Backend.Proof.qMemRootInst_ok
+#print axioms Backend.Proof.qMemAddr_of_amodeAddr
+#print axioms Backend.Proof.os_qLoad
+#print axioms Backend.Proof.os_qStore
+#print axioms E2E.withQMem_refines
+#print axioms E2E.qMemRootInst_guarded
+#print axioms E2E.os_withQMem_load
+#print axioms E2E.os_withQMem_store
+#print axioms Backend.Proof.nativeQArgBytes_vec
+#print axioms Backend.Proof.argLocStep_q_reg
+#print axioms Backend.Proof.argLocStep_q_stack
+#print axioms Backend.Proof.qStackAddr_eq
+#print axioms Backend.Proof.nativeQStackTransfer
+#print axioms Backend.Proof.bitcast_q_q_okT
+#print axioms Backend.Proof.nativeQSelect_encoded
+#print axioms Backend.Proof.select_q_root_ok
+#print axioms E2E.withQSelect_refines
+#print axioms E2E.withQSelect_refines_q
+#print axioms E2E.os_withQSelect
