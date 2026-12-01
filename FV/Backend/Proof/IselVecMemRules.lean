@@ -296,8 +296,8 @@ private def qMemRootIdB (ctx : Ctx) (id : RuleId) : Clif.Inst → Bool
 def qMemRootInstB (ctx : Ctx) (r : Rule) (i : Clif.Inst) : Bool := qMemRootIdB ctx r.id i
 
 /-- The last trace entry is the enclosing lowering rule, not a nested helper. -/
-def qMemTraceB (ctx : Ctx) (i : Clif.Inst) (tr : Array RuleId) : Bool :=
-  match tr.back? with
+def qMemTraceB (ctx : Ctx) (i : Clif.Inst) (tr : List RuleId) : Bool :=
+  match tr.getLast? with
   | some id => qMemRootIdB ctx id i
   | none => false
 
@@ -338,7 +338,7 @@ theorem qMemTrace_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → O
     {cfg : Config} (hco : cfg.checkOverlap = false) {n : Nat}
     (hf : 1002 + (program.rulesOf TId.lower).length ≤ n)
     {st st' : LState} {tr tr' : Array RuleId} {out : V}
-    (hvb : ValsBelow ctx st) (hcheck : qMemTraceB ctx inst tr' = true)
+    (hvb : ValsBelow ctx st) (hcheck : qMemTraceB ctx inst tr'.toList = true)
     (h : (applyTerm program (sem ctx) cfg (n + 1) 25 TId.lower [.inst ii]).run (st, tr) =
       .ok (some out, (st', tr'))) :
     ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
@@ -351,5 +351,35 @@ theorem qMemTrace_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → O
   change n ≤ m + 2 + (program.rulesOf TId.lower).length at hmn
   exact qMemRootInst_ok hR hMR hL hS hctx hMRo hi hic (qMemRootInstB_sound hr hroot)
     hco (by omega) (by omega) hvb hmatch heval
+
+/-- Check the trace returned by the lowering driver against the actual rule run. -/
+theorem qMemRun_ok {F Rd : BitVec 64 → Prop} {sb : Nat} {syms : String → Option Nat}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function}
+    {ctx : Ctx} (hR : Refines F isem) (hMR : MRStable F MR)
+    (hL : QLoadRefines Rd F sb isem) (hS : QStoreRefines F sb isem)
+    (hctx : CtxInvT f ctx true) (hMRo : MemRelOk F sb syms f MR)
+    {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : ctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    {st st' : LState} {tr : List RuleId} {out : V} (hvb : ValsBelow ctx st)
+    (hcheck : qMemTraceB ctx inst tr = true)
+    (h : runTerm ctx "lower" [.inst ii] st = .ok (some out, st', tr)) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd isem MR env cp ctx inst info.results st rss st' ms := by
+  unfold runTerm Interp.run at h
+  rw [program_termByName_lower] at h
+  dsimp only at h
+  cases ha : (applyTerm program (sem ctx) {} 1000000 T.lower.ret T.lower.id [.inst ii]).run
+      (st, #[]) with
+  | error e => rw [ha] at h; cases h
+  | ok result =>
+    obtain ⟨v, st2, tr2⟩ := result
+    rw [ha] at h
+    simp only [bind, Except.bind, pure, Except.pure, Except.ok.injEq,
+      Prod.mk.injEq, Option.some.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    have hlen : 1002 + (program.rulesOf TId.lower).length ≤ 999999 := by
+      rw [show TId.lower = 686 from rfl, data_program.r686]
+      decide
+    exact qMemTrace_ok hR hMR hL hS hctx hMRo hi hic rfl hlen hvb hcheck ha
 
 end Backend.Proof
