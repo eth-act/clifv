@@ -228,3 +228,14 @@ import FV.E2E.NativeReceiptLink
 #print axioms Backend.Proof.Clobbered.agree
 #print axioms Backend.Proof.stackVal_call_clobber
 #print axioms Backend.Proof.uses_eq_after_clobber_and_defs
+#print axioms E2E.nativeRunLoop_block_of_tail
+#print axioms E2E.nativeAtomicCall_tail
+#print axioms E2E.nativeAtomicDirectCall_step
+#print axioms E2E.nativeRunLoop_block_atomicDirect
+#print axioms E2E.nativeLinkedRun_block_atomicDirect
+#print axioms E2E.nativeLinkedReturn_prefixHold
+#print axioms E2E.CallReturnPins.allHold_defs
+#print axioms E2E.nativeLinkedReturn_allHold_defs
+#print axioms E2E.nativeQArgsIn_of_call_rows
+#print axioms E2E.stackArgAt_of_slot_bytes
+#print axioms E2E.qStackArg_store_keeps_disjoint

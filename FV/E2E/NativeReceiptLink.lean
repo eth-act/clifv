@@ -1,9 +1,66 @@
 import FV.E2E.NativeReceiptArtifact
 import FV.E2E.LinkArm
+import FV.E2E.CallReturnPins
 
 namespace E2E
 
 open Backend Backend.Proof
+
+/-- Trace the first source block of an original returning linked run in the
+atomic per-activation environment. The original run determines the final
+values and memory; representing calls atomically does not change either. -/
+theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
+    {f : Clif.Function} {syms : String → Option Nat} {M N : Nat} {s : Clif.State}
+    {vals : List Clif.Val} {cm : Clif.Mem}
+    (hnd : (P.funcs.map (·.name)).Nodup) (hf : f ∈ P.funcs)
+    (hP : ∀ g ∈ P.funcs, Clif.LinkFree g)
+    (hio : ¬ Clif.IndFree f → Clif.IndScope P base syms)
+    (hN : N ≤ M + 1) (hI : Clif.LInv P s) (hIf : Clif.LInv (P.only f) s)
+    (hsy : ¬ Clif.IndFree f → s.mem.symbols = syms)
+    (hforms : ∀ stmt ∈ s.frame.body,
+      nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args)
+    (hrun : Clif.runLoop base P N s = .returned vals cm) :
+    let env := Clif.linkEnvN P base M
+    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
+      (∀ j < s.frame.body.length, Clif.step env P.bare (trace j) = .next (trace (j + 1))) ∧
+      Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
+  obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
+    rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
+    (fun msg => by rw [hrun]; intro hc; cases hc)
+    (by rw [hrun]; intro hc; cases hc)
+  obtain ⟨trace, remaining, hstart, _, hsteps, hrest⟩ :=
+    nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
+  exact ⟨trace, remaining, hstart, hsteps, hrest⟩
+
+/-- Read native callee results at the physical return pins in order. The
+caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/
+theorem nativeLinkedReturn_prefixHold {t : Arm.ArmState} {pins : List (Reg × Reg)}
+    {vals shadow : List Clif.Val} (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin)) :
+    PrefixHold vals (pins.map fun pin => regVal t pin.2) := by
+  refine ⟨by simp [hlen], ?_⟩
+  intro i v x hv hx
+  have hi := (List.getElem?_eq_some_iff.mp hv).1
+  have hv' : (vals ++ shadow)[i]? = some v := by
+    rwa [List.getElem?_append_left hi]
+  obtain ⟨reg, pin, hp, hval⟩ := hout i v hv'
+  rw [List.getElem?_map, hp] at hx
+  cases hx
+  exact hval
+
+/-- Read the linked native callee's visible results using the caller's
+declared result registers, after checking their agreement with callee pins. -/
+theorem nativeLinkedReturn_allHold_defs {t : Arm.ArmState} {pins : List (Reg × Reg)}
+    {definitions : List (Reg × Nat)} {vals shadow : List Clif.Val}
+    (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
+    (hmatch : CallReturnPins definitions (pins.map Prod.snd))
+    (hdefs : definitions.length = vals.length) :
+    AllHold vals (definitions.map fun d => regVal t d.1) := by
+  apply hmatch.allHold_defs hdefs
+  simpa only [List.map_map, Function.comp_def] using nativeLinkedReturn_prefixHold hlen hout
 
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/

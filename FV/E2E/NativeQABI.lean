@@ -126,16 +126,58 @@ theorem qStackArg_store_entry (ctx : FnCtx) (env : Env) (caller : Arm.ArmState)
       Arm.read_mem_bytes_of_write_mem_bytes_same (n := 16) (by decide)]
     simpa [VHolds, payload, Arm.read_sfp, regVal] using hv
 
-/-- A call transfer that changes only control registers keeps the incoming stack argument. -/
-theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
-    (h : StackArgAt v off s) (hsp : spv t = spv s) (hmem : t.mem = s.mem)
-    (hprog : t.program = s.program) : StackArgAt v off t := by
+/-- Preserving the bytes of one outgoing slot is enough to retain that
+argument across writes to other slots. -/
+theorem stackArgAt_of_slot_bytes {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
+    (h : StackArgAt v off s) (hsp : spv t = spv s) (hprog : t.program = s.program)
+    (hmem : ∀ k < v.ty.bytes,
+      t.mem (spv s + BitVec.ofNat 64 off + BitVec.ofNat 64 k) =
+        s.mem (spv s + BitVec.ofNat 64 off + BitVec.ofNat 64 k)) :
+    StackArgAt v off t := by
   constructor
   · simpa [hsp] using h.fits
   · intro k hk
     simpa [hsp, CodeAddr, hprog] using h.noCode k hk
-  · rw [hsp, read_mem_bytes_congr (s := t) (t := s) _ _ (fun k _ => by rw [hmem])]
+  · rw [hsp, read_mem_bytes_congr (s := t) (t := s) _ _ hmem]
     exact h.bytes
+
+/-- A call transfer that changes only control registers keeps the incoming stack argument. -/
+theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
+    (h : StackArgAt v off s) (hsp : spv t = spv s) (hmem : t.mem = s.mem)
+    (hprog : t.program = s.program) : StackArgAt v off t :=
+  stackArgAt_of_slot_bytes h hsp hprog (fun _ _ => by rw [hmem])
+
+/-- Executing a Q outgoing stack store preserves an already prepared
+argument at a disjoint slot. Ranges include their last byte. -/
+theorem qStackArg_store_keeps_disjoint (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off dst d : Nat}
+    (halign : Arm.CheckSPAlignment s) (hd : d < 32)
+    (harg : StackArgAt v off s) (hwidth : v.ty.bytes ≤ 2 ^ 64)
+    (hsep : Arm.mem_separate (spv s + BitVec.ofNat 64 off)
+      (spv s + BitVec.ofNat 64 off + BitVec.ofNat 64 (v.ty.bytes - 1))
+      (spv s + BitVec.ofNat 64 dst) (spv s + BitVec.ofNat 64 dst + 15#64))
+    (hrun : execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags) s = some t) :
+    StackArgAt v off t := by
+  obtain ⟨pc, tmp, hstore⟩ := execMInst_qstore_frame ctx env .sp (.inl rfl)
+    (.spOffset dst) dst hd trustedFlags s halign rfl
+  change _ = some (Arm.w .PC pc
+    (Arm.write_mem_bytes 16 (spv s + BitVec.ofNat 64 dst)
+      (Arm.read_sfp 128 (rnum d) s) (x16w tmp s))) at hstore
+  rw [hstore] at hrun
+  obtain rfl := Option.some.inj hrun
+  have hsp : spv (Arm.w .PC pc
+      (Arm.write_mem_bytes 16 (spv s + BitVec.ofNat 64 dst)
+        (Arm.read_sfp 128 (rnum d) s) (x16w tmp s))) = spv s := by
+    simp only [spv, Arm.r_of_w_different (by simp : .GPR 31#5 ≠ .PC),
+      Arm.r_of_write_mem_bytes]
+    exact (x16w_facts tmp s).2.2.2.2
+  have hprog := (x16w_facts tmp s).2.2.1
+  refine ⟨by simpa only [hsp] using harg.fits, ?_, ?_⟩
+  · intro k hk
+    simpa only [hsp, CodeAddr, Arm.w_program, Arm.write_mem_bytes_program, hprog] using harg.noCode k hk
+  · rw [hsp, Arm.read_mem_bytes_of_w,
+      Arm.read_mem_bytes_of_write_mem_bytes_different (n2 := 16) hwidth (by decide) hsep]
+    cases tmp <;> simpa only [x16w, Arm.read_mem_bytes_of_w] using harg.bytes
 
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
@@ -205,6 +247,33 @@ def NativeQArgsIn (sig : Clif.Signature) (args : List Clif.Val) (s : Arm.ArmStat
     ∀ loc v, (loc, v) ∈ locs.zip args → match loc with
       | .reg r => VHolds v (regVal s r)
       | .stack off => StackArgAt v off s
+
+/-- Assemble the native call boundary from checked register operands and
+the outgoing stack image. Filter stack rows out of the register operands
+without losing the correspondence between each ABI pin and its source value. -/
+theorem nativeQArgsIn_of_call_rows {sig : Clif.Signature} {args : List Clif.Val}
+    {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hlen : locs.length = args.length)
+    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
+    (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args → StackArgAt v off s) :
+    NativeQArgsIn sig args s := by
+  refine ⟨locs, area, hl, ht, hlen, ?_⟩
+  intro loc v hm
+  cases loc with
+  | reg r =>
+    let regs := (locs.zip args).filterMap fun (loc, v) =>
+      match loc with | .reg p => some (p, v) | .stack _ => none
+    have hm' : (r, v) ∈ regs := List.mem_filterMap.mpr ⟨(.reg r, v), hm, rfl⟩
+    obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm'
+    change AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1) at huses
+    refine huses.2 i v (regVal s r) ?_ ?_
+    · simp only [List.getElem?_map, hi, Option.map_some]
+    · simp only [List.getElem?_map, hi, Option.map_some]
+  | stack off => exact hstack off v hm
 
 /-- The entry-state effect of a direct or indirect call preserves every argument
 in a checked native signature, including full V registers and all stack bytes. -/
