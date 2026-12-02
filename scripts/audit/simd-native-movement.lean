@@ -193,3 +193,6 @@ import FV.E2E.NativeQDispatch
 #print axioms Backend.Proof.formsCoveredNativeQB_iff
 #print axioms Backend.Proof.realizes_stepNativeQ
 #print axioms Backend.Proof.realizes_allNativeQ
+#print axioms Backend.Proof.qMemMStep_det
+#print axioms Backend.Proof.realizes_qMem_exact
+#print axioms Backend.Proof.nativeReceipt_step_guarded
