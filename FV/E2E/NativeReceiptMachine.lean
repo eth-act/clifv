@@ -57,7 +57,7 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
       retPins.length = (vals ++ shadow).length ∧
       (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
-      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ r ∈ calleeSaved, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
       world.program = R.fb.program R.base ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
@@ -87,10 +87,10 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
     realizes_entry_receipt_returnNativeQ hR (fun _ _ => True) hYF (fun _ => trivial)
       hC hT hTls ((formsCoveredNativeQB_iff _ _).mp hcov) hPstep hP hent (Post := post) hbe
       (fun file => by
-        obtain ⟨outs, m', world, shadow, final, hrun, _, hmem, hfree, hlen, hout⟩ :=
+        obtain ⟨outs, m', world, shadow, final, hrun, hsave, hmem, hfree, hlen, hout⟩ :=
           body.allocated_refines_runWith hbase hdsem hMR hM hFP hctx hMRo hready hdefs hr hp ha
             hfun henter hcheck hfixed hcfg hlayout hnoEntry hread hhidden hsource file w₀ hargs hstack hm
-        exact ⟨outs, m', world, hrun, shadow, final, hmem, hfree, hlen, hout⟩)
+        exact ⟨outs, m', world, hrun, hsave, shadow, final, hmem, hfree, hlen, hout⟩)
       (fun _ _ _ _ _ _ _ _ _ _ _ _ hb hi =>
         let hs := nativeExactOpsB_sound hexact hb hi
         ⟨hs.1, hs.2, fun _ => trivial⟩)

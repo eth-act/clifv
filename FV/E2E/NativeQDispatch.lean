@@ -386,12 +386,13 @@ theorem realizes_returnNativeQ {R : RL} (hR : R.Wf) {Ok : Arm.ArmState → (BitV
     (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
     (hret : MStep R.vc (E2E.withQMem R.F Rd R.ctx (R.semGS Ok)) ckeep R.rf
       (.run ⟨b, .op k a :: its, m, w⟩) (.ret vals m' w'))
+    (hkeep : ∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (regVal R.s0 r))
     (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0) :
     ∃ n, let t := iterN R.step n s
       (∀ i < n, R.GoodX (iterN R.step i s)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧
       xreg 29 t = xreg 29 R.s0 ∧ t.mem = s.mem ∧ t.program = s.program ∧
-      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ r ∈ calleeSaved, slotVal t r = slotVal R.s0 r) ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
         Arm.r field t = Arm.r field s) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
@@ -400,9 +401,10 @@ theorem realizes_returnNativeQ {R : RL} (hR : R.Wf) {Ok : Arm.ArmState → (BitV
     rw [hb] at hb'; cases hb'
     rw [hi] at hi'; cases hi'
     cases hn
-    obtain ⟨n, ht, hpc, herr, hsp, hfp, _, hsave, hmem, hfield, hprog, hvals⟩ :=
+    obtain ⟨n, ht, hpc, herr, hsp, hfp, hregs, hsave, hmem, hfield, hprog, hvals⟩ :=
       ret_machine hR hent hq.qa hb hi hLeaf
-    exact ⟨n, ht, hpc, herr, hsp, hfp, hmem, hprog, hsave, hfield, hvals _ hop⟩
+    exact ⟨n, ht, hpc, herr, hsp, hfp, hmem, hprog,
+      native_return_saved_slots hsave hregs hkeep, hfield, hvals _ hop⟩
 
 open E2E in
 /-- Run a guarded allocated prefix and its final return to the concrete ABI
@@ -430,12 +432,13 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
     (hq : QWA R s j ps T start) (hp : P s)
     (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0)
     (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hkeep : ∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (regVal R.s0 r))
     (hret : MStep R.vc (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf
       (.run ⟨b, .op k a :: its, m, w⟩) (.ret vals m' w')) :
     ∃ n, let t := iterN R.step n s
       (∀ i < n, R.GoodX (iterN R.step i s)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
-      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ r ∈ calleeSaved, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       w.program = R.fb.program R.base ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
@@ -450,7 +453,7 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
     let h := RL.leafRegs hR hg hf
     ⟨h.1.trans (hLeaf hf).1, h.2.trans (hLeaf hf).2⟩
   obtain ⟨nr, htr, hpc, herr, hsp, hfp, hmem, hprog, hsave, hfield, hvals⟩ :=
-    realizes_returnNativeQ hR hent hq' hb hi hret hleaf
+    realizes_returnNativeQ hR hent hq' hb hi hret hkeep hleaf
   obtain ⟨_, hq''⟩ := qa_q hq'.qa
   have hw := (q_stRel hq'').world
   refine ⟨n + nr, trace_add (T := R.GoodX) hg htr, ?_⟩
@@ -533,6 +536,7 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
     {ps : PState} {T : List Line} {m : Loc → CV} {vals : List CV}
     (run : Star (MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem) ckeep R.rf)
       start (.ret vals m w)) (hne : start ≠ .ret vals m w)
+    (hkeep : ∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (regVal R.s0 r))
     (hops : ∀ c, Star (MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem)
       ckeep R.rf) start c →
       ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
@@ -545,18 +549,19 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
       pins.length = vals.length ∧
       (∀ i < n, R.GoodX (iterN R.step i s)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
-      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ r ∈ calleeSaved, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       w.program = R.fb.program R.base ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
         Arm.r field t = Arm.r field w) ∧
       (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
-  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, _, hret⟩ :=
+  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, hm0, hret⟩ :=
     nativeReceipt_last_return hR run hne
   rw [nativeReceipt_sem_eq_of_frame hFrame] at hprefix hret hops
   obtain ⟨n, h⟩ :=
-    realizes_run_returnNativeQ hR Ok hYF hC hT hTls hcov hPstep hent hprefix hops hq hp hLeaf hb hi hret
+    realizes_run_returnNativeQ hR Ok hYF hC hT hTls hcov hPstep hent hprefix hops hq hp hLeaf hb hi
+      (fun r hr => by rw [hm0]; exact hkeep r hr) hret
   exact ⟨n, b, k, vb, pins, hb, hi, hlen, h⟩
 
 open E2E in
@@ -567,8 +572,9 @@ theorem nativeReceipt_init_witness {R : RL} (hR : R.Wf) {ra : BitVec 64}
     (hbe : BodyEntryW R.F R.vc.EntryArg R.af R.s0 w) :
     ∃ n j ps, (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
       QWA R (iterN R.step n R.s0) j ps []
-        (MConf.init R.rf (locVal R.fr (iterN R.step n R.s0)) w) := by
-  obtain ⟨n, ht, hq, ha, _⟩ := q_init hR hent hbe
+        (MConf.init R.rf (locVal R.fr (iterN R.step n R.s0)) w) ∧
+      ∀ r ∈ calleeSaved, locVal R.fr (iterN R.step n R.s0) (.reg r) = regVal R.s0 r := by
+  obtain ⟨n, ht, hq, ha, hf⟩ := q_init hR hent hbe
   have hs : Qs R (iterN R.step n R.s0) 0 R.rf.blocks[0]!.toList
       (locVal R.fr (iterN R.step n R.s0)) w := by
     change _ ∨ ∃ items, R.rf.blocks[0]? = some items ∧ _ ∧
@@ -584,7 +590,20 @@ theorem nativeReceipt_init_witness {R : RL} (hR : R.Wf) {ra : BitVec 64}
         obtain ⟨b, vb, _, _, _, _, _, _, _, hb, hl, hitb, hb0, _⟩ := RL.fwd_block hR hf
         exact (hb0 (RL.label_inj hR hb hitb hvb hit hl)).elim
   obtain ⟨j, vb, items, pre, code, X, ps, psm, ps2, seg, hs⟩ := hs
-  exact ⟨n, j, ps, ht, .inl ⟨.inl ⟨rfl, vb, items, pre, code, X, psm, ps2, seg, hs⟩, ha⟩⟩
+  refine ⟨n, j, ps, ht, .inl ⟨.inl ⟨rfl, vb, items, pre, code, X, psm, ps2, seg, hs⟩, ha⟩, ?_⟩
+  intro r hr
+  rcases calleeSaved_cases hr with ⟨i, rfl, h₁, h₂⟩ | ⟨i, rfl, h₁, h₂⟩
+  · have hne : ∀ q, q < 32 → q ≠ i →
+        Arm.StateField.GPR (rnum i) ≠ .GPR (BitVec.ofNat 5 q) :=
+      fun q hq hqi e => rnum_ne (a := i) (b := q) (by omega) hq (Ne.symm hqi)
+        (Arm.StateField.GPR.inj e)
+    change (Arm.r (.GPR (rnum i)) _).setWidth 128 = _
+    rw [hf _ (by simp) (hne 29 (by omega) (by omega)) (hne 31 (by omega) (by omega))
+      (hne 16 (by omega) (by omega)) (hne 17 (by omega) (by omega)) (by simp)]
+    rfl
+  · change Arm.r (.SFP (rnum i)) _ = _
+    rw [hf _ (by simp) (by simp) (by simp) (by simp) (by simp) (by simp)]
+    rfl
 
 open E2E in
 /-- Realize a returning allocated receipt from actual ABI entry, including
@@ -602,7 +621,8 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
     {w₀ : Arm.ArmState} {Post : List CV → Arm.ArmState → Prop}
     (hbe : BodyEntryW R.F R.vc.EntryArg R.af R.s0 w₀) :
     let step := MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem) ckeep R.rf
-    (∀ file, ∃ vals m w, Star step (MConf.init R.rf file w₀) (.ret vals m w) ∧ Post vals w) →
+    (∀ file, ∃ vals m w, Star step (MConf.init R.rf file w₀) (.ret vals m w) ∧
+      (∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (file (.reg r))) ∧ Post vals w) →
     (∀ file c, Star step (MConf.init R.rf file w₀) c →
       ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
         R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
@@ -614,7 +634,7 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
       Post vals w ∧
       (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
-      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ r ∈ calleeSaved, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       w.program = R.fb.program R.base ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
@@ -622,16 +642,18 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
       (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   intro step run hops
-  obtain ⟨n₀, j, ps, ht₀, hq⟩ := nativeReceipt_init_witness hR hent hbe
+  obtain ⟨n₀, j, ps, ht₀, hq, hentry⟩ := nativeReceipt_init_witness hR hent hbe
   have hpN : ∀ n s, P s → P (iterN R.step n s) := by
     intro n s hs
     induction n generalizing s with
     | zero => exact hs
     | succ n ih => exact ih _ (hPstep _ hs)
-  obtain ⟨vals, _, w, hrun, hpost⟩ := run (locVal R.fr (iterN R.step n₀ R.s0))
+  obtain ⟨vals, m, w, hrun, hsaves, hpost⟩ := run (locVal R.fr (iterN R.step n₀ R.s0))
+  have hkeep : ∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (regVal R.s0 r) :=
+    fun r hr => (hsaves r hr).trans (congrArg (ckeep r) (hentry r hr))
   obtain ⟨n, b, k, vb, pins, hb, hi, hlen, ht, hret⟩ :=
     realizes_receipt_returnNativeQ hR Ok hYF hFrame hC hT hTls hcov hPstep hent
-      hrun (by intro he; cases he) (hops _) hq (hpN n₀ _ hp) (RL.leafRegs hR ht₀)
+      hrun (by intro he; cases he) hkeep (hops _) hq (hpN n₀ _ hp) (RL.leafRegs hR ht₀)
   exact ⟨n₀ + n, b, k, vb, pins, vals, w, hb, hi, hlen, hpost, trace_add (T := R.GoodX) ht₀ ht,
     by simpa only [iterN_add] using hret⟩
 

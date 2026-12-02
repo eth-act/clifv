@@ -207,7 +207,7 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
       r.vc.blocks[b]? = some vb ∧ vb.insts[k']? = some (.rets pins) ∧
       pins.length = (vals ++ shadow).length ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv entry ∧ xreg 29 t = xreg 29 entry ∧
-      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal entry reg) ∧
+      (∀ reg ∈ calleeSaved, slotVal t reg = slotVal entry reg) ∧
       (∀ addr, ¬ r.frameMask entry K G addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
       world.program = r.bin.program base ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
