@@ -709,15 +709,15 @@ theorem NativeCheckedBody.checked_block_brif {F Rd : BitVec 64 → Prop}
     (hinitBound : 0 < n → NativeRegsBelow
       (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
       (r 0).before.nextVreg (s 0).frame.regs)
-    (hnextBound : ∀ j, j + 1 < n → nativeNextBoundB body (r j) (r (j + 1)) = true)
+    (hbounds : nativeBodyBoundsB body = true)
     {b : Clif.Block} {vb : VBlock} {yes no : Clif.BlockCall} {cond : Nat}
     {v : Clif.Val} {s' : Clif.State}
     (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
     (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
       vb.insts.size - 1)
     (hstatic : nativeBrifB body bi = true) (ht : b.term = .brif cond yes no)
-    (hf : (s n).frame.func = f) (hend : (s n).frame.body = [])
-    (hterm : (s n).frame.term = b.term)
+    (hf0 : (s 0).frame.func = f) (hlen : (s 0).frame.body.length = n)
+    (ht0 : (s 0).frame.term = b.term)
     (hc : (s n).frame.get cond = .ok v) (hty : body.ctx.valueType? cond = some (CTy.ofClif v.ty))
     (hstep : Clif.step env p (s n) = .next s')
     (ρ : Nat → CV) (w : Arm.ArmState)
@@ -729,10 +729,13 @@ theorem NativeCheckedBody.checked_block_brif {F Rd : BitVec 64 → Prop}
       (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
       ValsHeld s'.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
       MR s'.frame.slots s'.mem w' := by
-  obtain ⟨hcheck, ti, t, vt, hidx, htgt, hvt, hroute⟩ := nativeBrifB_frame hb hv ht hstatic hty hf
+  obtain ⟨hend, hf, hterm⟩ := nativeTrace_term hready hr htrace hlen
+  obtain ⟨hcheck, ti, t, vt, hidx, htgt, hvt, hroute⟩ :=
+    nativeBrifB_frame hb hv ht hstatic hty (hf.trans hf0)
   obtain ⟨ρ', w', hs, hh, hw⟩ :=
     body.source_block_brif hbase hdsem hMR hctx hMRo bi ti start n entry s r hr hblock hentry
-      hready htrace hinitBound hnextBound hv hvt hexit hend (hterm.trans ht) hc hstep
+      hready htrace hinitBound (nativeBodyBoundsB_sequence hbounds hr hblock)
+      hv hvt hexit hend (hterm.trans (ht0.trans ht)) hc hstep
       htgt hcheck hroute ρ w hheld hm
   exact ⟨ti, ρ', w', hidx, hs, hh, hw⟩
 
@@ -823,8 +826,8 @@ theorem NativeCheckedBody.checked_block_jump {F Rd : BitVec 64 → Prop}
     (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
       vb.insts.size - 1)
     (hstatic : nativeJumpBlockB body bi = true) (ht : b.term = .jump call)
-    (hf : (s n).frame.func = f) (hend : (s n).frame.body = [])
-    (hterm : (s n).frame.term = b.term) (hstep : Clif.step env p (s n) = .next s')
+    (hf0 : (s 0).frame.func = f) (hlen : (s 0).frame.body.length = n)
+    (ht0 : (s 0).frame.term = b.term) (hstep : Clif.step env p (s n) = .next s')
     (ρ : Nat → CV) (w : Arm.ArmState)
     (hheld : ValsHeld (s 0).frame
       (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
@@ -834,13 +837,14 @@ theorem NativeCheckedBody.checked_block_jump {F Rd : BitVec 64 → Prop}
         (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
       ValsHeld s'.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
       MR s'.frame.slots s'.mem w' := by
+  obtain ⟨hend, hf, hterm⟩ := nativeTrace_term hready hr htrace hlen
   obtain ⟨ti, target, vt, hidx, htarget, hvt, hj, ha⟩ := nativeJumpBlockB_sound hb ht hstatic
   have htgt : (s n).frame.func.block? call.block = some target :=
-    hf ▸ nativeBlock_lookup hidx htarget
+    (hf.trans hf0) ▸ nativeBlock_lookup hidx htarget
   obtain ⟨ρ', w', hs, hh, hm'⟩ :=
     body.source_block_jump hbase hdsem hMR hctx hMRo bi ti start n entry s r hr hblock hentry
       hready htrace hinitBound (nativeBodyBoundsB_sequence hbounds hr hblock)
-      hb htarget ht hv hvt hexit hj ha hend (hterm.trans ht) hstep htgt ρ w hheld hm
+      hb htarget ht hv hvt hexit hj ha hend (hterm.trans (ht0.trans ht)) hstep htgt ρ w hheld hm
   exact ⟨ti, ρ', w', hidx, hs, hh, hm'⟩
 
 end E2E

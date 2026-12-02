@@ -412,20 +412,16 @@ structure NativeSourceStep {f : Clif.Function} (body : NativeCheckedBody f)
   dfg : DFGCons body.ctx s.frame
   readable : InitIn Rd s.mem
 
-/-- Propagate the resolved-register bound across a successful CLIF statement.
-Only the new result destinations need checking; old values keep their bound. -/
-theorem NativeSourceStep.regsBelow {f : Clif.Function} {body : NativeCheckedBody f}
+/-- A checked non-call statement changes only the register file, remaining
+body, and memory. This exposes the source transition without re-running it. -/
+theorem NativeSourceStep.transition {f : Clif.Function} {body : NativeCheckedBody f}
     {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
     {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
     (h : NativeSourceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
-    (hr : body.state.receipts[i]? = some r)
-    {lo hi : Nat} (hle : lo ≤ hi) :
-    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
-    NativeRegsBelow gn lo s.frame.regs →
-    (∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
-      stmt.results.all (fun x => decide (gn x < hi)) = true) →
-    NativeRegsBelow gn hi t.frame.regs := by
-  intro gn hbelow hnew
+    (hr : body.state.receipts[i]? = some r) :
+    ∃ stmt rest vals regs mem, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) ∧
+      s.frame.body = stmt :: rest ∧ s.frame.regs.setMany stmt.results vals = some regs ∧
+      t = { s with frame := { s.frame with regs, body := rest }, mem } := by
   obtain ⟨stmt, rest, hs, hb⟩ := h.source
   obtain ⟨_, _, _, hnc, _, _, _⟩ :=
     nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
@@ -446,8 +442,53 @@ theorem NativeSourceStep.regsBelow {f : Clif.Function} {body : NativeCheckedBody
     split at hstep
     · rename_i regs hset
       cases hstep
-      exact hbelow.setMany hle hset (hnew stmt hs)
+      exact ⟨stmt, rest, vals, regs, cm, hs, hb, hset, rfl⟩
     · cases hstep
+
+/-- Propagate the resolved-register bound across a successful CLIF statement.
+Only the new result destinations need checking; old values keep their bound. -/
+theorem NativeSourceStep.regsBelow {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
+    (h : NativeSourceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (hr : body.state.receipts[i]? = some r)
+    {lo hi : Nat} (hle : lo ≤ hi) :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    NativeRegsBelow gn lo s.frame.regs →
+    (∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      stmt.results.all (fun x => decide (gn x < hi)) = true) →
+    NativeRegsBelow gn hi t.frame.regs := by
+  intro gn hbelow hnew
+  obtain ⟨stmt, _, _, _, _, hs, _, hset, rfl⟩ := h.transition hready hr
+  exact hbelow.setMany hle hset (hnew stmt hs)
+
+/-- A complete statement trace leaves the original terminator ready to run. -/
+theorem nativeTrace_term {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {start n bi : Nat} {r : Nat → LowerStmtReceipt} {s : Nat → Clif.State}
+    (hready : nativeBodyReadyB body = true)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hlen : (s 0).frame.body.length = n) :
+    (s n).frame.body = [] ∧ (s n).frame.func = (s 0).frame.func ∧
+      (s n).frame.term = (s 0).frame.term := by
+  have aux : ∀ j ≤ n, (s j).frame.body.length + j = n ∧
+      (s j).frame.func = (s 0).frame.func ∧ (s j).frame.term = (s 0).frame.term := by
+    intro j
+    induction j with
+    | zero => simp [hlen]
+    | succ j ih =>
+      intro hj
+      have hj' : j < n := by omega
+      obtain ⟨hl, hf, ht⟩ := ih (by omega)
+      obtain ⟨stmt, rest, regs, vals, mem, _, hbody, _, hs⟩ :=
+        (htrace j hj').transition hready (hr j hj')
+      rw [hbody] at hl
+      change rest.length + 1 + j = n at hl
+      exact ⟨by rw [hs]; change rest.length + (j + 1) = n; omega,
+        by simpa [hs] using hf, by simpa [hs] using ht⟩
+  obtain ⟨hl, hf, ht⟩ := aux n (Nat.le_refl n)
+  exact ⟨List.length_eq_zero_iff.mp (by omega), hf, ht⟩
 
 /-- Check that the next statement's fresh range cannot clobber any
 previous result. Only the current result destinations need inspection. -/
