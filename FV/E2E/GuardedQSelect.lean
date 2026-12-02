@@ -148,4 +148,20 @@ theorem os_nativeQSem_select {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : En
       (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) c) :=
   os_withQSelect F ctx env base d n m c
 
+/-- The direct 64-bit nonzero condition does not require scalar-only
+context invariants. This is the emitted condition for a plain i64 input. -/
+theorem nativeNotZero64_cond {F : BitVec 64 → Prop} {isem : Sem} {ctx : Ctx}
+    {st : LState} {x : Nat} (ht : ctx.valueType? x = some (.int 64))
+    (hx : x < st.nextVreg) :
+    CondCode F isem ctx st st (.data 123 1 [.reg (.vreg x .int), .data 93 1 []])
+      (fun fr b => ∃ v, fr.regs x = some v ∧ b = Clif.Sem.truthy v.bits) := by
+  refine CondCode.notZero (ms := []) (i := 1) (sz := .size64) rfl (Frag.nil _) hx ?_
+  rintro fr ρ b hh hdf ⟨v, hv, rfl⟩
+  refine ⟨UsesLo.nil _ _, .inr (by simp [hv]), fun w => Runs.nil ?_⟩
+  have hty := vholds_ty hdf ht hv
+  obtain ⟨vty, vb⟩ := v
+  cases vty <;> simp [CTy.ofClif] at hty
+  rw [opnd64_vholds (hh x _ hv)]
+  rfl
+
 end E2E
