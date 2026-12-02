@@ -2,6 +2,8 @@ import FV.E2E.Statement
 import FV.E2E.ExecWords
 import FV.Backend.Proof.NativeQABI
 import FV.E2E.GuardedVecMem
+import FV.Backend.Proof.NativeQContext
+import FV.Backend.Proof.IselCmpRun
 
 namespace E2E
 
@@ -654,5 +656,35 @@ theorem nativeStackSchedule_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base 
       exact ⟨ho, ha, hr q v hm, rfl⟩)
   exact ⟨w', hw', fun q v hm => (hrow q v hm).2.2, by
     simpa only [List.map_map, List.foldl_map, Function.comp_def] using hs⟩
+
+/-- Combine ABI register seeding and mixed stack loads on the actual checked
+VCode entry prefix, not on a separate instruction list. -/
+theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    {f : Clif.Function} {lctx : Ctx} {rename : Reg → Reg} {vc : VCode}
+    {args : List Clif.Val} {locs : List ArgLoc} {area : Nat}
+    (dests : List Nat) (pins : List (Reg × Reg)) (ρ ρ₀ : Nat → CV) (w : Arm.ArmState)
+    (h : NativeQArgsAtEntry F f.sig args w)
+    (hl : sigArgLocsWithQMem true f.sig = .ok (locs, area))
+    (ht : ∀ v ∈ args, nativeQValTyOk v.ty = true)
+    (hr : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hseed : seqRun (withQMem F Rd ctx base) [.args pins] ρ w = some (.fall ρ₀ w))
+    (hcheck : nativeQEntryCheck f lctx rename vc = true)
+    (hp : nativeQEntryPrefix f lctx rename =
+      .ok (.args pins :: (nativeStackSchedule dests locs args).map (·.1.inst)))
+    (hbody : 1 + (nativeStackSchedule dests locs args).length <
+      (vc.blocks[0]?.map (·.insts.size)).getD 0) :
+    let rows := nativeStackSchedule dests locs args
+    let regs := rows.foldl (fun file (q, _) => upd file q.dst (q.payload w)) ρ₀
+    ∃ w', SameWorld F w' w ∧
+      Star (VStep vc (withQMem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
+        (.run ⟨0, 1 + rows.length, regs, w'⟩) := by
+  obtain ⟨w', hw, _, hstack⟩ := nativeStackSchedule_run (Rd := Rd) hM hFP dests ρ₀ w h hl ht hr
+  have hrun := seqRun_append_fall' _ hseed hstack
+  exact ⟨w', hw, by
+    simpa [Nat.add_comm] using
+      nativeQEntryCheck_steps hcheck hp (by simpa [Nat.add_comm] using hbody) hrun⟩
 
 end E2E
