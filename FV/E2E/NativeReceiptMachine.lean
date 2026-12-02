@@ -1,5 +1,8 @@
 import FV.E2E.NativeReceiptRun
 import FV.E2E.NativeQDispatch
+import FV.Backend.Proof.RefinesCSem
+import FV.E2E.RegLevelDriverSem
+import FV.E2E.GuardedFP
 
 namespace E2E
 
@@ -20,9 +23,9 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
     (hbe : BodyEntryW R.F R.vc.EntryArg R.af R.s0 w₀)
     {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
     {syms : String → Option Nat} (body : NativeCheckedBody f)
-    (hbase : Refines R.F R.sem) (hdsem : Driver.DriverSem R.sem) (hMR : MRStable R.F MR)
-    (hM : MemRefines R.F R.ctx.slotBase syms R.sem)
-    (hFP : MemRefinesFP (fun _ => True) R.F R.ctx.slotBase R.sem)
+    (hgv : R.gv = fun _ _ => False)
+    (hsym : ∀ sym b, syms sym = some b → R.X.sym sym 0 = BitVec.ofNat 64 b)
+    (hMR : MRStable R.F MR)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk R.F R.ctx.slotBase syms f MR)
     (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
     (hp : Driver.prepCheck body.vcode R.vc = true) (ha : AllocChecked R.vc R.rf)
@@ -59,6 +62,15 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
         ∃ r pin, retPins[i]? = some (r, pin) ∧ VHolds v (regVal t pin) := by
+  have hsem : R.sem = csem R.F R.ctx R.X := by
+    unfold RL.sem
+    rw [hgv, csemV_bot]
+  have hbase : Refines R.F R.sem := hsem.symm ▸ refines_csem R.F R.ctx R.X
+  have hdsem : Driver.DriverSem R.sem := hsem.symm ▸ driverSem_csem R.F R.ctx R.X
+  have hM : MemRefines R.F R.ctx.slotBase syms R.sem :=
+    hsem.symm ▸ memRefines_csem R.F R.ctx R.X rfl hsym
+  have hFP : MemRefinesFP (fun _ => True) R.F R.ctx.slotBase R.sem :=
+    hsem.symm ▸ memRefinesFP_csem (fun _ => True) R.F R.ctx R.X rfl
   let post := fun (outs : List CV) (world : Arm.ArmState) =>
     ∃ (shadow : List Clif.Val) (final : Clif.State),
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
