@@ -225,13 +225,13 @@ set_option maxHeartbeats 4000000 in
 /-- **`realizes_allCWSF` for the guarded value semantics** (module doc): besides the value step's
 target `c''`, the `RL.semGS` step `d₀` the segment realises (shape-equal to `c''`, the same
 segment length). -/
-theorem realizes_value_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+theorem realizes_value_allCWSFQSelect {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
     (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
     (hT : R.vc.hasTryCall = true →
       CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
     (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
-    (hcov : FormsCovered R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    (hcov : FormsCoveredQSelect R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
     {c c' : MConf CV Arm.ArmState} (hq : QWA R s j ps1 T c) (hP : P s)
     (hG : MStep R.vc (R.valueSemGS Ok) ckeep R.rf c c') :
     ∃ n c'' d₀, MStep R.vc (R.valueSemGS Ok) ckeep R.rf c c'' ∧
@@ -246,7 +246,7 @@ theorem realizes_value_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
   cases hG with
   | move =>
     obtain ⟨n, c'', hm, hsh, hq', ht, hcnt, hs, hf⟩ :=
-      realizes_allCWSF hR Ok hC hT hTls hcov hq hP MStep.move
+      realizes_allCWSFQSelect hR Ok hC hT hTls hcov hq hP MStep.move
     cases hm with
     | move => exact ⟨n, _, _, MStep.move, MStep.move, ⟨rfl, rfl⟩, hsh, hq', ht, hcnt, hs, hs, hf⟩
   | @op b k allocs its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hl hho hcl hn =>
@@ -278,7 +278,7 @@ theorem realizes_value_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
               ((((ops.zip allocs).toList.filter (·.1.isDef)).zip outs').filter (·.1.1.isLate)), wc⟩) :=
           MStep.op hb hi hop hsz hsem hl hho hcl (MNext.next hk)
         obtain ⟨n, c'', hactual, -, hq', ht, hcnt, hs', hf⟩ :=
-          realizes_allCWSF hR Ok hC hT hTls hcov (.inl ⟨hqw, hA⟩) hP hold
+          realizes_allCWSFQSelect hR Ok hC hT hTls hcov (.inl ⟨hqw, hA⟩) hP hold
         cases hactual with
         | @op _ _ _ _ _ _ vb' i' ops' os os' ww ct m3 cc hb' hi' hop' hsz' hsem' hl' hho' hcl' hn' =>
           rw [hb] at hb'; cases hb'
@@ -302,7 +302,7 @@ theorem realizes_value_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
         simp only [RL.valueSemGS, valueSemVGS_nspec hnsp] at this
         exact this
       obtain ⟨n, c'', hactual, hsh, hq', ht, hcnt, hs', hf⟩ :=
-        realizes_allCWSF hR Ok hC hT hTls hcov hq hP (MStep.op hb hi hop hsz hsG hl hho hcl hn)
+        realizes_allCWSFQSelect hR Ok hC hT hTls hcov hq hP (MStep.op hb hi hop hsz hsG hl hho hcl hn)
       cases hactual with
       | @op _ _ _ _ _ _ vb' i' ops' os os' ww ct m3 cc hb' hi' hop' hsz' hsem' hl' hho' hcl' hn' =>
         rw [hb] at hb'; cases hb'
@@ -312,5 +312,26 @@ theorem realizes_value_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
             hl' hho' hcl' hn'
         exact ⟨n, _, _, hnew, MStep.op hb hi hop' hsz' hsem' hl' hho' hcl' hn',
           MConf.shapeEq_rfl _, hsh, hq', ht, hcnt, hs', hs', hf⟩
+
+theorem realizes_value_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCovered R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    {c c' : MConf CV Arm.ArmState} (hq : QWA R s j ps1 T c) (hP : P s)
+    (hG : MStep R.vc (R.valueSemGS Ok) ckeep R.rf c c') :
+    ∃ n c'' d₀, MStep R.vc (R.valueSemGS Ok) ckeep R.rf c c'' ∧
+      MStep R.vc (R.semGS Ok) ckeep R.rf c d₀ ∧ MConf.ShapeEq d₀ c'' ∧
+      MConf.ShapeEq c'' c' ∧
+      QWA R (iterN R.step n s) (R.nextW j ps1 T c c'' (Arm.r .PC (iterN R.step n s))).1
+        (R.nextW j ps1 T c c'' (Arm.r .PC (iterN R.step n s))).2.1
+        (R.nextW j ps1 T c c'' (Arm.r .PC (iterN R.step n s))).2.2 c'' ∧
+      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) ∧
+      countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps1 T c c'' s n ∧
+      R.SegLenA j ps1 T c d₀ s n ∧ R.FRFree s n :=
+  realizes_value_allCWSFQSelect hR Ok hC hT hTls
+    (fun b vb k i hb hi => (hcov b vb k i hb hi).imp_right (Or.imp_right Or.inl)) hq hP hG
 
 end Backend.Proof
