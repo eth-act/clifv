@@ -2,6 +2,7 @@ import FV.Backend.Proof.NativeQSelect
 import FV.E2E.RegLevelMachine
 import FV.E2E.RegLevelGoodX
 import FV.E2E.RegLevelOp
+import FV.E2E.RegLevelOpNA
 
 namespace Backend.Proof
 
@@ -205,7 +206,7 @@ theorem RL.goodX_qSelect_line {R : RL} (hR : R.Wf) {u : Arm.ArmState}
 
 /-- Every executed state before the continuation of the four-line diamond is
 safe. The untaken path includes the skip branch; the taken path does not. -/
-theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
+theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : Arm.ArmState}
     {j d n m : Nat} {cond : Cond}
     (ha : R.L[j]? = some (.ins (.bcondRel cond 12)))
     (hb : R.L[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))))
@@ -216,7 +217,10 @@ theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
     (hsp : spOf s = R.spB) (hd : d ≤ 31) (hm : m ≤ 31)
     (hend : Arm.read_pc (iterN R.step (if Arm.ConditionHolds cond.bits s then 2 else 3) s) =
       R.pcOf (j + 4)) :
-    ∀ i < (if Arm.ConditionHolds cond.bits s then 2 else 3), R.GoodX (iterN R.step i s) := by
+    ∀ i < (if Arm.ConditionHolds cond.bits s then 2 else 3),
+      R.GoodXNY Y (iterN R.step i s) ∧
+      (0 < i → ∃ jj x t, j < jj ∧ jj < j + 4 ∧ R.L[jj]? = some (.ins x t) ∧
+        Arm.r .PC (iterN R.step i s) = R.pcOf jj) := by
   have off {k : Nat} {x : Insn} (h : R.L[k]? = some (.ins x)) :
       R.pcOf (k + 1) = R.pcOf k + 4 := by
     simp only [RL.pcOf, lineOffset_succ _ _ _ h, Line.size, BitVec.ofNat_add, BitVec.add_assoc]
@@ -238,6 +242,10 @@ theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
       spOf (Arm.w .PC p u) = spOf u := by
     simp [Arm.w_program, spOf, Arm.r_of_w_different]
   have fg {u : Arm.ArmState} (h : spOf u = R.spB) : R.Good u := Or.inr h
+  have safe {u : Arm.ArmState} {a : Nat} {x : Insn} (hl : R.L[a]? = some (.ins x))
+      (hp : Arm.r .PC u = R.pcOf a) (hh : x.hooked = false) (hr : x.loads = false)
+      (hg : R.GoodX u) : R.GoodXNY Y u :=
+    ⟨⟨hg, RL.noCallAt_of_line hR hl hp hh⟩, RL.readsIn_noLoad hR hl hp hr⟩
   intro i hi
   by_cases ht : Arm.ConditionHolds cond.bits s
   · simp only [ht, ite_true] at sa hend hi
@@ -246,9 +254,11 @@ theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
     have ⟨hp, he', hs⟩ := pe s (Arm.read_pc s + 12)
     have his : i = 0 ∨ i = 1 := by omega
     rcases his with rfl | rfl
-    · exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+    · refine ⟨safe ha hpc rfl rfl ?_, fun hi => absurd hi (by omega)⟩
+      exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
         (by simp) (by simp) ha hc hpc h1 (fg hsp) herr hprog
-    · change R.GoodX (R.step s)
+    · change R.GoodXNY Y (R.step s) ∧ _
+      refine ⟨safe he h1 rfl rfl ?_, fun _ => ⟨j + 3, _, _, by omega, by omega, he, h1⟩⟩
       exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
         (by simp) (by simp) he he h1 hend
         (fg (by rw [sa, hs, hsp])) (by rw [sa, he', herr]) (by rw [sa, hp, hprog])
@@ -269,11 +279,14 @@ theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
       rfl
     have his : i = 0 ∨ i = 1 ∨ i = 2 := by omega
     rcases his with rfl | rfl | rfl
-    · exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+    · refine ⟨safe ha hpc rfl rfl ?_, fun hi => absurd hi (by omega)⟩
+      exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
         (by simp) (by simp) ha ha hpc h1 (fg hsp) herr hprog
-    · exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+    · refine ⟨safe hb h1 rfl rfl ?_, fun _ => ⟨j + 1, _, _, by omega, by omega, hb, h1⟩⟩
+      exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
         (by simp) (by simp) hb hb h1 h2 (fg hs1) he1 hp1
-    · apply R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+    · refine ⟨safe hc h2 rfl rfl ?_, fun _ => ⟨j + 2, _, _, by omega, by omega, hc, h2⟩⟩
+      apply R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
         (by simp) (by simp) hc he h2 hend
       · apply fg
         simpa [iterN, sb, spOf, Arm.r_of_w_different] using hs1
@@ -281,9 +294,9 @@ theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
       · simpa [iterN, sb, Arm.w_program] using hp1
 
 /-- The emitted select diamond meets the register-level instruction-run interface. -/
-theorem runsAs_qSelect {R : RL} (hR : R.Wf) (d n m : Nat) (cond : Cond)
+theorem runsAsNA_qSelect {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} (d n m : Nat) (cond : Cond)
     (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) :
-    RunsAs R (fun env _ => execQSelect env d n m cond) (.vecCSel (.v d) (.v n) (.v m) cond)
+    RunsAsNA R Y (fun env _ => execQSelect env d n m cond) (.vecCSel (.v d) (.v n) (.v m) cond)
       [.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b .skip),
         .ins (.fpuMove128 (.v d) (.v n))] (fun _ => True) := by
   intro j T s store w t hdrop hst hpc _ hex
@@ -296,24 +309,26 @@ theorem runsAs_qSelect {R : RL} (hR : R.Wf) (d n m : Nat) (cond : Cond)
     hR.layout hR.lm hR.fit hst.prog hpc hst.err hd hn hm emit drop'
   have eq : iterN R.step (if Arm.ConditionHolds cond.bits s then 2 else 3) s = t :=
     Option.some.inj (he.symm.trans hex)
-  refine ⟨_, eq, ?_, ?_⟩
+  have htrace := R.goodX_qSelect_trace hR (Y := Y) (j := j) (d := d) (n := n) (m := m)
+    (s := s)
+    (by have e := congrArg (·[0]?) hdrop; simpa [List.getElem?_drop] using e)
+    (by have e := congrArg (·[1]?) hdrop; simpa [List.getElem?_drop] using e)
+    (by have e := congrArg (·[2]?) hdrop; simpa [List.getElem?_drop] using e)
+    (by have e := congrArg (·[3]?) hdrop; simpa [List.getElem?_drop] using e)
+    hpc hst.prog hst.err hst.sp hd hm hc
+  refine ⟨_, eq, ?_, fun i hi => (htrace i hi).1, fun i h0 hi => (htrace i hi).2 h0, ?_⟩
   · rw [← eq]; exact hc
-  · apply R.goodX_qSelect_trace hR (j := j) (d := d) (n := n) (m := m)
-    · have e := congrArg (·[0]?) hdrop
-      simpa [List.getElem?_drop] using e
-    · have e := congrArg (·[1]?) hdrop
-      simpa [List.getElem?_drop] using e
-    · have e := congrArg (·[2]?) hdrop
-      simpa [List.getElem?_drop] using e
-    · have e := congrArg (·[3]?) hdrop
-      simpa [List.getElem?_drop] using e
-    · exact hpc
-    · exact hst.prog
-    · exact hst.err
-    · exact hst.sp
-    · exact hd
-    · exact hm
-    · exact hc
+  · split <;> simp
+
+theorem runsAs_qSelect {R : RL} (hR : R.Wf) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) :
+    RunsAs R (fun env _ => execQSelect env d n m cond) (.vecCSel (.v d) (.v n) (.v m) cond)
+      [.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b .skip),
+        .ins (.fpuMove128 (.v d) (.v n))] (fun _ => True) := by
+  intro j T s store w t hdrop hst hpc hpre hex
+  obtain ⟨steps, he, hn, hg, _, _⟩ :=
+    runsAsNA_qSelect hR (Y := fun _ => True) d n m cond hd hn hm j T s store w t hdrop hst hpc hpre hex
+  exact ⟨steps, he, hn, fun i hi => (hg i hi).1.1⟩
 
 /-- Realize an allocated virtual Q-select and reestablish the register-level
 simulation relation at the next operation. -/
