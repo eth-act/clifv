@@ -290,6 +290,7 @@ private theorem nativeCallRows_pins (locs : List ArgLoc) (args : List Clif.Val)
 entry relation at the state used by the native linked interpreter. -/
 theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Clif.Val}
     {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState} {area : Nat}
+    {ids bytes : List Nat} {ρ : Nat → CV}
     (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
     (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
     (hsret : (sig.params.filter (·.purpose == .sret)).length ≤ 1)
@@ -298,13 +299,23 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
       rows.length = uses.length ∧ ∀ (i : Nat) (r : Reg) (v : Clif.Val) (u : CV),
         rows[i]? = some (r, v) → uses[i]? = some u →
         VHolds v u ∧ (∀ n, r = Reg.x n → v.ty.width ≤ 64))
-    (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args →
-      StackArgAt v off w ∧ ∀ k < v.ty.bytes, ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
+    (hb : sig.params.mapM nativeQArgBytes = .ok bytes)
+    (hbytesEq : bytes = args.map (fun v => v.ty.bytes))
+    (hids : ids.length = args.length) (hfit : (spv w).toNat + area ≤ 2 ^ 64)
+    (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
+      VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
+    (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
+      Arm.read_mem_bytes e.2.2 (spv w + BitVec.ofNat 64 e.1) w = (ρ e.2.1).setWidth (e.2.2 * 8))
+    (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args → ∀ k < v.ty.bytes,
+      ¬ CodeAddr w (spv w + BitVec.ofNat 64 (off + k)) ∧
+      ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
     NativeQArgsIn sig args (nativeCanon L locs uses w) := by
-  obtain ⟨bytes, ls, a, hbytes, ha, hlen, hblen, _, _, hlocs⟩ :=
+  obtain ⟨bs, ls, a, hbytes, ha, hlen, hblen, _, hslots, hlocs⟩ :=
     nativeQStackLayoutB_sound (nativeQStackLayoutB_complete hl)
   obtain ⟨hls, harea⟩ := Prod.mk.inj (Except.ok.inj (ha.symm.trans hl))
   subst ls a
+  have hbe := Except.ok.inj (hbytes.symm.trans hb)
+  subst bs
   have hplace : paramLocs sig.params bytes = .ok (locs, area) := by
     simp only [sigArgLocsWithQMem, ite_true, hbytes, bind, Except.bind, nativeQParamLocs] at hl
     cases h : paramLocs sig.params bytes with
@@ -338,7 +349,10 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     have hx := hpin _ h
     simp [nativeQArgLocB] at hx
   apply nativeQArgsIn_of_call_rows hl ht hlen' _
-    (fun off v hm => nativeCanon_stackArgAt hp hsp (hstack off v hm).1 (hstack off v hm).2)
+    (fun off v hm => nativeCanon_stackArgAt hp hsp
+      (nativeStackArgs_of_outgoing_reads hids hbytesEq hslots hfit hvals
+        (fun off v hm k hk => (hstack off v hm k hk).1) hreads off v hm)
+      (fun k hk => (hstack off v hm k hk).2))
   let rows := (locs.zip args).filterMap fun (loc, v) =>
     match loc with | .reg r => some (r, v) | .stack _ => none
   change AllHold (rows.map Prod.snd) (rows.map fun p => regVal (nativeCanon L locs uses w) p.1)

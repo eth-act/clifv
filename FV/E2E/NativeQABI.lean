@@ -564,20 +564,14 @@ theorem nativeQArgsIn_of_call_rows {sig : Clif.Signature} {args : List Clif.Val}
     · simp only [List.getElem?_map, hi, Option.map_some]
   | stack off => exact hstack off v hm
 
-/-- Interpret the symbolic outgoing store image as the callee's ABI input.
-The argument IDs, byte widths and source values must agree at the same
-indices; the checked layout supplies each slot's bounds. -/
-theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif.Val}
+/-- Interpret each stack row of the symbolic outgoing store image as the
+corresponding typed ABI argument, independently of register placement. -/
+theorem nativeStackArgs_of_outgoing_reads {args : List Clif.Val}
     {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat} {ids bytes : List Nat} {ρ : Nat → CV}
-    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
-    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
-    (hlen : locs.length = args.length) (hids : ids.length = args.length)
+    (hids : ids.length = args.length)
     (hbytes : bytes = args.map (fun v => v.ty.bytes))
     (hplace : slotsOk (stackSlots locs bytes) 0 area = true)
     (hfit : (spv s).toNat + area ≤ 2 ^ 64)
-    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
-        match loc with | .reg r => some (r, v) | .stack _ => none
-      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
     (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
       VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
     (hcode : ∀ off v, (.stack off, v) ∈ locs.zip args →
@@ -585,8 +579,7 @@ theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif
     (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
       Arm.read_mem_bytes e.2.2 (spv s + BitVec.ofNat 64 e.1) s =
         (ρ e.2.1).setWidth (e.2.2 * 8)) :
-    NativeQArgsIn sig args s := by
-  apply nativeQArgsIn_of_call_rows hl ht hlen huses
+    ∀ off v, (.stack off, v) ∈ locs.zip args → StackArgAt v off s := by
   intro off v hm
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
   obtain ⟨hlo, hv⟩ := List.getElem?_zip_eq_some.mp hi
@@ -606,6 +599,30 @@ theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif
   refine ⟨by omega, hcode off v hm, ?_⟩
   rw [hreads _ hrow, BitVec.setWidth_setWidth_of_le _ hwidth]
   exact hval
+
+/-- Interpret the symbolic outgoing store image and register rows as the
+callee's complete native ABI input. -/
+theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif.Val}
+    {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat} {ids bytes : List Nat} {ρ : Nat → CV}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hlen : locs.length = args.length) (hids : ids.length = args.length)
+    (hbytes : bytes = args.map (fun v => v.ty.bytes))
+    (hplace : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hfit : (spv s).toNat + area ≤ 2 ^ 64)
+    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
+    (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
+      VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
+    (hcode : ∀ off v, (.stack off, v) ∈ locs.zip args →
+      ∀ k < v.ty.bytes, ¬ CodeAddr s (spv s + BitVec.ofNat 64 (off + k)))
+    (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
+      Arm.read_mem_bytes e.2.2 (spv s + BitVec.ofNat 64 e.1) s =
+        (ρ e.2.1).setWidth (e.2.2 * 8)) :
+    NativeQArgsIn sig args s :=
+  nativeQArgsIn_of_call_rows hl ht hlen huses
+    (nativeStackArgs_of_outgoing_reads hids hbytes hplace hfit hvals hcode hreads)
 
 /-- The entry-state effect of a direct or indirect call preserves every argument
 in a checked native signature, including full V registers and all stack bytes. -/
