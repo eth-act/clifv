@@ -602,6 +602,49 @@ theorem externCtor_native_gen_call_args {ctx : Ctx} {s : Clif.Signature}
   simp only [hb, foldl_nativeArgStores]
   simp
 
+/-- Invert a successful native argument constructor in a lowering receipt:
+its argument pins and stores come from the same checked ABI rows. -/
+theorem externCtor_native_gen_call_args_inv {ctx : Ctx} {s : Clif.Signature}
+    {rss : List (List Reg)} {st st' : LState} {v : V}
+    (h : externCtor ctx T.gen_call_args [.op (.sig s), .regsVec rss] st true = .ok (v, st')) :
+    ∃ locs area regs bytes,
+      sigArgLocsWithQMem true s = .ok (locs, area) ∧
+      rss.mapM (fun | [r] => some r | _ => none) = some regs ∧
+      s.params.mapM nativeQArgBytes = .ok bytes ∧
+      v = .op (.callArgs (argRegPairs ((locs.zip regs).zip bytes))) ∧
+      st' = { st with emitted := st.emitted ++ (nativeArgStores ((locs.zip regs).zip bytes)).toArray } := by
+  have hraw := h
+  change (match sigArgLocsWithQMem true s, rss.mapM (fun | [r] => some r | _ => none) with
+    | .ok (ls, _), some rs =>
+      let bs := match s.params.mapM nativeQArgBytes with | .ok b => b | _ => []
+      let r : Array (Reg × Reg) × LState := ((ls.zip rs).zip bs).foldl (init := (#[], st))
+        fun (a, q) ((loc, reg), b) => match loc with
+          | ArgLoc.reg p => (a.push (reg, p), q)
+          | ArgLoc.stack off =>
+            (a, q.emit (if true && b == 16 then .store .fpuStore128 reg (.spOffset off) trustedFlags
+              else stackArgStore reg b (.spOffset off)))
+      ExtResult.ok (V.op (.callArgs r.1.toList), r.2)
+    | .error e, _ => ExtResult.unmodeled s!"gen_call_args: {e}"
+    | _, none => ExtResult.unmodeled "gen_call_args: multi-register value") = _ at hraw
+  cases hl : sigArgLocsWithQMem true s with
+  | error msg =>
+    rw [hl] at hraw
+    cases hraw
+  | ok pair =>
+    obtain ⟨locs, area⟩ := pair
+    cases hr : rss.mapM (fun | [r] => some r | _ => none) with
+    | none =>
+      rw [hl, hr] at hraw
+      cases hraw
+    | some regs =>
+      cases hb : s.params.mapM nativeQArgBytes with
+      | error msg =>
+        simp [sigArgLocsWithQMem, hb, bind, Except.bind] at hl
+      | ok bytes =>
+        rw [externCtor_native_gen_call_args hl hr hb] at h
+        cases h
+        exact ⟨locs, area, regs, bytes, rfl, rfl, rfl, rfl, rfl⟩
+
 /-- The register-passed arguments of a call's (location, argument value, byte size) triples,
 with their argument registers. -/
 def regPairsOf (T : List ((ArgLoc × Nat) × Nat)) : List (Nat × Reg) :=
