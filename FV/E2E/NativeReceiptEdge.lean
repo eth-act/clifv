@@ -665,6 +665,15 @@ theorem nativeBrifArmB_target {ctx : Ctx} {vc : VCode} {a : Array (Option Nat)} 
     · simp [nativeDirectArmB, he] at hd
     · simp [nativeSplitEdgeB, he] at hc
 
+private theorem nativeBlock_lookup {f : Clif.Function} {id ti : Nat} {t : Clif.Block}
+    (hidx : Driver.blockIdx? f id = some ti) (htgt : f.blocks[ti]? = some t) :
+    f.block? id = some t := by
+  obtain ⟨hl, hp, hlt⟩ := List.findIdx?_eq_some_iff_getElem.mp hidx
+  have heq : f.blocks[ti] = t := Option.some.inj ((List.getElem?_eq_getElem hl).symm.trans htgt)
+  unfold Clif.Function.block?
+  rw [List.find?_eq_some_iff_getElem]
+  exact ⟨heq ▸ hp, ti, hl, heq, fun j hj => by simpa using hlt j hj⟩
+
 /-- A static conditional check supplies the exact final instruction and
 target for a source frame whose condition has the checked context type. -/
 theorem nativeBrifB_frame {f : Clif.Function} {body : NativeCheckedBody f} {bi cond : Nat}
@@ -682,13 +691,7 @@ theorem nativeBrifB_frame {f : Clif.Function} {body : NativeCheckedBody f} {bi c
         nativeBrifArmB body.ctx body.vcode a fuel call t bi (if truth then 0 else 1) ti = true := by
   obtain ⟨hcheck, ti, t, hidx, htgt, harm⟩ := nativeBrifB_sound hb hv ht h hty
   obtain ⟨vt, hvt⟩ := nativeBrifArmB_target harm
-  have hblock : f.block? (if Clif.Sem.truthy v.bits then yes else no).block = some t := by
-    obtain ⟨hl, hp, hlt⟩ := List.findIdx?_eq_some_iff_getElem.mp hidx
-    have heq : f.blocks[ti] = t := Option.some.inj ((List.getElem?_eq_getElem hl).symm.trans htgt)
-    unfold Clif.Function.block?
-    rw [List.find?_eq_some_iff_getElem]
-    exact ⟨heq ▸ hp, ti, hl, heq, fun j hj => by simpa using hlt j hj⟩
-  exact ⟨hcheck, ti, t, vt, hidx, hf ▸ hblock, hvt, harm⟩
+  exact ⟨hcheck, ti, t, vt, hidx, hf ▸ nativeBlock_lookup hidx htgt, hvt, harm⟩
 
 /-- From a static branch receipt and typed source trace, refine the complete
 block without a separate premise selecting the destination or edge shape. -/
@@ -799,5 +802,45 @@ theorem nativeTermsB_sound {f : Clif.Function} {body : NativeCheckedBody f}
   have hi := (List.getElem?_eq_some_iff.mp hb).1
   have ht := List.all_eq_true.mp h bi (List.mem_range.mpr hi)
   simpa only [nativeBlockTermB, hb] using ht
+
+/-- A checked jump block reaches the successor selected by the source label. -/
+theorem NativeCheckedBody.checked_block_jump {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (bi start n entry : Nat) (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hinitBound : 0 < n → NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      (r 0).before.nextVreg (s 0).frame.regs)
+    {b : Clif.Block} {vb : VBlock} {call : Clif.BlockCall} {s' : Clif.State}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
+      vb.insts.size - 1)
+    (hstatic : nativeJumpBlockB body bi = true) (ht : b.term = .jump call)
+    (hf : (s n).frame.func = f) (hend : (s n).frame.body = [])
+    (hterm : (s n).frame.term = b.term) (hstep : Clif.step env p (s n) = .next s')
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    ∃ ti ρ' w', Driver.blockIdx? f call.block = some ti ∧
+      Star (VStep body.vcode (nativeQSem F Rd fn base))
+        (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR s'.frame.slots s'.mem w' := by
+  obtain ⟨ti, target, vt, hidx, htarget, hvt, hj, ha⟩ := nativeJumpBlockB_sound hb ht hstatic
+  have htgt : (s n).frame.func.block? call.block = some target :=
+    hf ▸ nativeBlock_lookup hidx htarget
+  obtain ⟨ρ', w', hs, hh, hm'⟩ :=
+    body.source_block_jump hbase hdsem hMR hctx hMRo bi ti start n entry s r hr hblock hentry
+      hready htrace hinitBound (nativeBodyBoundsB_sequence hbounds hr hblock)
+      hb htarget ht hv hvt hexit hj ha hend (hterm.trans ht) hstep htgt ρ w hheld hm
+  exact ⟨ti, ρ', w', hidx, hs, hh, hm'⟩
 
 end E2E

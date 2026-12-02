@@ -492,6 +492,16 @@ theorem nativeBodyBoundsB_sound {f : Clif.Function} {body : NativeCheckedBody f}
   have ht := List.all_eq_true.mp h i hm
   simpa [hr, hn, hb] using ht
 
+theorem nativeBodyBoundsB_sequence {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeBodyBoundsB body = true) {start n bi : Nat} {r : Nat → LowerStmtReceipt}
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hb : ∀ j < n, (r j).block = bi) :
+    ∀ j, j + 1 < n → nativeNextBoundB body (r j) (r (j + 1)) = true := by
+  intro j hj
+  have hj' : j < n := by omega
+  exact nativeBodyBoundsB_sound h (hr j hj') (by simpa only [Nat.add_assoc] using hr (j + 1) hj)
+    ((hb j hj').trans (hb (j + 1) hj).symm)
+
 /-- Follow a successful CLIF statement prefix to the final receipt boundary,
 without imposing any condition on the block terminator. -/
 theorem NativeCheckedBody.source_prefix {F Rd : BitVec 64 → Prop}
