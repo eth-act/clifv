@@ -8,8 +8,8 @@ open Backend Backend.Proof
 set_option autoImplicit false
 
 /-- Simulation of a checked statement at its finalized offset, including
-publishing results through the actual global alias map. The selector-run
-premise ties semantic replay evidence to the recorded receipt. -/
+publishing results through the actual global alias map. Only the memory
+trace case needs selector provenance; select and bitcast check the code directly. -/
 theorem NativeCheckedBody.stmt_step {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
     {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
     {syms : String → Option Nat} (body : NativeCheckedBody f)
@@ -19,8 +19,8 @@ theorem NativeCheckedBody.stmt_step {F Rd : BitVec 64 → Prop} {fn : FnCtx} {ba
     (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, stmt))
     (hr : body.state.receipts[i]? = some r)
     (hvb : ValsBelow body.ctx r.before)
-    (hrun : runTerm body.ctx "lower" [.inst r.inst] r.before =
-      .ok (some (.regsVec r.results), r.after, r.trace))
+    (hrun : qMemTraceB body.ctx stmt.inst r.trace = true →
+      runTerm body.ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace))
     (hscope : qMemTraceB body.ctx stmt.inst r.trace = true ∨
       nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) = true ∨
       ∃ sh fl x, stmt.inst = .bitcast (.vec sh) fl x ∧
@@ -74,8 +74,8 @@ theorem NativeCheckedBody.stmt_source_step {F Rd : BitVec 64 → Prop} {fn : FnC
     {i bi : Nat} {stmt : Clif.Stmt} {r : LowerStmtReceipt}
     (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, stmt))
     (hr : body.state.receipts[i]? = some r) (hvb : ValsBelow body.ctx r.before)
-    (hrun : runTerm body.ctx "lower" [.inst r.inst] r.before =
-      .ok (some (.regsVec r.results), r.after, r.trace))
+    (hrun : qMemTraceB body.ctx stmt.inst r.trace = true →
+      runTerm body.ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace))
     (hscope : qMemTraceB body.ctx stmt.inst r.trace = true ∨
       nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) = true ∨
       ∃ sh fl x, stmt.inst = .bitcast (.vec sh) fl x ∧
@@ -262,6 +262,51 @@ theorem NativeCheckedBody.entry_return {F Rd : BitVec 64 → Prop} {fn : FnCtx} 
   obtain ⟨outs, w', hs, hm', hlen, hres⟩ := run ρ₁ w₁ hv₁ hm₁
   exact ⟨outs, w', hp.trans hs, hm', hlen, hres⟩
 
+/-- Recheck a memory receipt with the pinned selector. No other statement
+needs this check, because its code is validated directly. -/
+def nativeMemoryReplayB (ctx : Ctx) (r : LowerStmtReceipt) : Bool :=
+  match runTerm ctx "lower" [.inst r.inst] r.before with
+  | .ok (some (.regsVec rs), st, tr) =>
+    decide (rs = r.results) && decide (tr = r.trace) &&
+      decide (st.nextVreg = r.after.nextVreg) && decide (st.classes = r.after.classes) &&
+      decide (st.emitted = r.after.emitted) && decide (st.outgoing = r.after.outgoing)
+  | _ => false
+
+theorem nativeMemoryReplayB_sound {ctx : Ctx} {r : LowerStmtReceipt}
+    (h : nativeMemoryReplayB ctx r = true) :
+    runTerm ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace) := by
+  unfold nativeMemoryReplayB at h
+  split at h
+  · rename_i rs st tr hr
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    obtain ⟨⟨⟨⟨⟨hrs, htr⟩, hn⟩, hc⟩, he⟩, ho⟩ := h
+    have stateEq (a b : LState) (hn : a.nextVreg = b.nextVreg) (hc : a.classes = b.classes)
+        (he : a.emitted = b.emitted) (ho : a.outgoing = b.outgoing) : a = b := by
+      cases a
+      cases b
+      cases hn
+      cases hc
+      cases he
+      cases ho
+      rfl
+    exact hr.trans (congrArg Except.ok (Prod.ext (congrArg (some ∘ V.regsVec) hrs)
+      (Prod.ext (stateEq st r.after hn hc he ho) htr)))
+  · cases h
+
+private def nativeBitcastReceiptB (inst : Clif.Inst) (r : LowerStmtReceipt) : Bool :=
+  match inst with
+  | .bitcast (.vec _) fl x => nativeBitcastB fl x r.before r.after (.regsVec r.results)
+  | _ => false
+
+private theorem nativeBitcastReceiptB_sound {inst : Clif.Inst} {r : LowerStmtReceipt}
+    (h : nativeBitcastReceiptB inst r = true) :
+    ∃ sh fl x, inst = .bitcast (.vec sh) fl x ∧
+      nativeBitcastB fl x r.before r.after (.regsVec r.results) = true := by
+  unfold nativeBitcastReceiptB at h
+  split at h
+  · exact ⟨_, _, _, rfl, h⟩
+  · cases h
+
 /-- Check the source-independent hypotheses of native statement simulation
 against the captured state and indexed CLIF instruction. -/
 def nativeStatementReadyB {f : Clif.Function} (body : NativeCheckedBody f)
@@ -269,11 +314,9 @@ def nativeStatementReadyB {f : Clif.Function} (body : NativeCheckedBody f)
   decide (body.ctx.valReg.size ≤ r.before.nextVreg) &&
     decide (body.state.alias.size ≤ r.before.nextVreg) &&
     decide (r.before.emitted = #[]) && nativeNonCallB stmt.inst && decide stmt.results.Nodup &&
-    (qMemTraceB body.ctx stmt.inst r.trace ||
-      nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) ||
-      (match stmt.inst with
-      | .bitcast (.vec _) fl x => nativeBitcastB fl x r.before r.after (.regsVec r.results)
-      | _ => false))
+    (if qMemTraceB body.ctx stmt.inst r.trace then nativeMemoryReplayB body.ctx r
+      else nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) ||
+        nativeBitcastReceiptB stmt.inst r)
 
 theorem nativeStatementReadyB_sound {f : Clif.Function} {body : NativeCheckedBody f}
     {stmt : Clif.Stmt} {r : LowerStmtReceipt}
@@ -283,7 +326,9 @@ theorem nativeStatementReadyB_sound {f : Clif.Function} {body : NativeCheckedBod
       (qMemTraceB body.ctx stmt.inst r.trace = true ∨
         nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) = true ∨
         ∃ sh fl x, stmt.inst = .bitcast (.vec sh) fl x ∧
-          nativeBitcastB fl x r.before r.after (.regsVec r.results) = true) := by
+          nativeBitcastB fl x r.before r.after (.regsVec r.results) = true) ∧
+      (qMemTraceB body.ctx stmt.inst r.trace = true →
+        runTerm body.ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace)) := by
   simp only [nativeStatementReadyB, Bool.and_eq_true, Bool.or_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨hv, ht⟩, he⟩, hp⟩, hn⟩, hs⟩ := h
   refine ⟨?_, ht, he, hp, hn, ?_⟩
@@ -291,13 +336,19 @@ theorem nativeStatementReadyB_sound {f : Clif.Function} {body : NativeCheckedBod
     by_cases hl : x < body.ctx.valReg.size
     · omega
     · simp [Ctx.valueReg?, Array.getElem?_eq_none (Nat.le_of_not_lt hl)] at hx
-  · rcases hs with (hmem | hselect) | hcast
-    · exact .inl hmem
-    · exact .inr (.inl hselect)
-    · right; right
-      split at hcast
-      · exact ⟨_, _, _, ‹_›, hcast⟩
-      · cases hcast
+  · by_cases hm : qMemTraceB body.ctx stmt.inst r.trace = true
+    · simp only [hm, ite_true] at hs
+      exact ⟨.inl hm, fun _ => nativeMemoryReplayB_sound hs⟩
+    · simp only [hm, ite_false] at hs
+      refine ⟨.inr ?_, fun h => (hm h).elim⟩
+      by_cases hselect : nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) = true
+      · exact .inl hselect
+      · have hf : nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results) = false := by
+          cases he : nativeSelectRunB body.ctx r.inst r.before r.after (.regsVec r.results)
+          · rfl
+          · exact (hselect he).elim
+        simp only [hf, Bool.false_or] at hs
+        exact .inr (nativeBitcastReceiptB_sound hs)
 
 /-- Source and selector evidence for one successful non-call statement of a
 checked native block. All fields are propositions, not a second execution. -/
@@ -306,8 +357,6 @@ structure NativeSourceStep {f : Clif.Function} (body : NativeCheckedBody f)
     (i bi : Nat) (r : LowerStmtReceipt) (s t : Clif.State) : Prop where
   source : ∃ stmt rest, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) ∧
     s.frame.body = stmt :: rest ∧ nativeStatementReadyB body stmt r = true
-  selector : runTerm body.ctx "lower" [.inst r.inst] r.before =
-    .ok (some (.regsVec r.results), r.after, r.trace)
   step : Clif.step env p s = .next t
   func : s.frame.func = body.ctx.func
   dfg : DFGCons body.ctx s.frame
@@ -348,8 +397,8 @@ theorem NativeCheckedBody.source_block_return {F Rd : BitVec 64 → Prop}
   intro j hj file world ⟨hheld, hm⟩
   have h := htrace j hj
   obtain ⟨stmt, rest, hs, hbody, hready⟩ := h.source
-  obtain ⟨hbelow, htemp, hempty, hpure, hnd, hscope⟩ := nativeStatementReadyB_sound hready
-  exact body.stmt_source_step hbase hdsem hMR hctx hMRo hs (hr j hj) hbelow h.selector hscope
-    htemp hempty hbody hpure h.step hnd h.func h.dfg hm h.readable hheld h.noClobber
+  obtain ⟨hbelow, htemp, hempty, hnc, hnd, hscope, hrun⟩ := nativeStatementReadyB_sound hready
+  exact body.stmt_source_step hbase hdsem hMR hctx hMRo hs (hr j hj) hbelow hrun hscope
+    htemp hempty hbody hnc h.step hnd h.func h.dfg hm h.readable hheld h.noClobber
 
 end E2E
