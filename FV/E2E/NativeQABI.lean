@@ -4,6 +4,7 @@ import FV.Backend.Proof.NativeQABI
 import FV.E2E.GuardedVecMem
 import FV.Backend.Proof.NativeQContext
 import FV.Backend.Proof.IselCmpRun
+import FV.Backend.Proof.LowerContract
 
 namespace E2E
 
@@ -657,6 +658,51 @@ theorem nativeStackSchedule_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base 
   exact ⟨w', hw', fun q v hm => (hrow q v hm).2.2, by
     simpa only [List.map_map, List.foldl_map, Function.comp_def] using hs⟩
 
+/-- Native argument copies retain the base driver's full-width physical
+register reads. Fixed late definitions need no virtual input values. -/
+theorem nativeArgs_seed {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hd : Driver.DriverSem base) (pins : List (Reg × Reg)) (ops : Array Operand)
+    (hop : (MInst.args pins).operands = .ok ops)
+    (hdefs : ∀ o ∈ ops.toList, o.kind = .def)
+    (hlen : ops.size = pins.length)
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    seqRun (withQMem F Rd ctx base) [.args pins] ρ w =
+      some (.fall (vdefUpd ops (pins.map fun p => regVal w p.2) ρ) w) := by
+  have hu : vuses ops ρ = [] := by
+    simp only [vuses, List.map_eq_nil_iff, List.filter_eq_nil_iff]
+    intro o ho
+    simp [Operand.isUse, hdefs o ho]
+  have hlen' : (pins.map fun p => regVal w p.2).length =
+      (ops.toList.filter Operand.isDef).length := by
+    rw [List.filter_eq_self.mpr (fun o ho => by simp [Operand.isDef, hdefs o ho])]
+    simpa using hlen.symm
+  have hs : withQMem F Rd ctx base (.args pins) [] w =
+      some (pins.map (fun p => regVal w p.2), w, .next) := hd.args pins w
+  simp only [seqRun, hop, hu, hs, hlen', ite_true, Option.map_some, SeqEnd.succ]
+
+/-- Check the actual operand receipt for register argument initialization. -/
+def nativeArgsSeedB (pins : List (Reg × Reg)) : Bool :=
+  match (MInst.args pins).operands with
+  | .ok ops => ops.size == pins.length && ops.all (fun o => decide (o.kind = .def))
+  | .error _ => false
+
+theorem nativeArgs_seed_checked {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hd : Driver.DriverSem base) (pins : List (Reg × Reg)) (h : nativeArgsSeedB pins = true)
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    ∃ ops, (MInst.args pins).operands = .ok ops ∧
+      seqRun (withQMem F Rd ctx base) [.args pins] ρ w =
+        some (.fall (vdefUpd ops (pins.map fun p => regVal w p.2) ρ) w) := by
+  unfold nativeArgsSeedB at h
+  split at h
+  · rename_i ops hop
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    refine ⟨ops, hop, nativeArgs_seed hd pins ops hop ?_ h.1 ρ w⟩
+    intro o ho
+    have hm : o ∈ ops := by simpa using ho
+    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hm
+    exact of_decide_eq_true (Array.all_eq_true.mp h.2 i hi)
+  · cases h
+
 /-- Combine ABI register seeding and mixed stack loads on the actual checked
 VCode entry prefix, not on a separate instruction list. -/
 theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
@@ -664,26 +710,27 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
     (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
     {f : Clif.Function} {lctx : Ctx} {rename : Reg → Reg} {vc : VCode}
     {args : List Clif.Val} {locs : List ArgLoc} {area : Nat}
-    (dests : List Nat) (pins : List (Reg × Reg)) (ρ ρ₀ : Nat → CV) (w : Arm.ArmState)
+    (dests : List Nat) (pins : List (Reg × Reg)) (ρ : Nat → CV) (w : Arm.ArmState)
     (h : NativeQArgsAtEntry F f.sig args w)
     (hl : sigArgLocsWithQMem true f.sig = .ok (locs, area))
     (ht : ∀ v ∈ args, nativeQValTyOk v.ty = true)
     (hr : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
       q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
-    (hseed : seqRun (withQMem F Rd ctx base) [.args pins] ρ w = some (.fall ρ₀ w))
+    (hd : Driver.DriverSem base) (hseed : nativeArgsSeedB pins = true)
     (hcheck : nativeQEntryCheck f lctx rename vc = true)
     (hp : nativeQEntryPrefix f lctx rename =
       .ok (.args pins :: (nativeStackSchedule dests locs args).map (·.1.inst)))
     (hbody : 1 + (nativeStackSchedule dests locs args).length <
       (vc.blocks[0]?.map (·.insts.size)).getD 0) :
     let rows := nativeStackSchedule dests locs args
-    let regs := rows.foldl (fun file (q, _) => upd file q.dst (q.payload w)) ρ₀
-    ∃ w', SameWorld F w' w ∧
+    ∃ ops w', (MInst.args pins).operands = .ok ops ∧ SameWorld F w' w ∧
       Star (VStep vc (withQMem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
-        (.run ⟨0, 1 + rows.length, regs, w'⟩) := by
-  obtain ⟨w', hw, _, hstack⟩ := nativeStackSchedule_run (Rd := Rd) hM hFP dests ρ₀ w h hl ht hr
-  have hrun := seqRun_append_fall' _ hseed hstack
-  exact ⟨w', hw, by
+        (.run ⟨0, 1 + rows.length, rows.foldl (fun file (q, _) => upd file q.dst (q.payload w))
+          (vdefUpd ops (pins.map fun p => regVal w p.2) ρ), w'⟩) := by
+  obtain ⟨ops, hop, hreg⟩ := nativeArgs_seed_checked (F := F) (Rd := Rd) (ctx := ctx) hd pins hseed ρ w
+  obtain ⟨w', hw, _, hstack⟩ := nativeStackSchedule_run (Rd := Rd) hM hFP dests _ w h hl ht hr
+  have hrun := seqRun_append_fall' _ hreg hstack
+  exact ⟨ops, w', hop, hw, by
     simpa [Nat.add_comm] using
       nativeQEntryCheck_steps hcheck hp (by simpa [Nat.add_comm] using hbody) hrun⟩
 
