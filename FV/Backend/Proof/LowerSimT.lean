@@ -64,6 +64,23 @@ def RetRegsOk (vals : List Clif.Val) (us : List (Reg × Reg)) : Prop :=
     retRegsT ((vals.map (fun v => tyClass v.ty) ++ cs).take vals.length) 0 0 ++
       List.replicate ((vals.map (fun v => tyClass v.ty) ++ cs).length - vals.length) (Reg.x 8)
 
+/-- Class-based return placement is sufficient for the typed driver, including
+mixed vector/integer returns and the extra sret pointer. -/
+theorem nativeRetRegsOk {vals : List Clif.Val} {extra : List RegClass}
+    {pins : List (Reg × Reg)}
+    (h : retRegsK vals.length (vals.map (fun v => tyClass v.ty) ++ extra) =
+      some (pins.map (·.2))) : Driver.RetRegsOk vals pins := by
+  let cs := vals.map (fun v => tyClass v.ty) ++ extra
+  change retRegsK vals.length cs = some (pins.map (·.2)) at h
+  unfold retRegsK at h
+  cases hr : retRegsC (cs.take vals.length) 0 0 with
+  | none => simp [hr] at h
+  | some rs =>
+    have he := retRegsC_eq _ _ _ _ hr
+    refine ⟨extra, ?_⟩
+    rw [hr, Option.map_some, Option.some.injEq, he] at h
+    exact h.symm
+
 section
 variable {f : Clif.Function} {vc : VCode} {ctx : Ctx} {st0 : LState} {R : Reg → Reg}
   {gn : Nat → Nat} {bl : List BLow}
