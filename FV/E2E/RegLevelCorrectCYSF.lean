@@ -1,4 +1,5 @@
 import FV.E2E.RegLevelCorrectCYS
+import FV.E2E.RegLevelCorrect
 
 /-!
 # The dispatcher with the segment's lines (SEM1 #537, `docs/plans/uninit.md` §5.9, machine lock)
@@ -58,13 +59,13 @@ theorem realizes_op_nextNASF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} (hYF 
 set_option maxHeartbeats 4000000 in
 /-- **`realizes_stepCWS` with the segment's lines** (`RL.FRFree`; same proof on the
 `realizes_*NAF` cases). -/
-theorem realizes_stepCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+theorem realizes_stepCWSFQSelect {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
     (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
     (hT : R.vc.hasTryCall = true →
       CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
     (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
-    (hcov : FormsCovered R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    (hcov : FormsCoveredQSelect R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
     {c c' : MConf CV Arm.ArmState} (hq : QW R s j ps1 T c) (hA : AInv R c) (hP : P s)
     (hG : MStep R.vc (R.semGS Ok) ckeep R.rf c c')
     (hns : ∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) :
@@ -132,7 +133,18 @@ theorem realizes_stepCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     obtain ⟨Y, hYF, hOk, hwr⟩ := hguard
     have hYO : (∀ a, Y a) ∨ ∃ w, Ok w Y := .inr ⟨w, hOk⟩
     cases hct : i.isCtl
-    · rcases (hcov b vb k i hvb hi).resolve_left (by simp [hct]) with hfo | hpl
+    · rcases (hcov b vb k i hvb hi).resolve_left (by simp [hct]) with hfo | hpl | hqsel
+      rotate_right
+      · obtain ⟨d, n, m', cond, rfl⟩ := hqsel
+        obtain rfl := csem_ctl hct (R.sem_csem hsem)
+        cases hn with
+        | next hk =>
+          obtain ⟨steps, c'', hm, ⟨hq', ht, hs⟩, hf⟩ :=
+            realizes_qSelectNAF (Y := fun _ => True) hR hq hvb hi hops hsz hsem hlen hk
+              (csem_next_world' (R.sem_csem hsem) (by intro _ h; cases h) herrw)
+          exact finT steps c'' hm hq' ht (hoc0 rfl)
+            (toA hm (fun _ h => by cases h)
+              (fun h => by rcases h with ⟨_, h⟩ | ⟨_, _, h⟩ <;> cases h) hs) hf
       rotate_left
       · -- the literal-pool load (#565)
         obtain ⟨sz, d, v, fl, rfl, -⟩ := isPoolLoad_form hpl
@@ -308,8 +320,52 @@ theorem realizes_stepCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
             (toA hm (fun _ h => by cases h) (fun h => by rcases h with ⟨_, h⟩ | ⟨_, _, h⟩ <;> cases h) hs)
             hf
 
+/-- Scalar specialization, retaining the original coverage contract. -/
+theorem realizes_stepCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCovered R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    {c c' : MConf CV Arm.ArmState} (hq : QW R s j ps1 T c) (hA : AInv R c) (hP : P s)
+    (hG : MStep R.vc (R.semGS Ok) ckeep R.rf c c')
+    (hns : ∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) :
+    ∃ n c'', MStep R.vc (R.semGS Ok) ckeep R.rf c c'' ∧ MConf.ShapeEq c'' c' ∧ AInv R c'' ∧
+      R.QWn j ps1 T c c'' (iterN R.step n s) ∧
+      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) ∧
+      countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps1 T c c'' s n ∧
+      R.FRFree s n :=
+  realizes_stepCWSFQSelect hR Ok hC hT hTls
+    (fun b vb k i hb hi => (hcov b vb k i hb hi).imp_right (Or.imp_right Or.inl))
+    hq hA hP hG hns
+
 /-- **`realizes_allCWS` with the segment's lines** (`RL.FRFree`; `realizesQWA` on
 `realizes_stepCWSF`). -/
+theorem realizes_allCWSFQSelect {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredQSelect R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    {c c' : MConf CV Arm.ArmState} (hq : QWA R s j ps1 T c) (hP : P s)
+    (hG : MStep R.vc (R.semGS Ok) ckeep R.rf c c') :
+    ∃ n c'', MStep R.vc (R.semGS Ok) ckeep R.rf c c'' ∧ MConf.ShapeEq c'' c' ∧
+      QWA R (iterN R.step n s) (R.nextW j ps1 T c c'' (Arm.r .PC (iterN R.step n s))).1
+        (R.nextW j ps1 T c c'' (Arm.r .PC (iterN R.step n s))).2.1
+        (R.nextW j ps1 T c c'' (Arm.r .PC (iterN R.step n s))).2.2 c'' ∧
+      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) ∧
+      countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps1 T c c'' s n ∧
+      R.FRFree s n :=
+  realizesQWA (Tr := fun u => R.GoodX u ∧ R.WReadsIn Ok u) (Ex := R.FRFree) hR
+    (fun s => RL.frFree_zero R s) (fun _ _ _ _ _ _ _ _ _ hvb hi h => rets_mstepGS hvb hi h)
+    (fun s j ps1 T b src dst its m w hq hs =>
+      let ⟨n, h1, h2, h3, h4⟩ := realizes_moveNAF (Y := fun _ => True) hR hq hs
+      ⟨n, h1, fun i hi => ⟨(h2 i hi).1.1, fun _ => True, fun _ _ => trivial,
+        .inl fun _ => trivial, (h2 i hi).2⟩, countIn_zero_of fun i hi => (h2 i hi).1.2, h3, h4⟩)
+    (fun hq hA hns => realizes_stepCWSFQSelect hR Ok hC hT hTls hcov hq hA hP hG hns) hq hG
+
 theorem realizes_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
     (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
@@ -326,12 +382,7 @@ theorem realizes_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
       (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) ∧
       countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps1 T c c'' s n ∧
       R.FRFree s n :=
-  realizesQWA (Tr := fun u => R.GoodX u ∧ R.WReadsIn Ok u) (Ex := R.FRFree) hR
-    (fun s => RL.frFree_zero R s) (fun _ _ _ _ _ _ _ _ _ hvb hi h => rets_mstepGS hvb hi h)
-    (fun s j ps1 T b src dst its m w hq hs =>
-      let ⟨n, h1, h2, h3, h4⟩ := realizes_moveNAF (Y := fun _ => True) hR hq hs
-      ⟨n, h1, fun i hi => ⟨(h2 i hi).1.1, fun _ => True, fun _ _ => trivial,
-        .inl fun _ => trivial, (h2 i hi).2⟩, countIn_zero_of fun i hi => (h2 i hi).1.2, h3, h4⟩)
-    (fun hq hA hns => realizes_stepCWSF hR Ok hC hT hTls hcov hq hA hP hG hns) hq hG
+  realizes_allCWSFQSelect hR Ok hC hT hTls
+    (fun b vb k i hb hi => (hcov b vb k i hb hi).imp_right (Or.imp_right Or.inl)) hq hP hG
 
 end Backend.Proof
