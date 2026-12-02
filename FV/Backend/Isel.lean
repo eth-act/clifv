@@ -1615,6 +1615,16 @@ def termData (t : Clif.Terminator) : Except String V :=
   | .returnCall .. => throw "return_call is not in E"
   | .tryCall .. | .tryCallIndirect .. => throw "try_call is not in E (lowered with tryCallData)"
 
+/-- The actual selector input and output at one raw block offset. -/
+structure LowerStmtReceipt where
+  block : Nat
+  offset : Nat
+  inst : Nat
+  before : LState
+  after : LState
+  results : List (List Reg)
+  trace : List RuleId
+
 /-- Lowering state of the driver. -/
 structure DState where
   st : LState
@@ -1627,6 +1637,7 @@ structure DState where
   edges : Array VBlock := #[]
   nextLabel : Nat
   rules : Array RuleId := #[]
+  receipts : Array LowerStmtReceipt := #[]
 
 /-- The argument vregs of a branch to `bc` (Cranelift's branch block arguments). -/
 def blockArgRegs (ctx : Ctx) (f : Clif.Function) (bc : Clif.BlockCall) :
@@ -1689,7 +1700,7 @@ def finishLoweredVCode (f : Clif.Function) (d : DState) : VCode :=
 /-- Run the shared lowering loop before resolving aliases. A verifier can
 inspect this exact driver state without a second lowering pass. -/
 @[inline] def lowerFunctionWithState {α : Type} (allowQMem : Bool) (f : Clif.Function)
-    (finish : Ctx → DState → α) : Except String α := do
+    (finish : Ctx → DState → α) (recordReceipts : Bool := false) : Except String α := do
   if !aapcsConv f.sig.callConv then
     throw s!"calling convention {repr f.sig.callConv}"
   let paramBytes ← if allowQMem then f.sig.params.mapM nativeQArgBytes else sigParamBytes f.sig
@@ -1726,7 +1737,8 @@ inspect this exact driver state without a second lowering pass. -/
       let callABI := allowQMem && (match info.clif with
         | some (.call ..) | some (.callIndirect ..) => true
         | _ => false)
-      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] } callABI
+      let before := { d.st with emitted := #[] }
+      let (out, st, n) ← runTerm ctx "lower" [.inst i] before callABI
       if allowQMem then
         match info.clif with
         | some (src@(.load _ (.vec _) ..)) | some (src@(.store _ (.vec _) ..)) =>
@@ -1738,6 +1750,8 @@ inspect this exact driver state without a second lowering pass. -/
       -- `invalid_reg` output) has a different count, and its output is dropped.
       if rss.length != info.results.length && !info.results.isEmpty then
         throw "lowering produced a wrong number of results"
+      if recordReceipts then
+        d := { d with receipts := d.receipts.push ⟨bi, code.size, i, before, st, rss, n⟩ }
       let mut st := st
       let mut extra : Array MInst := #[]
       for (r, rs) in info.results.zip rss do
