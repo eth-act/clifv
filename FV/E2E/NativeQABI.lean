@@ -622,6 +622,23 @@ private theorem nativeStackSchedule_row {dests : List Nat} {locs : List ArgLoc}
     obtain ⟨rfl, rfl⟩ := he
     exact ⟨hr, rfl, rfl⟩
 
+/-- With one destination per source argument, the layout-derived schedule
+includes every stack-passed argument; neither zip can truncate a stack row. -/
+theorem nativeStackSchedule_complete {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} {off : Nat} {v : Clif.Val}
+    (hlen : dests.length = args.length) (hv : (ArgLoc.stack off, v) ∈ locs.zip args) :
+    ∃ (i d : Nat), dests[i]? = some d ∧ locs[i]? = some (ArgLoc.stack off) ∧ args[i]? = some v ∧
+      (⟨d, tyClass v.ty, off, v.ty.bytes⟩, v) ∈ nativeStackSchedule dests locs args := by
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hv
+  obtain ⟨hl, ha⟩ := List.getElem?_zip_eq_some.mp hi
+  have hd : i < dests.length := by
+    rw [hlen]
+    exact (List.getElem?_eq_some_iff.mp ha).1
+  let d := dests[i]'hd
+  have he : dests[i]? = some d := List.getElem?_eq_getElem hd
+  refine ⟨i, d, he, hl, ha, List.mem_filterMap.mpr ⟨(d, .stack off, v), ?_, rfl⟩⟩
+  exact List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨he, hi⟩⟩
+
 /-- The stack schedule derived from ABI locations reads the source payloads
 and executes under the scalar and Q load contracts. -/
 theorem nativeStackSchedule_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
@@ -733,5 +750,32 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
   exact ⟨ops, w', hop, hw, by
     simpa [Nat.add_comm] using
       nativeQEntryCheck_steps hcheck hp (by simpa [Nat.add_comm] using hbody) hrun⟩
+
+/-- Later stack loads cannot overwrite an earlier argument when the scheduled
+virtual destinations are distinct. -/
+theorem nativeStackSchedule_get_payload (rows : List (NativeStackArg × Clif.Val))
+    (w : Arm.ArmState) (ρ : Nat → CV) (hn : (rows.map (·.1.dst)).Nodup)
+    {q : NativeStackArg} {v : Clif.Val} (hq : (q, v) ∈ rows) :
+    (rows.foldl (fun file (p, _) => upd file p.dst (p.payload w)) ρ) q.dst = q.payload w := by
+  have preserves : ∀ (xs : List (NativeStackArg × Clif.Val)) (regs : Nat → CV),
+      q.dst ∉ xs.map (·.1.dst) →
+      (xs.foldl (fun file (p, _) => upd file p.dst (p.payload w)) regs) q.dst = regs q.dst := by
+    intro xs
+    induction xs with
+    | nil => intro _ _; rfl
+    | cons p xs ih =>
+      intro regs h
+      simp only [List.map_cons, List.mem_cons, not_or] at h
+      rw [List.foldl_cons, ih _ h.2]
+      simp [upd, h.1]
+  induction rows generalizing ρ with
+  | nil => cases hq
+  | cons p rows ih =>
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rw [List.foldl_cons]
+    rcases List.mem_cons.mp hq with rfl | htail
+    · rw [preserves _ _ hn.1]
+      simp [upd]
+    · exact ih _ hn.2 htail
 
 end E2E
