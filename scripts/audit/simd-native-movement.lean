@@ -94,3 +94,5 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.nativeEdge_regsBelow
 #print axioms E2E.nativeEntryDFGB_sound
 #print axioms E2E.native_initIn_of_allocs
+#print axioms E2E.NativeSourceStep.frameTyped
+#print axioms E2E.NativeSourceStep.dfg_next
