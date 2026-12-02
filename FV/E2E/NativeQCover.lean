@@ -76,19 +76,4 @@ theorem formsCoveredNativeQB_iff (ctx : FnCtx) (vc : VCode) :
     intro k i hi
     simpa [Bool.or_eq_true, or_assoc, isQSelectFormB_iff, isQMemFormB_iff] using h b vb k i hb hi
 
-/-- The exact-endpoint route cannot substitute clobbered locations or
-havocked outputs. Check this at every instruction after preparation. -/
-def nativeExactOpsB (vc : VCode) : Bool :=
-  vc.blocks.all fun vb => vb.insts.all fun i =>
-    i.keptDefs.isNone && i.normalDead.isNone && i.clobbers.isEmpty
-
-theorem nativeExactOpsB_sound {vc : VCode} (h : nativeExactOpsB vc = true)
-    {b k : Nat} {vb : VBlock} {i : MInst}
-    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i) :
-    (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [] := by
-  have hor := (array_all_iff _ _).1 ((array_all_iff _ _).1 h b vb hb) k i hi
-  simp only [Bool.and_eq_true, List.isEmpty_iff, Option.isNone_iff_eq_none] at hor
-  obtain ⟨⟨hk, hn⟩, hc⟩ := hor
-  exact ⟨fun ctl => by simp [havocFrom, hk, hn], hc⟩
-
 end Backend.Proof

@@ -6,6 +6,43 @@ namespace E2E
 
 open Backend Backend.Proof
 
+/-- Check that all returns in the prepared code use the same ABI pins.
+Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
+def nativeReturnPinsB (sig : Clif.Signature) (vc : VCode) : Bool :=
+  match retRegsK sig.returns.length ((sigRets sig).map retClass) with
+  | none => false
+  | some regs => vc.blocks.all fun b => b.insts.all fun
+      | .rets pins => decide (pins.map Prod.snd = regs)
+      | _ => true
+
+theorem nativeReturnPinsB_sound {sig : Clif.Signature} {vc : VCode}
+    (h : nativeReturnPinsB sig vc = true)
+    {b k : Nat} {vb : VBlock} {pins : List (Reg × Reg)}
+    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins)) :
+    retRegsK sig.returns.length ((sigRets sig).map retClass) = some (pins.map Prod.snd) := by
+  unfold nativeReturnPinsB at h
+  split at h
+  · contradiction
+  · rename_i regs hregs
+    have he := (array_all_iff _ _).1 ((array_all_iff _ _).1 h b vb hb) k (.rets pins) hi
+    have hp : pins.map Prod.snd = regs := of_decide_eq_true he
+    exact hregs.trans (congrArg some hp.symm)
+
+/-- Package the native return observations into the shared AAPCS64 contract. -/
+theorem nativeArmRet {ra : BitVec 64} {s t : Arm.ArmState}
+    (hpc : Arm.r .PC t = ra) (herr : Arm.r .ERR t = .None)
+    (hsp : spv t = spv s) (hfp : xreg 29 t = xreg 29 s)
+    (hsave : ∀ r ∈ calleeSaved, slotVal t r = slotVal s r) : ArmRet ra s t := by
+  refine ⟨hpc, herr, hsp, ?_, ?_⟩
+  · intro j hj
+    simp only [calleeSavedX, List.mem_map, List.mem_range] at hj
+    obtain ⟨i, hi, rfl⟩ := hj
+    by_cases he : i = 10
+    · subst i; exact hfp
+    · exact hsave (.x (19 + i)) (calleeSaved_x (by omega) (by omega)).1
+  · intro j hj₁ hj₂
+    exact hsave (.v j) (calleeSaved_v hj₁ hj₂).1
+
 /-- Trace the first source block of an original returning linked run in the
 atomic per-activation environment. The original run determines the final
 values and memory; representing calls atomically does not change either. -/
@@ -23,14 +60,37 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     let env := Clif.linkEnvN P base M
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       (∀ j < s.frame.body.length, Clif.step env P.bare (trace j) = .next (trace (j + 1))) ∧
+      (∀ j ≤ s.frame.body.length, (trace j).frame.body = s.frame.body.drop j ∧
+        Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm) ∧
+      (∀ j results fn args, s.frame.body[j]? = some { results, inst := .call fn args } →
+        ∃ ext fext inputs outputs,
+          (trace j).frame.func.extern? fn = some ext ∧
+          (trace j).frame.getMany args = .ok inputs ∧
+          inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
+          env.extern ext.name = some fext ∧
+          fext inputs (trace j).mem = .returned outputs (trace (j + 1)).mem ∧
+          outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
+          (trace j).frame.regs.setMany results outputs = some (trace (j + 1)).frame.regs) ∧
       Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
   obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
     (fun msg => by rw [hrun]; intro hc; cases hc)
     (by rw [hrun]; intro hc; cases hc)
-  obtain ⟨trace, remaining, hstart, _, hsteps, hrest⟩ :=
+  obtain ⟨trace, remaining, hstart, _, hsteps, hpoints, hrest⟩ :=
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
-  exact ⟨trace, remaining, hstart, hsteps, hrest⟩
+  refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest⟩
+  intro j results fn args hj
+  obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hj
+  obtain ⟨hbody, hrun'⟩ := hpoints j (Nat.le_of_lt hlt)
+  rw [List.drop_eq_getElem_cons hlt, hget] at hbody
+  rw [show s.frame.body.length - j + remaining =
+    (s.frame.body.length - (j + 1) + remaining) + 1 by omega] at hrun'
+  obtain ⟨ext, fext, inputs, outputs, mem, regs, href, hargs, hin, henv, hout, hty, hregs, hnext⟩ :=
+    nativeAtomicDirectCall_result hbody (fun ext _ => Clif.Program.bare_func? _ ext.name) hrun'
+  have he := Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext)
+  refine ⟨ext, fext, inputs, outputs, href, hargs, hin, henv, ?_, hty, ?_⟩
+  · rw [he]; exact hout
+  · rw [he]; exact hregs
 
 /-- Read native callee results at the physical return pins in order. The
 caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/
@@ -61,6 +121,137 @@ theorem nativeLinkedReturn_allHold_defs {t : Arm.ArmState} {pins : List (Reg × 
     AllHold vals (definitions.map fun d => regVal t d.1) := by
   apply hmatch.allHold_defs hdefs
   simpa only [List.map_map, Function.comp_def] using nativeLinkedReturn_prefixHold hlen hout
+
+/-- The direct call instruction exposes only the declared return prefix;
+hidden ABI results do not overwrite additional caller definitions. -/
+theorem nativeLinkedReturn_direct_sem {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
+    {s t : Arm.ArmState} {name : String} {us ds : List (Reg × Reg)} {uses : List CV}
+    {pins : List (Reg × Reg)} {vals shadow : List Clif.Val}
+    {sig : Clif.Signature} {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hcheck : nativeReturnPinsB sig vc = true)
+    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hcall : X.call (some name) uses s =
+      (retRegsK sig.returns.length ((sigRets sig).map retClass)).map
+        (fun regs => (regs.map (regVal t), t)))
+    (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
+    (hdefs : ds.length = vals.length) :
+    ∃ outs, nativeQSem F Rd ctx (csem F ctx X) (.call ⟨.sym name, us, ds⟩) uses s =
+        some (outs, t, .next) ∧ AllHold vals outs := by
+  let xs := pins.map fun p => regVal t p.2
+  refine ⟨xs.take ds.length, ?_, ?_⟩
+  · change (X.call (some name) uses s).map (fun p => (p.1.take ds.length, p.2, Ctl.next)) = _
+    rw [hcall, nativeReturnPinsB_sound hcheck hb hi]
+    simp [xs, List.map_map, Function.comp_def]
+  · rw [hdefs]
+    exact ((nativeLinkedReturn_prefixHold hlen hout).take (Nat.le_refl _)).allHold
+      (by simp [hlen])
+
+/-- Canonical native caller: overlay only register-passed arguments, leaving
+the outgoing stack image in the world supplied by the caller. -/
+noncomputable def nativeCanon (L : LinkSys) (locs : List ArgLoc)
+    (uses : List CV) (w : Arm.ArmState) : Arm.ArmState :=
+  Arm.w .PC (L.raStar - 4)
+    (placeArgs (locs.filterMap fun | .reg r => some r | .stack _ => none) uses (L.withImg w))
+
+private theorem placeArgs_mixed_at :
+    ∀ (rs : List Reg) (us : List CV) (s : Arm.ArmState) {i : Nat} {r : Reg} {v : CV},
+      rs.Nodup → (∀ q ∈ rs, PlainReg q) → rs[i]? = some r → us[i]? = some v →
+      regVal (placeArgs rs us s) r = normVal r v
+  | [], _, _, _, _, _, _, _, hr, _ => by simp at hr
+  | _ :: _, [], _, _, _, _, _, _, _, hu => by simp at hu
+  | q :: rs, u :: us, s, i, r, v, hnd, hp, hr, hu => by
+    rw [placeArgs_cons]
+    have htail : ∀ q ∈ rs, PlainReg q := fun q hq => hp q (List.mem_cons_of_mem _ hq)
+    cases i with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hr hu
+      subst r v
+      change regVal ((rs.zip us).foldl (fun s p => setReg s p.1 p.2) (setReg s q u)) q = _
+      have hq := hp q List.mem_cons_self
+      rw [regVal_foldl_other hq _ _ _ htail (List.nodup_cons.mp hnd).1,
+        regVal_setReg_self hq]
+    | succ i =>
+      exact placeArgs_mixed_at rs us _ (List.nodup_cons.mp hnd).2 htail hr hu
+
+/-- Every register row of the canonical caller contains its indexed operand.
+X registers expose their low 64 bits; V registers preserve all 128 bits. -/
+theorem nativeCanon_arg {L : LinkSys} {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState}
+    {i : Nat} {r : Reg} {v : CV}
+    (hnd : (locs.filterMap fun | .reg q => some q | .stack _ => none).Nodup)
+    (hp : ∀ q ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none), PlainReg q)
+    (hr : (locs.filterMap fun | .reg q => some q | .stack _ => none)[i]? = some r)
+    (hu : uses[i]? = some v) :
+    regVal (nativeCanon L locs uses w) r = normVal r v := by
+  have h := placeArgs_mixed_at _ _ (L.withImg w) hnd hp hr hu
+  have hplain := hp r (List.mem_iff_getElem?.mpr ⟨i, hr⟩)
+  rcases hplain with ⟨n, _, rfl⟩ | ⟨n, _, rfl⟩
+  · simpa [nativeCanon, regVal, Arm.r_of_w_different
+      (by simp : Arm.StateField.GPR (rnum n) ≠ .PC)] using h
+  · simpa [nativeCanon, regVal, Arm.r_of_w_different
+      (by simp : Arm.StateField.SFP (rnum n) ≠ .PC)] using h
+
+/-- The canonical caller leaves outgoing stack bytes outside the code
+image unchanged. -/
+theorem nativeCanon_mem {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
+    {w : Arm.ArmState} {a : BitVec 64} (ha : ¬ L.Img a) :
+    (nativeCanon L locs uses w).mem a = w.mem a := by
+  rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, if_neg ha]
+
+/-- Interpret direct program calls with the existing linked machine runner
+but with the mixed GPR/SIMD signature layout. The activation's call premises
+are supplied by `ready`; this does not discharge them. -/
+noncomputable def nativeDirectExt (L : LinkSys) (M : Nat) (base : ExtSem)
+    (ready : Clif.Function → List CV → Arm.ArmState → Prop) : ExtSem := by
+  classical
+  exact { base with call := fun dest uses w => match dest with
+    | none => base.call none uses w
+    | some name => match L.P.func? name with
+      | none => base.call (some name) uses w
+      | some g => match sigArgLocsWithQMem true g.sig with
+        | .error _ => none
+        | .ok (locs, _) =>
+          let t := L.pcall M g (nativeCanon L locs uses w)
+          if ready g uses w ∧ Arm.r .ERR t = .None then
+            (retRegsK g.sig.returns.length ((sigRets g.sig).map retClass)).map
+              (fun regs => (regs.map (regVal t), t))
+          else none }
+
+theorem nativeDirectExt_call {L : LinkSys} {M : Nat} {base : ExtSem}
+    {ready : Clif.Function → List CV → Arm.ArmState → Prop}
+    {name : String} {g : Clif.Function} {uses : List CV} {w t : Arm.ArmState}
+    {locs : List ArgLoc} {area : Nat}
+    (hf : L.P.func? name = some g)
+    (hl : sigArgLocsWithQMem true g.sig = .ok (locs, area))
+    (ht : L.pcall M g (nativeCanon L locs uses w) = t)
+    (hr : ready g uses w) (he : Arm.r .ERR t = .None) :
+    (nativeDirectExt L M base ready).call (some name) uses w =
+      (retRegsK g.sig.returns.length ((sigRets g.sig).map retClass)).map
+        (fun regs => (regs.map (regVal t), t)) := by
+  classical
+  simp [nativeDirectExt, hf, hl, ht, hr, he]
+
+/-- Connect the linked machine result to the VCode direct-call result
+without treating the return pin values as an independent oracle. -/
+theorem nativeDirectExt_refines_return {F Rd : BitVec 64 → Prop} {ctx : FnCtx}
+    {L : LinkSys} {M : Nat} {base : ExtSem}
+    {ready : Clif.Function → List CV → Arm.ArmState → Prop}
+    {s t : Arm.ArmState} {name : String} {g : Clif.Function} {uses : List CV}
+    {locs : List ArgLoc} {area : Nat} {us ds pins : List (Reg × Reg)}
+    {vals shadow : List Clif.Val} {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hf : L.P.func? name = some g) (hl : sigArgLocsWithQMem true g.sig = .ok (locs, area))
+    (ht : L.pcall M g (nativeCanon L locs uses s) = t)
+    (hr : ready g uses s) (he : Arm.r .ERR t = .None)
+    (hcheck : nativeReturnPinsB g.sig vc = true)
+    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
+    (hdefs : ds.length = vals.length) :
+    ∃ outs, nativeQSem F Rd ctx (csem F ctx (nativeDirectExt L M base ready))
+        (.call ⟨.sym name, us, ds⟩) uses s = some (outs, t, .next) ∧ AllHold vals outs :=
+  nativeLinkedReturn_direct_sem hcheck hb hi (nativeDirectExt_call hf hl ht hr he) hlen hout hdefs
 
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
@@ -198,10 +389,11 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       let t := linkedCall (ArmStepX X H r.asm) a caller
       r.vc.blocks[b]? = some vb ∧ vb.insts[k']? = some (.rets pins) ∧
       pins.length = (vals ++ shadow).length ∧
-      Arm.r .PC t = Arm.r .PC caller + 4 ∧ Arm.r .ERR t = .None ∧ spv t = spv caller ∧
-      xreg 29 t = xreg 29 caller ∧
-      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal caller reg) ∧
+      ArmRet (Arm.r .PC caller + 4) caller t ∧
       t.program = caller.program ∧ (∀ addr, ¬ F addr → t.mem addr = world.mem addr) ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field world) ∧
+      (∀ addr, G addr → t.mem addr = caller.mem addr) ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
         ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by
@@ -211,7 +403,7 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       Avoids Y v.ty.bytes (spv s + BitVec.ofNat 64 off) := by
     simpa only [s, spv_enterAt] using hstackAvoid
   obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, hpc, he, hsp, hfp, hsave, hmem,
-      hprog, hwprog, hw, hfree, hout⟩ :=
+      hprog, hwprog, hfields, hkeep, hw, hfree, hout⟩ :=
     r.refines_runWith hmatch hentry hroom hG hYF hbe hC hT hTls hsym hMR hMRo
       hfun henter hread hhidden hsource hlocal havoid hm
   have hactual : actual.program base = r.bin.program base := by
@@ -224,7 +416,7 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
     r.linked_return hmatch hra hret
   refine ⟨b, k', vb, pins, world, shadow, final, hb, hi, hlen, ?_⟩
   rw [hcall, runX_eq]
-  refine ⟨?_, ?_, ?_, ?_, ?_, rfl, hmem, hw, hfree, ?_⟩
+  refine ⟨nativeArmRet ?_ ?_ ?_ ?_ ?_, rfl, hmem, ?_, ?_, hw, hfree, ?_⟩
   · simpa only [r_set_program] using hpc
   · simpa only [r_set_program] using he
   · simpa only [spv, r_set_program] using hsp.trans (spv_enterAt a caller)
@@ -232,16 +424,17 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       r_enterAt a caller (by decide) (by decide)
     simpa only [xreg, r_set_program] using hfp.trans hfpEntry
   · intro reg hreg
-    obtain ⟨hshape, hsaves⟩ := lowerRFunc_saves r.lowered
-    have hcs := (saveShapeOk_saves hshape).1 reg (hsaves ▸ hreg)
     have hentrySave : slotVal s reg = slotVal caller reg := by
-      rcases calleeSaved_cases hcs with ⟨j, rfl, _, hj⟩ | ⟨j, rfl, _, _⟩
+      rcases calleeSaved_cases hreg with ⟨j, rfl, _, hj⟩ | ⟨j, rfl, _, _⟩
       · have hne : rnum j ≠ 30#5 := rnum_ne (by omega) (by decide) (by omega)
         exact r_enterAt a caller (by simp) (fun e => hne (Arm.StateField.GPR.inj e))
       · exact congrArg (BitVec.setWidth 64)
           (r_enterAt a caller (f := .SFP (rnum j)) (by simp) (by simp))
     have h := (hsave reg hreg).trans hentrySave
     cases reg <;> simpa only [slotVal, r_set_program] using h
+  · simpa only [r_set_program] using hfields
+  · intro addr ha
+    exact (hkeep addr ha).trans (congrFun (mem_enterAt a caller) addr)
   · intro i v hv
     simpa only [regVal_set_program] using hout i v hv
 

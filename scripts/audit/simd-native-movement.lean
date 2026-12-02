@@ -209,8 +209,10 @@ import FV.E2E.NativeReceiptLink
 #print axioms Backend.Proof.realizes_receipt_returnNativeQ
 #print axioms Backend.Proof.nativeReceipt_init_witness
 #print axioms Backend.Proof.realizes_entry_receipt_returnNativeQ
+#print axioms Backend.Proof.realizes_nativeQ_forward
+#print axioms Backend.Proof.nativeQ_forward_before_return
+#print axioms Backend.Proof.realizes_nativeQ_checked_return
 #print axioms E2E.NativeCheckedBody.machine_refines_runWith
-#print axioms Backend.Proof.nativeExactOpsB_sound
 #print axioms E2E.NativeReceiptArtifact.projectedLayout
 #print axioms E2E.NativeReceiptArtifact.activation_wf
 #print axioms E2E.NativeReceiptArtifact.refines_runWith
@@ -219,6 +221,12 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeStackSchedule_caller_avoids
 #print axioms E2E.NativeBinaryMatch.abiCall
 #print axioms E2E.NativeReceiptArtifact.linked_entry
+#print axioms E2E.nativeAtomicDirectCall_result
+#print axioms E2E.nativeAtomicCall_project
+#print axioms E2E.nativeLinkedReturn_direct_sem
+#print axioms E2E.nativeDirectExt_refines_return
+#print axioms E2E.nativeCanon_arg
+#print axioms E2E.nativeCanon_mem
 #print axioms E2E.NativeReceiptArtifact.linked_return
 #print axioms E2E.NativeReceiptArtifact.linked_refines_runWith
 #print axioms Backend.MInst.call_vreg_def_or_clobber

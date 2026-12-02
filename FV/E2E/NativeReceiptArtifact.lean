@@ -25,7 +25,6 @@ structure PreparedNativeReceipt (f : Clif.Function) where
   noEntry : nativeProjectedNoEntryB f = true
   vc : VCode
   prepOk : Driver.prepCheck body.vcode vc = true
-  exactOk : nativeExactOpsB vc = true
 
 /-- Static evidence tied to one original function, one allocation, and the
 exact binary produced by the normal emitter. -/
@@ -67,8 +66,7 @@ def prepareNativeReceipt (f : Clif.Function) : Except String (PreparedNativeRece
   let ⟨hn⟩ ← requireNative (nativeProjectedNoEntryB f) "native SIMD control flow re-enters the entry block"
   let vc ← prepare body.vcode
   let ⟨hp⟩ ← requireNative (Driver.prepCheck body.vcode vc) "native SIMD preparation receipt rejected"
-  let ⟨hx⟩ ← requireNative (nativeExactOpsB vc) "native SIMD prepared instruction has havoc or clobbers"
-  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn, vc, hp, hx⟩
+  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn, vc, hp⟩
 
 /-- Check the allocation against the exact prepared code and emit the recorded artifact. -/
 def PreparedNativeReceipt.emit {f : Clif.Function} (r : PreparedNativeReceipt f)
@@ -207,9 +205,12 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
       r.vc.blocks[b]? = some vb ∧ vb.insts[k']? = some (.rets pins) ∧
       pins.length = (vals ++ shadow).length ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv entry ∧ xreg 29 t = xreg 29 entry ∧
-      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal entry reg) ∧
+      (∀ reg ∈ calleeSaved, slotVal t reg = slotVal entry reg) ∧
       (∀ addr, ¬ r.frameMask entry K G addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
       world.program = r.bin.program base ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field world) ∧
+      (∀ addr, G addr → t.mem addr = entry.mem addr) ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
         ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by
@@ -234,7 +235,7 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
   obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, _, h⟩ :=
     r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbody
       rfl hsym hMR r.ctxOk hMRo r.bodyReady r.bodyDefs r.prepOk (allocChecked_of_checkAlloc r.allocOk)
-      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargsBody) r.noEntry
+      hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargsBody) r.noEntry
       hread hhidden hsource hargsBody hstack hm
   exact ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, h⟩
 
