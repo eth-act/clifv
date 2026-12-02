@@ -33,3 +33,8 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.nativeQArgsIn_body
 #print axioms Backend.Proof.retRegsK_pins
 #print axioms E2E.nativeQArgsAtEntry_of_body
+#print axioms E2E.nativeQEntryLoad_seq
+#print axioms E2E.nativeQEntryLoads_run
+#print axioms Backend.Proof.nativeQEntryCheck_steps
+#print axioms E2E.withQMem_memRefines
+#print axioms E2E.withQMem_memRefinesFP
