@@ -148,4 +148,44 @@ theorem os_nativeQSem_select {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : En
       (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) c) :=
   os_withQSelect F ctx env base d n m c
 
+/-- The direct 64-bit nonzero condition does not require scalar-only
+context invariants. This is the emitted condition for a plain i64 input. -/
+theorem nativeNotZero64_cond {F : BitVec 64 → Prop} {isem : Sem} {ctx : Ctx}
+    {st st' : LState} {x : Nat} (ht : ctx.valueType? x = some (.int 64))
+    (hx : x < st.nextVreg) (hf : Frag st st' []) :
+    CondCode F isem ctx st st' (.data 123 1 [.reg (.vreg x .int), .data 93 1 []])
+      (fun fr b => ∃ v, fr.regs x = some v ∧ b = Clif.Sem.truthy v.bits) := by
+  refine CondCode.notZero (ms := []) (i := 1) (sz := .size64) rfl hf
+    (Nat.lt_of_lt_of_le hx hf.mono) ?_
+  rintro fr ρ b hh hdf ⟨v, hv, rfl⟩
+  refine ⟨UsesLo.nil _ _, .inr (by simp [hv]), fun w => Runs.nil ?_⟩
+  have hty := vholds_ty hdf ht hv
+  obtain ⟨vty, vb⟩ := v
+  cases vty <;> simp [CTy.ofClif] at hty
+  rw [opnd64_vholds (hh x _ hv)]
+  rfl
+
+/-- Check a direct i64 condition receipt, including the exact register, the
+absence of emitted instructions, and the allocation watermark. -/
+def nativeNotZero64B (ctx : Ctx) (st st' : LState) (x : Nat) (v : V) : Bool :=
+  match v with
+  | .data 123 1 [.reg (.vreg d .int), .data 93 1 []] =>
+    (d == x) && decide (ctx.valueType? x = some (.int 64)) &&
+      decide (x < st.nextVreg) && decide (st.nextVreg ≤ st'.nextVreg) &&
+      decide (st'.emitted = st.emitted)
+  | _ => false
+
+theorem nativeNotZero64B_sound {F : BitVec 64 → Prop} {isem : Sem}
+    {ctx : Ctx} {st st' : LState} {x : Nat} {v : V}
+    (h : nativeNotZero64B ctx st st' x v = true) :
+    CondCode F isem ctx st st' v
+      (fun fr b => ∃ cv, fr.regs x = some cv ∧ b = Clif.Sem.truthy cv.bits) := by
+  unfold nativeNotZero64B at h
+  split at h
+  · rename_i d
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+    obtain ⟨⟨⟨⟨rfl, ht⟩, hx⟩, hm⟩, he⟩ := h
+    exact nativeNotZero64_cond ht hx ⟨by simpa using he, hm, by simp⟩
+  · cases h
+
 end E2E

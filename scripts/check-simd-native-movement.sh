@@ -10,6 +10,7 @@ cat > "$d/witness.lean" <<'LEAN'
 import FV.Backend.Asm
 import FV.Backend.Regalloc
 import FV.E2E.NativeQABI
+import FV.E2E.GuardedQSelect
 import FV.Front.Raw
 
 open Backend
@@ -37,6 +38,16 @@ def prepared (src : List String) : Except String VCode := do
   prepareChecked vc
 
 def main (args : List String) : IO Unit := do
+  let f ← checked ((Front.Raw.parseFunction [
+    "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",
+    "block0(v0: i64, v1: i8x16, v2: i8x16, v3: i64):", "v4 = select v0, v1, v2", "return v4", "}"]).mapError reprStr)
+  let (ctx, _, st) ← checked (buildCtx f true)
+  let (some cond, st', _) ← checked (runTerm ctx "is_nonzero_cmp" [.value 0] st)
+    | throw (IO.userError "no i64 select condition")
+  unless E2E.nativeNotZero64B ctx st st' 0 cond do
+    throw (IO.userError "rejected actual i64 select condition")
+  if E2E.nativeNotZero64B ctx st st' 3 cond then
+    throw (IO.userError "accepted i64 select condition for the wrong argument")
   let tys := String.intercalate ", " (List.replicate 9 "i8x16")
   let decls := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}: i8x16")
   let vs := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}")
