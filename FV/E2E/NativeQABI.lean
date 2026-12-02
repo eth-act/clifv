@@ -167,22 +167,28 @@ theorem stackArgAt_blWord {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
   exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
     (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
 
-/-- An indirect call encoded from its physical target register has the same
-stack-argument preservation contract. -/
-theorem stackArgAt_blr {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
-    (h : StackArgAt v off s) (env : Env) {n : Nat} (hn : n ≤ 30) :
-    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧ StackArgAt v off (Arm.exec_inst a s) := by
+private theorem encodedBlr_exec (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧ ∀ s,
+      Arm.exec_inst a s = Arm.w .PC (Arm.r (.GPR (rnum n)) s)
+        (Arm.w (.GPR 30#5) (Arm.r .PC s + 4) s) := by
   let a := Arm.ArmInst.BR (.Uncond_branch_reg
     { opc := 1, op2 := 31, op3 := 0, Rn := BitVec.ofNat 5 n, op4 := 0 })
   have hdecode : (Insn.blr (.x n)).toArmInst env = .ok a := by
     simp [a, Insn.toArmInst, Insn.armFields, Reg.encZR, hn, Arm.ArmInst.norm, Functor.map,
       Except.map, bind, Except.bind, pure, Except.pure]
-  refine ⟨a, hdecode, ?_⟩
+  refine ⟨a, hdecode, fun s => ?_⟩
   have hn' : (BitVec.ofNat 5 n).toNat < 31 := by
     rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
     omega
-  dsimp only [a]
-  rw [ExecWords.blr_exec _ hn']
+  exact ExecWords.blr_exec _ hn' s
+
+/-- An encoded indirect call preserves a prepared stack argument. -/
+theorem stackArgAt_blr {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
+    (h : StackArgAt v off s) (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧ StackArgAt v off (Arm.exec_inst a s) := by
+  obtain ⟨a, hdecode, hstep⟩ := encodedBlr_exec env hn
+  refine ⟨a, hdecode, ?_⟩
+  rw [hstep]
   exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
     (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
 
@@ -218,6 +224,24 @@ theorem nativeQArgsIn_call {sig : Clif.Signature} {args : List Clif.Val} {s : Ar
       simpa [regVal, Arm.r_of_w_different, hne] using hv
     case v n =>
       simpa [regVal, Arm.r_of_w_different] using hv
+
+/-- Decoding and executing a relocated direct call preserves the checked signature. -/
+theorem nativeQArgsIn_blWord {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args s)
+    {d : Int} (hd : BinCheck.blRange d = true) :
+    ∃ a, Arm.decode_raw_inst (BinCheck.blW d) = some a ∧
+      NativeQArgsIn sig args (Arm.exec_inst a s) := by
+  obtain ⟨hdecode, hstep⟩ := ExecWords.blW_exec hd
+  exact ⟨_, hdecode, (hstep s).symm ▸ nativeQArgsIn_call hsig h _ _⟩
+
+/-- Executing the encoded indirect call preserves the same checked signature. -/
+theorem nativeQArgsIn_blr {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args s)
+    (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧
+      NativeQArgsIn sig args (Arm.exec_inst a s) := by
+  obtain ⟨a, hdecode, hstep⟩ := encodedBlr_exec env hn
+  exact ⟨a, hdecode, (hstep s).symm ▸ nativeQArgsIn_call hsig h _ _⟩
 
 /-- The actual prologue preserves each argument of the native signature: register
 arguments stay in their pins and stack arguments are read relative to entry SP. -/
