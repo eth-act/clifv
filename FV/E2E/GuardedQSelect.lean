@@ -188,4 +188,57 @@ theorem nativeNotZero64B_sound {F : BitVec 64 → Prop} {isem : Sem}
     exact nativeNotZero64_cond ht hx ⟨by simpa using he, hm, by simp⟩
   · cases h
 
+/-- Validate the complete selector output for the direct i64 condition case.
+The selected code must compare the actual input against zero and select the
+two source registers in order. -/
+def nativeSelect64B (ctx : Ctx) (st st' : LState) (c x y : Nat) (out : V) : Bool :=
+  let d := st.nextVreg
+  match out with
+  | .regsVec [[.vreg dst .float]] =>
+    (dst == d) && decide (ctx.valueType? c = some (.int 64)) &&
+      decide (c < d ∧ x < d ∧ y < d) &&
+      decide (st'.nextVreg = d + 1) &&
+      decide (st'.emitted = st.emitted ++
+        #[cmpXzr .size64 c, .vecCSel (.vreg d .float) (.vreg x .float) (.vreg y .float) .ne])
+  | _ => false
+
+/-- The checked direct i64 vector select receipt implies the source statement
+contract, without a separate assumption about condition compilation. -/
+theorem nativeSelect64B_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {lctx : Ctx}
+    {st st' : LState} {c x y : Nat} {out : V} {sh : Clif.VShape} {results : List Nat}
+    (hb : Refines F base) (hMR : MRStable F MR)
+    (hcheck : nativeSelect64B lctx st st' c x y out = true) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOk (nativeQSem F Rd ctx base) MR env p lctx
+        (.select (.vec sh) c x y) results st rss st' ms := by
+  unfold nativeSelect64B at hcheck
+  split at hcheck
+  · rename_i d
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcheck
+    obtain ⟨⟨⟨⟨rfl, ht⟩, hc, hx, hy⟩, hn⟩, he⟩ := hcheck
+    obtain ⟨hR, _, _, hQ⟩ := nativeQSem_refines (Rd := Rd) (ctx := ctx) hb
+    have hcond := nativeNotZero64_cond (F := F) (isem := nativeQSem F Rd ctx base) ht hc (Frag.nil _)
+    have hflag : CondFlag cmpXzr (.data 123 1 [.reg (.vreg c .int), .data 93 1 []])
+        (cmpXzr .size64 c) .ne := Or.inr (Or.inl ⟨c, 1, .size64, rfl, rfl, rfl, rfl⟩)
+    obtain ⟨_, ms, hf, hsem⟩ := condCode_qselect hR hQ hcond hflag
+      (ca := .float) (cb := .float) hx hy
+    have hem : st'.emitted = st.emitted ++ ms.toArray := by
+      rw [he, ← hf.emitted]
+      rfl
+    refine ⟨ms, _, hem, rfl, lowerInstOk_runs_c hMR (by omega) ?_ rfl ?_⟩
+    · intro i hi r hr
+      have hd := hf.defs i hi r hr
+      simpa [LState.emit, LState.fresh, hn] using hd
+    · intro fr cm ρ w vals cm' _ hh hdf ho
+      obtain ⟨cv, a, b, hcv, hxa, hyb, rfl, rfl⟩ := evalInst_select_ok ho
+      have hxv := getAs_ok hxa
+      have hyv := getAs_ok hyb
+      obtain ⟨hu, hr⟩ := hsem fr ρ _ hh hdf ⟨cv, hcv, rfl⟩ (by simp [hxv]) (by simp [hyv])
+      exact ⟨rfl, hu, .inl (Nat.le_refl _), _, rfl, (hr w).imp fun ρ' _ _ h => by
+        rw [h]
+        unfold Clif.Sem.select
+        split <;> first | exact hh _ _ hxv | exact hh _ _ hyv⟩
+  · cases hcheck
+
 end E2E
