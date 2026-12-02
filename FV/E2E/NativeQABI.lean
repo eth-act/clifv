@@ -318,6 +318,37 @@ theorem nativeArgStore_step {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Se
       refine ⟨w', ?_, by simpa only [BitVec.setWidth_eq] using hw⟩
       simpa [nativeArgStores] using hs
 
+/-- Execute an emitted mixed-width stack row before the remaining fragment.
+Only memory changes: the virtual register environment is passed through. -/
+theorem seqRun_nativeArgStore_cons {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefinesR Rd F ctx.slotBase syms base)
+    (hFP : MemRefinesFP Rd F ctx.slotBase base) {off x bytes : Nat} {cls : RegClass}
+    (hwidth : (cls = .int ∧ (bytes = 1 ∨ bytes = 2 ∨ bytes = 4 ∨ bytes = 8)) ∨
+      (cls = .float ∧ (bytes = 4 ∨ bytes = 8 ∨ bytes = 16)))
+    (ρ : Nat → CV) (w : Arm.ArmState) (rest : List MInst)
+    (hav : Avoids F bytes (spOf w + BitVec.ofNat 64 off)) :
+    ∃ w', SameWorld F w' (Arm.write_mem_bytes bytes (spOf w + BitVec.ofNat 64 off)
+        ((ρ x).setWidth (bytes * 8)) w) ∧
+      seqRun (withQMem F Rd ctx base)
+        (nativeArgStores [((.stack off, .vreg x cls), bytes)] ++ rest) ρ w =
+      (seqRun (withQMem F Rd ctx base) rest ρ w').map SeqEnd.succ := by
+  let i := if bytes = 16 then
+      MInst.store .fpuStore128 (.vreg x cls) (.spOffset off) trustedFlags
+    else stackArgStore (.vreg x cls) bytes (.spOffset off)
+  have hi : nativeArgStores [((.stack off, .vreg x cls), bytes)] = [i] := by
+    by_cases h : bytes = 16 <;> simp [nativeArgStores, i, h]
+  obtain ⟨w', hs, hw⟩ := nativeArgStore_step hM hFP (x := x) hwidth (ρ x) w hav
+  have hstep := hs i (by simp [hi])
+  have hop : i.operands = .ok #[(⟨x, cls, .use, .early, .reg⟩ : Operand)] := by
+    by_cases h : bytes = 16
+    · simp only [i, h, ite_true]; rfl
+    · simp only [i, h, ite_false, stackArgStore]
+      cases cls <;> rfl
+  have huse : vuses #[(⟨x, cls, .use, .early, .reg⟩ : Operand)] ρ = [ρ x] := rfl
+  refine ⟨w', hw, ?_⟩
+  simp only [hi, List.cons_append, List.nil_append, seqRun, hop, huse, hstep]
+  simp [Operand.isDef, vdefUpd, writeV]
+
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
 call fragment. -/
