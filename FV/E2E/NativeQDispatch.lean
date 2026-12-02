@@ -721,4 +721,61 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
   exact ⟨n₀ + n, b, k, vb, pins, vals, w, hb, hi, hlen, hpost, trace_add (T := R.GoodX) ht₀ ht,
     by simpa only [iterN_add] using hret⟩
 
+open E2E in
+/-- Realize a returning VCode trace through the native epilogue using the
+checker's terminal store, not a separately replayed allocation trace. -/
+theorem realizes_nativeQ_checked_return {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hFrame : ∀ w, Ok w R.F)
+    {ra : BitVec 64} (hent : AbiCall R.fb R.base ra R.s0)
+    {s : Arm.ArmState} {c : MConf CV Arm.ArmState} {v : VConf CV Arm.ArmState}
+    {last : VState CV Arm.ArmState} {vals : List CV} {w : Arm.ArmState}
+    {rel : MConf CV Arm.ArmState → VConf CV Arm.ArmState → Prop}
+    (hSim : IsSimulation R.vc R.rf
+      (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep rel)
+    (hReal : Realizes R.vc R.rf (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.step
+      (fun t d => P t ∧ ∃ j ps T, QWA R t j ps T d) R.GoodX)
+    (hprefix : Star (VStep R.vc (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok))) v (.run last))
+    (hfinish : VStep R.vc (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) (.run last) (.ret vals w))
+    (hkeep : ∀ m, rel (.ret vals m w) (.ret vals w) →
+      ∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (regVal R.s0 r))
+    (hrel : rel c v) (hp : P s) {j : Nat} {ps : PState} {T : List Line}
+    (hq : QWA R s j ps T c)
+    (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0) :
+    ∃ (n b k : Nat) (vb : VBlock) (pins : List (Reg × Reg)), let t := iterN R.step n s
+      R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧ pins.length = vals.length ∧
+      (∀ i < n, R.GoodX (iterN R.step i s)) ∧
+      Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
+      (∀ r ∈ calleeSaved, slotVal t r = slotVal R.s0 r) ∧
+      (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      w.program = R.fb.program R.base ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field w) ∧
+      (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
+      ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
+  obtain ⟨n, before, after, ht, _, ⟨j', ps', T', hq'⟩, _, hs, hr⟩ :=
+    nativeQ_forward_before_return hSim hReal hprefix hfinish hrel hp hq
+  cases after with
+  | run _ => obtain ⟨_, h⟩ := hSim.run hr; cases h
+  | halt _ => cases hSim.halt hr
+  | ret outs m world =>
+    cases hSim.ret hr
+    have hs' := hs
+    rw [← nativeReceipt_sem_eq_of_frame hFrame] at hs'
+    obtain ⟨b, k, a, its, vb, pins, rfl, hb, hi, hlen⟩ := nativeReceipt_return_step hR hs'
+    have hleaf : R.af.frame = false →
+        xreg 29 (iterN R.step n s) = xreg 29 R.s0 ∧ xreg 30 (iterN R.step n s) = xreg 30 R.s0 := fun hf =>
+      let h := RL.leafRegs hR ht hf
+      ⟨h.1.trans (hLeaf hf).1, h.2.trans (hLeaf hf).2⟩
+    obtain ⟨nr, htr, hpc, herr, hsp, hfp, hmem, hprog, hsave, hfield, hout⟩ :=
+      realizes_returnNativeQ hR hent hq' hb hi hs (hkeep m hr) hleaf
+    obtain ⟨_, hq''⟩ := qa_q hq'.qa
+    have hw := (q_stRel hq'').world
+    refine ⟨n + nr, b, k, vb, pins, hb, hi, hlen, trace_add ht htr, ?_⟩
+    rw [iterN_add]
+    exact ⟨hpc, herr, hsp, hfp, hsave, fun addr ha => by rw [hmem]; exact hw.2.1 addr ha,
+      hprog.trans hw.2.2, hw.2.2.symm.trans (q_stRel hq'').prog,
+      fun field hf h29 h31 => (hfield field hf h29 h31).trans (hw.1 field hf),
+      fun addr ha => by rw [hmem]; exact (q_stRel hq'').gkeep addr ha, hout⟩
+
 end Backend.Proof
