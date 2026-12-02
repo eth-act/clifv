@@ -355,6 +355,24 @@ theorem realizes_runNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     exact ⟨n + m, j', ps', T', by simpa only [iterN_add] using hfinal,
       trace_add (T := fun u => R.GoodX u ∧ R.WReadsIn Ok u) ht ht'⟩
 
+/-- Combine explicit epilogue restores with the allocator's return tokens
+for untouched save slots. Only ABI-promised SIMD bits are compared. -/
+theorem native_return_saved_slots {s t : Arm.ArmState} {saves : List Reg} {m : Loc → CV}
+    (hrestore : ∀ r ∈ saves, slotVal t r = slotVal s r)
+    (hregs : ∀ r, r.allocatable = true → r ∉ saves → regVal t r = m (.reg r))
+    (hkeep : ∀ r ∈ calleeSaved, ckeep r (m (.reg r)) = ckeep r (regVal s r)) :
+    ∀ r ∈ calleeSaved, slotVal t r = slotVal s r := by
+  intro r hr
+  by_cases hsv : r ∈ saves
+  · exact hrestore r hsv
+  rcases calleeSaved_cases hr with ⟨j, rfl, hj₁, hj₂⟩ | ⟨j, rfl, hj₁, hj₂⟩
+  · have h := hkeep (.x j) hr
+    rw [← hregs (.x j) (calleeSaved_x hj₁ (by omega)).2 hsv] at h
+    exact setWidth128_inj h
+  · have h := hkeep (.v j) hr
+    rw [← hregs (.v j) (calleeSaved_v hj₁ hj₂).2 hsv] at h
+    exact setWidth128_inj h
+
 open E2E in
 /-- Execute the concrete epilogue from the last allocated return item.
 The values observed at the ABI pins are those of the actual guarded
