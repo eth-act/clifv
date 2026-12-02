@@ -31,83 +31,6 @@ private theorem legacy_not_qMem {ctx : FnCtx} {i : MInst}
       (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) := by
   constructor <;> rintro d am fl rfl <;> simp [MInst.isCtl, FormOk, MInst.isPoolLoad, IsQSelectForm] at h
 
-/-- Counted dispatch for checked native movement, using the scalar/select
-step unchanged on instructions outside guarded Q memory. -/
-theorem realizes_stepNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
-    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
-    (hYF : ∀ a, R.F a → Y a)
-    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
-    (hT : R.vc.hasTryCall = true →
-      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
-    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
-    (hcov : FormsCoveredNativeQ R.ctx R.vc)
-    {s : Arm.ArmState} {j : Nat} {ps : PState} {T : List Line} {c c' : MConf CV Arm.ArmState}
-    (hq : QW R s j ps T c) (hA : AInv R c) (hP : P s)
-    (hG : MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf c c')
-    (hguard : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
-      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → IsQMemForm i → Ok w Y)
-    (hns : ∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) :
-    ∃ n c'', MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf c c'' ∧
-      MConf.ShapeEq c'' c' ∧ AInv R c'' ∧ R.QWn j ps T c c'' (iterN R.step n s) ∧
-      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) ∧
-      countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps T c c'' s n ∧ R.FRFree s n := by
-  by_cases legacy : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
-    R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
-    i.isCtl = true ∨ FormOk R.ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i
-  · have he : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
-        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → ∀ us,
-        E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok) i us w = R.semGS Ok i us w := by
-      intro b k allocs its m w vb i hc hb hi us
-      have hn := legacy_not_qMem (legacy b k allocs its m w vb i hc hb hi)
-      exact withQMem_other hn.1 hn.2 us w
-    have hold := hG.resem he
-    obtain ⟨n, c'', hm, hsh, hA', hq', ht, hcnt, hl, hf⟩ :=
-      realizes_stepCWSFQSelect hR Ok hC hT hTls legacy hq hA hP hold hns
-    exact ⟨n, c'', hm.resem (fun b k a t m w vb i hc hb hi us => (he b k a t m w vb i hc hb hi us).symm),
-      hsh, hA', hq', ht, hcnt, hl, hf⟩
-  · cases hG with
-    | move => exact False.elim (legacy (by intro _ _ _ _ _ _ _ _ h; cases h))
-    | @op b k allocs its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hlen hho hcl hn =>
-      have hmem : IsQMemForm i := by
-        have hn : ¬ (i.isCtl = true ∨ FormOk R.ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i) := by
-          intro h
-          apply legacy
-          intro b' k' a' t' m' w' vb' i' hc hb' hi'
-          cases hc
-          rw [hb] at hb'; cases hb'
-          rw [hi] at hi'; cases hi'
-          exact h
-        rcases hcov b vb k i hb hi with hc | hf | hp | hqsel | hm
-        · exact (hn (.inl hc)).elim
-        · exact (hn (.inr (.inl hf))).elim
-        · exact (hn (.inr (.inr (.inl hp)))).elim
-        · exact (hn (.inr (.inr (.inr hqsel)))).elim
-        · exact hm
-      have hOk := hguard b k allocs its m w vb i rfl hb hi hmem
-      obtain ⟨d, am, fl, _, hform⟩ := hmem
-      have hsr := q_stRel hq.q
-      have herr : Arm.r .ERR w = .None := by
-        rw [← hsr.world.1 .ERR (by simp [Masked]), hsr.err]
-      obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs
-      cases hn with
-      | next hk =>
-        obtain ⟨n, c'', hstep, ⟨hq', hgood, hlen'⟩, hf⟩ :=
-          realizes_guardedQMemNAF hR hq hb hi hform hop hsz hs hlen hk
-        have hop0 : opCalls R.vc (.run ⟨b, .op k allocs :: its, m, w⟩) = 0 := by
-          rcases hform with rfl | rfl <;> simp [opCalls, hb, hi, MInst.isCallI]
-        have hrun : ∃ r, c'' = .run r := by
-          cases hstep with
-          | op hb' hi' _ _ hs' _ _ _ hn' =>
-            rw [hb] at hb'; cases hb'
-            rw [hi] at hi'; cases hi'
-            obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs'
-            cases hn' with
-            | next => exact ⟨_, rfl⟩
-        exact ⟨n, c'', hstep, MStep.shapeEq hstep (MStep.op hb hi hop hsz hs hlen hho hcl (MNext.next hk)),
-          aInv_step_anySem hR hq.q hA hstep, hq',
-          (fun a ha => ⟨(hgood a ha).1.1, Y, hYF, .inr ⟨w, hOk⟩, (hgood a ha).2⟩),
-          hop0.symm ▸ countIn_zero_of (fun a ha => (hgood a ha).1.2), RL.segLenA_of_run hrun hlen', hf⟩
-
 /-- A Q load or store has no allocated havoc or register clobbers. Its
 guarded step identifies the exact successor, not just the item shape. -/
 theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
@@ -172,6 +95,75 @@ theorem realizes_qMem_exact {R : RL} (hR : R.Wf)
       have he := qMemMStep_det hb hi hm₀ herr hreal hstep
       cases he
       exact ⟨n, hseg, hf⟩
+
+/-- Counted dispatch for checked native movement, using the scalar/select
+step unchanged on instructions outside guarded Q memory. -/
+theorem realizes_stepNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc)
+    {s : Arm.ArmState} {j : Nat} {ps : PState} {T : List Line} {c c' : MConf CV Arm.ArmState}
+    (hq : QW R s j ps T c) (hA : AInv R c) (hP : P s)
+    (hG : MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf c c')
+    (hguard : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → IsQMemForm i → Ok w Y)
+    (hns : ∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) :
+    ∃ n c'', MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf c c'' ∧
+      MConf.ShapeEq c'' c' ∧ AInv R c'' ∧ R.QWn j ps T c c'' (iterN R.step n s) ∧
+      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) ∧
+      countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps T c c'' s n ∧ R.FRFree s n := by
+  by_cases legacy : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+    R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+    i.isCtl = true ∨ FormOk R.ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i
+  · have he : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → ∀ us,
+        E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok) i us w = R.semGS Ok i us w := by
+      intro b k allocs its m w vb i hc hb hi us
+      have hn := legacy_not_qMem (legacy b k allocs its m w vb i hc hb hi)
+      exact withQMem_other hn.1 hn.2 us w
+    have hold := hG.resem he
+    obtain ⟨n, c'', hm, hsh, hA', hq', ht, hcnt, hl, hf⟩ :=
+      realizes_stepCWSFQSelect hR Ok hC hT hTls legacy hq hA hP hold hns
+    exact ⟨n, c'', hm.resem (fun b k a t m w vb i hc hb hi us => (he b k a t m w vb i hc hb hi us).symm),
+      hsh, hA', hq', ht, hcnt, hl, hf⟩
+  · cases hG with
+    | move => exact False.elim (legacy (by intro _ _ _ _ _ _ _ _ h; cases h))
+    | @op b k allocs its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hlen hho hcl hn =>
+      have hmem : IsQMemForm i := by
+        have hn : ¬ (i.isCtl = true ∨ FormOk R.ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i) := by
+          intro h
+          apply legacy
+          intro b' k' a' t' m' w' vb' i' hc hb' hi'
+          cases hc
+          rw [hb] at hb'; cases hb'
+          rw [hi] at hi'; cases hi'
+          exact h
+        rcases hcov b vb k i hb hi with hc | hf | hp | hqsel | hm
+        · exact (hn (.inl hc)).elim
+        · exact (hn (.inr (.inl hf))).elim
+        · exact (hn (.inr (.inr (.inl hp)))).elim
+        · exact (hn (.inr (.inr (.inr hqsel)))).elim
+        · exact hm
+      have hOk := hguard b k allocs its m w vb i rfl hb hi hmem
+      have hstep := MStep.op hb hi hop hsz hs hlen hho hcl hn
+      obtain ⟨n, ⟨hq', hgood, hlen'⟩, hf⟩ := realizes_qMem_exact hR hq hb hi hmem hstep
+      obtain ⟨d, am, fl, _, hform⟩ := hmem
+      have hsr := q_stRel hq.q
+      have herr : Arm.r .ERR w = .None := by
+        rw [← hsr.world.1 .ERR (by simp [Masked]), hsr.err]
+      obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs
+      cases hn with
+      | next hk =>
+        have hop0 : opCalls R.vc (.run ⟨b, .op k allocs :: its, m, w⟩) = 0 := by
+          rcases hform with rfl | rfl <;> simp [opCalls, hb, hi, MInst.isCallI]
+        exact ⟨n, _, hstep, MConf.shapeEq_rfl _, aInv_step_anySem hR hq.q hA hstep, hq',
+          (fun a ha => ⟨(hgood a ha).1.1, Y, hYF, .inr ⟨w, hOk⟩, (hgood a ha).2⟩),
+          hop0.symm ▸ countIn_zero_of (fun a ha => (hgood a ha).1.2),
+          RL.segLenA_of_run ⟨_, rfl⟩ hlen', hf⟩
 
 /-- The counted allocation simulation for scalar code mixed with checked
 native Q loads, stores, and selects. -/
