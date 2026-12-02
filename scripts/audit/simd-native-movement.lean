@@ -219,3 +219,4 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeStackSchedule_caller_avoids
 #print axioms E2E.NativeBinaryMatch.abiCall
 #print axioms E2E.NativeReceiptArtifact.linked_entry
+#print axioms E2E.NativeReceiptArtifact.linked_return

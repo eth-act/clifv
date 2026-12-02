@@ -67,4 +67,38 @@ theorem NativeReceiptArtifact.linked_entry {f : Clif.Function} {k : Nat} {rf : R
       exact hstackCode off v hm i hi
     · simpa only [spv_enterAt, read_mem_bytes_enterAt] using hv.bytes
 
+/-- For an out-of-code return address, the return established by the native
+machine theorem is the one selected by `linkedCall`. Replay equality lets
+the checked layout justify first return even for an external binary slice. -/
+theorem NativeReceiptArtifact.linked_return {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) {base : BitVec 64} {actual : FnBin}
+    (hmatch : NativeBinaryMatch actual r.bin) {caller : Arm.ArmState}
+    {X : ExtSem} {H : ArmHooks} {n : Nat}
+    (hra : ∀ i < actual.words.size,
+      Arm.r .PC caller + 4 ≠ base + BitVec.ofNat 64 (4 * i))
+    (hret : RetOf (r.linkArt base actual) caller
+      (runX (ArmStepX X H r.asm) n (enterAt (r.linkArt base actual) caller))) :
+    let a := r.linkArt base actual
+    linkedCall (ArmStepX X H r.asm) a caller =
+      Arm.set_program (runX (ArmStepX X H r.asm) n (enterAt a caller)) caller.program := by
+  let a := r.linkArt base actual
+  obtain ⟨lm, hlm⟩ := FnAsm.layout_labelOffsets r.encoded
+  refine linkedCall_first hret fun i hi hri => ?_
+  have hprog : (runX (ArmStepX X H r.asm) i (enterAt a caller)).program = r.bin.program base := by
+    have hp := hri.2.2.1
+    change _ = actual.program base at hp
+    simpa only [FnBin.program, hmatch.words] using hp
+  have hpc : ∀ j < r.bin.words.size,
+      Arm.r .PC (runX (ArmStepX X H r.asm) i (enterAt a caller)) ≠
+        base + BitVec.ofNat 64 (4 * j) := by
+    intro j hj
+    rw [hri.1]
+    exact hra j (by simpa only [hmatch.words] using hj)
+  have hn := retStuck (a := r.linkArt base r.bin) (X := X) (H := H) r.encoded hlm hprog hpc
+    (n - i - 1)
+  change Arm.r .ERR (runX (ArmStepX X H r.asm) (n - i - 1 + 1)
+    (runX (ArmStepX X H r.asm) i (enterAt a caller))) ≠ .None at hn
+  rw [← runX_add, show i + (n - i - 1 + 1) = n by omega] at hn
+  exact hn hret.2.1
+
 end E2E
