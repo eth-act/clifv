@@ -200,7 +200,12 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
           env.extern ext.name = some fext ∧
           fext inputs (trace j).mem = .returned outputs (trace (j + 1)).mem ∧
           outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
-          (trace j).frame.regs.setMany results outputs = some (trace (j + 1)).frame.regs) ∧
+          (trace j).frame.regs.setMany results outputs = some (trace (j + 1)).frame.regs ∧
+          trace (j + 1) = { trace j with
+            frame := { (trace j).frame with
+              regs := (trace (j + 1)).frame.regs
+              body := s.frame.body.drop (j + 1) }
+            mem := (trace (j + 1)).mem }) ∧
       Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
   obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
@@ -218,9 +223,10 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
   obtain ⟨ext, fext, inputs, outputs, mem, regs, href, hargs, hin, henv, hout, hty, hregs, hnext⟩ :=
     nativeAtomicDirectCall_result hbody (fun ext _ => Clif.Program.bare_func? _ ext.name) hrun'
   have he := Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext)
-  refine ⟨ext, fext, inputs, outputs, href, hargs, hin, henv, ?_, hty, ?_⟩
+  refine ⟨ext, fext, inputs, outputs, href, hargs, hin, henv, ?_, hty, ?_, ?_⟩
   · rw [he]; exact hout
   · rw [he]; exact hregs
+  · rw [he]
 
 /-- Read native callee results at the physical return pins in order. The
 caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/
