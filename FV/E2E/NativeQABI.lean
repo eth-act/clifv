@@ -277,4 +277,47 @@ theorem nativeQArgsIn_body {sig : Clif.Signature} {args : List Clif.Val}
     rw [stackArg_bodyBytes hbody hroom hv.fits]
     exact hv.bytes
 
+/-- Body-entry argument contract for native instruction-selection simulation. -/
+def NativeQArgsAtEntry (F : BitVec 64 → Prop) (sig : Clif.Signature)
+    (args : List Clif.Val) (body : Arm.ArmState) : Prop :=
+  ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+    args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty ∧ locs.length = args.length ∧
+    ∀ loc v, (loc, v) ∈ locs.zip args → match loc with
+      | .reg r => VHolds v (regVal body r)
+      | .stack off =>
+        let a := xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))
+        Avoids F v.ty.bytes a ∧ (Arm.read_mem_bytes v.ty.bytes a body).setWidth v.ty.width = v.bits
+
+/-- The ABI and prologue establish the body contract. Incoming stack arguments
+are outside a private region lying below entry SP. -/
+theorem nativeQArgsAtEntry_of_body {sig : Clif.Signature} {args : List Clif.Val}
+    {af : AFunc} {entry body : Arm.ArmState} {K : Nat} {F : BitVec 64 → Prop}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args entry)
+    (hbody : BodyEntry af entry body) (hroom : StackAvail K af entry)
+    (hframe : af.frame = true) (hF : ∀ a, F a → a.toNat < (spv entry).toNat) :
+    NativeQArgsAtEntry F sig args body := by
+  obtain ⟨locs, area, hl, hlen, hv⟩ := nativeQArgsIn_body hsig h hbody hroom
+  obtain ⟨ls, bs, hl', hty, _, hin⟩ := h
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  refine ⟨locs, area, hl, hty, hlen, fun loc v hm => ?_⟩
+  cases loc with
+  | reg r => exact hv _ _ hm
+  | stack off =>
+    have ha : xreg 29 body + BitVec.ofInt 64 (16 + (off : Int)) =
+        spv entry + BitVec.ofNat 64 off := by
+      rw [BitVec.ofInt_add]
+      exact qStackAddr_eq _ _ off (by simpa [hframe] using hbody.fp)
+    change Avoids F v.ty.bytes (xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))) ∧ _
+    rw [ha]
+    refine ⟨?_, hv _ _ hm⟩
+    have hfit := (hin _ _ hm).fits
+    intro k hk hprivate
+    rw [BitVec.add_assoc, ← BitVec.ofNat_add] at hprivate
+    have hk' : (BitVec.ofNat 64 (off + k)).toNat = off + k := by
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    have hh := hF _ hprivate
+    rw [BitVec.toNat_add_of_lt (by rw [hk']; omega), hk'] at hh
+    omega
+
 end E2E
