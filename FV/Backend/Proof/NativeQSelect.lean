@@ -364,4 +364,46 @@ theorem execQSelect_emitted_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap
     ha hb hc he oa
     (by omega) (by omega) (by omega)
 
+/-- The laid-out slice realizes a checked allocation of the virtual select,
+including word-for-word output, world, and frame preservation. -/
+theorem os_qSelect_emitted {F : BitVec 64 → Prop} {fa : FnAsm} {bin : FnBin}
+    {labels : Std.HashMap Lbl Nat} {base : BitVec 64} {j d n m : Nat} {cond : Cond}
+    {c : CheckCtx} {wh : String} {ops : Array Operand} {regs : Array Reg} {i' : MInst}
+    {s w w' : Arm.ArmState} {outs : List CV} {ctx : FnCtx} {ps ps' : PState} {lines suffix : List Line}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
+    (herr : Arm.r .ERR s = .None) (halign : Arm.CheckSPAlignment s)
+    (hemit : i'.lines ctx ps = .ok (lines, ps')) (hslice : fa.lines.toList.drop j = lines ++ suffix)
+    (hops : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).operands = .ok ops)
+    (hst : c.checkStatic wh ops (regs.map .reg) [] = .ok ())
+    (hasg : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).assign regs = .ok i')
+    (hw : SameWorld F s w)
+    (hsem : qSelectSem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond)
+      (useVals ops regs s) w = some (outs, w', .next)) :
+    let t := Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s
+    SameWorld F t w' ∧ FrameKeep F s t ∧
+      (∀ p ∈ defRegs ops regs outs, regVal t p.1.2 = p.2) ∧
+      (∀ r, r.allocatable = true → (∀ p ∈ (ops.zip regs).toList, p.1.isDef = true → p.2 ≠ r) →
+        regVal t r = regVal s r) := by
+  let env : Env := ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩
+  obtain ⟨t, ht, htW, htF, htD, htR, _⟩ :=
+    os_qSelect F env d n m cond c wh ops regs i' s w outs w' hops hst hasg hw halign herr hsem
+  have hops' : ops = #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .float, .use, .early, .reg⟩,
+      ⟨m, .float, .use, .early, .reg⟩] := Except.ok.inj hops.symm
+  subst ops
+  have ha := allocOk_of_checkStatic hst
+  obtain ⟨rd, rn, rm, rfl⟩ := regs3 ha.size
+  have hf := ha.fits
+  simp [RegFits] at hf
+  obtain ⟨⟨D, rfl, hD⟩, ⟨N, rfl, hN⟩, ⟨M, rfl, hM⟩⟩ := hf
+  have hassign : i' = .vecCSel (.v D) (.v N) (.v M) cond := (Except.ok.inj hasg).symm
+  subst i'
+  have he := execQSelect_emitted_run h hl hsz hprog hpc herr (by omega : D ≤ 31)
+    (by omega : N ≤ 31) (by omega : M ≤ 31) hemit hslice
+  change execQSelect ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩ D N M cond s = some t at ht
+  rw [he] at ht
+  cases Option.some.inj ht
+  exact ⟨htW, htF, htD, fun r hr hnd => htR r hr hnd (by simp [MInst.clobbers])⟩
+
 end Backend.Proof

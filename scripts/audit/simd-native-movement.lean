@@ -146,3 +146,4 @@ import FV.E2E.NativeReceiptRun
 #print axioms Backend.Proof.execQSelect_encoded_run
 #print axioms Backend.Proof.execQSelect_layout_run
 #print axioms Backend.Proof.execQSelect_emitted_run
+#print axioms Backend.Proof.os_qSelect_emitted
