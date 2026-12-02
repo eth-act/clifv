@@ -613,17 +613,21 @@ theorem nativeAtomicCall_tail {env : Clif.Env} {p : Clif.Program} {s : Clif.Stat
   | none => simp [hset] at hrun
   | some regs => exact ⟨regs, rfl, by simp [hs, Clif.continueWith, hset]⟩
 
-/-- In an activation whose calls resolve only through its environment,
-a returning direct-call statement cannot enter another interpreter frame
-or skip its continuation. -/
-theorem nativeAtomicDirectCall_step {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+/-- Recover the source arguments, results and memory of a successful atomic
+direct call, together with the exact caller continuation. -/
+theorem nativeAtomicDirectCall_result {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
     {fn : Clif.FnRef} {args results : List Clif.ValueId} {rest : List Clif.Stmt}
     {vals : List Clif.Val} {cm : Clif.Mem} {fuel : Nat}
     (hbody : s.frame.body = { results, inst := .call fn args } :: rest)
     (hlocal : ∀ ext, s.frame.func.extern? fn = some ext → p.func? ext.name = none)
     (hrun : Clif.runLoop env p (fuel + 1) s = .returned vals cm) :
-    ∃ t, Clif.step env p s = .next t ∧
-      t.frame.body = rest ∧ t.frame.func = s.frame.func ∧ t.callers = s.callers := by
+    ∃ ext fext inputs outputs mem regs,
+      s.frame.func.extern? fn = some ext ∧ s.frame.getMany args = .ok inputs ∧
+      inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
+      env.extern ext.name = some fext ∧ fext inputs s.mem = .returned outputs mem ∧
+      outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
+      s.frame.regs.setMany results outputs = some regs ∧
+      Clif.step env p s = .next { s with frame := { s.frame with regs, body := rest }, mem } := by
   have hs := Clif.step_call env p s rest results fn args hbody
   rw [Clif.runLoop_succ, hs] at hrun
   rw [hs]
@@ -656,10 +660,24 @@ theorem nativeAtomicDirectCall_step {env : Clif.Env} {p : Clif.Program} {s : Cli
             · simp only [hout, hresult, beq_self_eq_true, ite_true, Clif.continueWith] at hrun ⊢
               cases hset : s.frame.regs.setMany results outputs with
               | none => simp [hset] at hrun
-              | some regs => exact ⟨_, rfl, rfl, rfl, rfl⟩
+              | some regs => exact ⟨ext, fext, inputs, outputs, mem, regs,
+                  rfl, rfl, hty, henv, hout, hresult, hset, rfl⟩
             · simp [hout, hresult] at hrun
       · simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Clif.checkTys, hty,
           Clif.Res.check, Clif.Res.bind, Bind.bind, Clif.StepResult.ofRes] at hrun
+
+/-- A successful environment-resolved direct call resumes its caller. -/
+theorem nativeAtomicDirectCall_step {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {fn : Clif.FnRef} {args results : List Clif.ValueId} {rest : List Clif.Stmt}
+    {vals : List Clif.Val} {cm : Clif.Mem} {fuel : Nat}
+    (hbody : s.frame.body = { results, inst := .call fn args } :: rest)
+    (hlocal : ∀ ext, s.frame.func.extern? fn = some ext → p.func? ext.name = none)
+    (hrun : Clif.runLoop env p (fuel + 1) s = .returned vals cm) :
+    ∃ t, Clif.step env p s = .next t ∧
+      t.frame.body = rest ∧ t.frame.func = s.frame.func ∧ t.callers = s.callers := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hs⟩ :=
+    nativeAtomicDirectCall_result hbody hlocal hrun
+  exact ⟨_, hs, rfl, rfl, rfl⟩
 
 /-- Segment the body of a returning atomic activation, including ordinary
 direct calls resolved through the environment. The block terminator is
