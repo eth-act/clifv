@@ -3,7 +3,7 @@ import FV.E2E.GuardedQSelect
 import FV.E2E.NativeQABI
 import FV.Backend.Proof.NativeQContext
 import FV.E2E.NativeReceiptSim
-import FV.E2E.NativeReceiptEdge
+import FV.E2E.NativeReceiptRun
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -98,3 +98,7 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.NativeSourceStep.dfg_next
 #print axioms E2E.nativeEdge_dfg
 #print axioms E2E.nativeEdge_source
+#print axioms E2E.NativeCheckedBody.checked_term_next
+#print axioms E2E.NativeCheckedBody.checked_next
+#print axioms E2E.NativeRunTrace.refines
+#print axioms E2E.NativeRunTrace.source_returns

@@ -203,13 +203,29 @@ theorem nativeEdgeAliasesB_sound {a : Array (Option Nat)} {fuel : Nat} {t : Clif
       cases fuel <;> simp [nativeResolvedNum, lowerFunction.resolve, hn]
     exact hi.symm.trans he
 
+/-- The call selected by the source terminator, even if two targets have
+identical frame contents. -/
+def NativeSourceEdge (fr : Clif.Frame) (call : Clif.BlockCall) : Prop :=
+  fr.term = .jump call ∨
+    ∃ cond yes no v, fr.term = .brif cond yes no ∧ fr.get cond = .ok v ∧
+      call = (if Clif.Sem.truthy v.bits then yes else no)
+
+theorem NativeSourceEdge.unique {fr : Clif.Frame} {a b : Clif.BlockCall}
+    (ha : NativeSourceEdge fr a) (hb : NativeSourceEdge fr b) : a = b := by
+  rcases ha with ha | ⟨c, y, n, v, ha, hv, rfl⟩ <;>
+    rcases hb with hb | ⟨d, y', n', v', hb, hv', rfl⟩
+  · exact Clif.Terminator.jump.inj (ha.symm.trans hb)
+  · cases ha.symm.trans hb
+  · cases ha.symm.trans hb
+  · obtain ⟨rfl, rfl, rfl⟩ := Clif.Terminator.brif.inj (ha.symm.trans hb)
+    cases Clif.Res.ok.inj (hv.symm.trans hv')
+    rfl
+
 /-- Recover the block entry represented by a successful source jump or
 conditional step. Both forms preserve memory and the caller stack. -/
 theorem nativeEdge_source {env : Clif.Env} {p : Clif.Program} {s t : Clif.State}
     {call : Clif.BlockCall} (hb : s.frame.body = [])
-    (ht : s.frame.term = .jump call ∨
-      ∃ cond yes no v, s.frame.term = .brif cond yes no ∧ s.frame.get cond = .ok v ∧
-        call = (if Clif.Sem.truthy v.bits then yes else no))
+    (ht : NativeSourceEdge s.frame call)
     (hs : Clif.step env p s = .next t) :
     Clif.enterBlock s.frame call = .ok t.frame ∧ t.callers = s.callers ∧ t.mem = s.mem := by
   have heq : Clif.step env p s =
@@ -906,5 +922,127 @@ theorem nativeEdge_dfg {ctx : Ctx} {fr fr' : Clif.Frame} {call : Clif.BlockCall}
       rw [hqx, hty] at hc
       exact (congrArg CTy.ofClif hvty).trans (Option.some.inj hc).symm
     · exact hdfg.2 x ty v hty ((Driver.setMany_other hset hx).symm.trans hv)
+
+/-- Simulate a successful source transfer using the static terminator receipt.
+The destination and the conditional operand come from the source step, not
+from an externally supplied machine trace. -/
+theorem NativeCheckedBody.checked_term_next {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true)
+    {bi : Nat} {b : Clif.Block} {vb : VBlock} {s t : Clif.State}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hstatic : nativeBlockTermB body bi = true)
+    (hf : s.frame.func = f) (hempty : s.frame.body = []) (ht : s.frame.term = b.term)
+    (hcall : s.callers = []) (hnext : Clif.step env p s = .next t)
+    (hdfg : DFGCons body.ctx s.frame) (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld s.frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR s.frame.slots s.mem w) :
+    ∃ ti ρ' w' call target, f.blocks[ti]? = some target ∧
+      Driver.blockIdx? f call.block = some ti ∧ s.frame.func.block? call.block = some target ∧
+      NativeSourceEdge s.frame call ∧ Clif.enterBlock s.frame call = .ok t.frame ∧ t.callers = [] ∧
+      Star (VStep body.vcode (nativeQSem F Rd fn base))
+        (.run ⟨bi, vb.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld t.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR t.frame.slots t.mem w' := by
+  have hreg : ∀ x v, body.ctx.valueReg? x = some v → ∃ c, v = .vreg x c :=
+    fun x v hv => ⟨_, (nativeQCtxCheck_sound hctx).valueReg x v hv⟩
+  let sem := nativeQSem F Rd fn base
+  have hdriver : Driver.DriverSem sem := nativeQSem_driver hdsem
+  have href : Refines F sem := (nativeQSem_refines hbase).1
+  cases term : b.term with
+  | jump call =>
+    have hj : nativeJumpBlockB body bi = true := by simpa [nativeBlockTermB, hb, term] using hstatic
+    obtain ⟨ti, target, vt, hidx, htarget, hvt, hcheck, ha⟩ := nativeJumpBlockB_sound hb term hj
+    have htgt := hf ▸ nativeBlock_lookup hidx htarget
+    have hterm := ht.trans term
+    obtain ⟨hent, hcaller, _⟩ := nativeEdge_source hempty (Or.inl hterm) hnext
+    obtain ⟨file, hsim, hh, hmem, hslots⟩ :=
+      nativeJump_enter (sem := sem) hb htarget term hv hvt hcheck hreg hempty hterm hnext htgt
+        ha ρ w (fun l => hdriver.jump l w) hheld
+    exact ⟨ti, file, w, call, target, htarget, hidx, htgt, Or.inl hterm, hent, hcaller.trans hcall,
+      Star.single hsim, hh, hslots ▸ hmem ▸ hm⟩
+  | brif cond yes no =>
+    have hbr : nativeBrifB body bi = true := by simpa [nativeBlockTermB, hb, term] using hstatic
+    have hterm := ht.trans term
+    cases hcond : s.frame.get cond with
+    | trap c => simp [Clif.step, hempty, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes] at hnext
+    | stuck msg => simp [Clif.step, hempty, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes] at hnext
+    | ok v =>
+      have hrv : s.frame.regs cond = some v := by
+        simp only [Clif.Frame.get] at hcond
+        cases hr : s.frame.regs cond <;> simp_all [Clif.Res.ofOption]
+      have hty : body.ctx.valueType? cond = some (CTy.ofClif v.ty) := by
+        cases hct : body.ctx.valueType? cond with
+        | none => simp [nativeBrifB, hb, hv, term, hct] at hbr
+        | some ty => exact congrArg some (hdfg.2 cond ty v hct hrv).symm
+      obtain ⟨hcheck, ti, target, vt, hidx, htgt, hvt, harm⟩ :=
+        nativeBrifB_frame hb hv term hbr hty hf
+      let call := if Clif.Sem.truthy v.bits then yes else no
+      have hselect : NativeSourceEdge s.frame call := Or.inr ⟨cond, yes, no, v, hterm, hcond, rfl⟩
+      obtain ⟨hent, hcaller, _⟩ := nativeEdge_source hempty hselect hnext
+      have htarget := Driver.blockIdx_block hidx (hf ▸ htgt)
+      rcases nativeBrifArmB_sound harm with hd | ⟨ei, edge, he, hs, ha⟩
+      · obtain ⟨world, hsim, hh, hmem, hslots, hw⟩ :=
+          nativeBrif_checked_direct href hv hvt hempty hterm hcond hnext hcheck hd htgt hheld
+        exact ⟨ti, ρ, world, call, target, htarget, hidx, htgt, hselect, hent, hcaller.trans hcall,
+          Star.single hsim, hh, hMR _ _ _ _ hw.nf (hslots ▸ hmem ▸ hm)⟩
+      · obtain ⟨file, world, hsim, hh, hmem, hslots, hw⟩ :=
+          nativeBrif_checked_split href hdriver.toDriverSemG
+            hv he hvt hempty hterm hcond hnext hcheck hs htgt ha hreg hheld
+        exact ⟨ti, file, world, call, target, htarget, hidx, htgt, hselect, hent, hcaller.trans hcall,
+          hsim, hh, hMR _ _ _ _ hw.nf (hslots ▸ hmem ▸ hm)⟩
+  | ret xs =>
+    have hs : Clif.stepTerm env p s (.ret xs) = .next t := by
+      simpa only [Clif.step, hempty, ht, term] using hnext
+    exact ((Driver.stepTerm_ret hcall).1 t hs).elim
+  | _ => simp [nativeBlockTermB, hb, term] at hstatic
+
+/-- Compose a checked prefix and terminator into one source-driven block
+transfer. The result is positioned at the original successor's entry. -/
+theorem NativeCheckedBody.checked_next {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    {bi entry : Nat} {b : Clif.Block} {vb : VBlock} {s : Nat → Clif.State} {t : Clif.State}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hlayout : nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true)
+    (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
+    (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
+    (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
+    (hbound : 0 < b.body.length → ∀ r, body.state.receipts[nativeBlockStart f bi]? = some r →
+      NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+        r.before.nextVreg (s 0).frame.regs)
+    (hterm : nativeBlockTermB body bi = true) (hcall : (s b.body.length).callers = [])
+    (hnext : Clif.step env p (s b.body.length) = .next t)
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    ∃ ti ρ' w' call target, f.blocks[ti]? = some target ∧
+      Driver.blockIdx? f call.block = some ti ∧ (s b.body.length).frame.func.block? call.block = some target ∧
+      NativeSourceEdge (s b.body.length).frame call ∧
+      Clif.enterBlock (s b.body.length).frame call = .ok t.frame ∧ t.callers = [] ∧
+      t.frame.func = f ∧ t.frame.body = target.body ∧ t.frame.term = target.term ∧
+      Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld t.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR t.frame.slots t.mem w' := by
+  obtain ⟨file, world, hp, hh, hm', hempty, hfunc, hst, hcons⟩ :=
+    body.checked_prefix hbase hdsem hMR hctx hMRo hb hv hlayout hready hbounds
+      hbody hf ht hstep htypes hdfg hssa hread hbound ρ w hheld hm
+  obtain ⟨ti, ρ', w', call, target, htarget, hidx, htgt, hselect, henter, hcall', hs, hh', hw⟩ :=
+    body.checked_term_next hbase hdsem hMR hctx hb hv hterm hfunc hempty hst hcall hnext
+      hcons file world hh hm'
+  obtain ⟨dest, _, _, hdest, _, _, _, hfr⟩ := Driver.enterBlock_spec henter
+  rw [htgt] at hdest
+  cases hdest
+  exact ⟨ti, ρ', w', call, target, htarget, hidx, htgt, hselect, henter, hcall',
+    by simpa only [hfr] using hfunc, by simp [hfr], by simp [hfr], hp.trans hs, hh', hw⟩
 
 end E2E
