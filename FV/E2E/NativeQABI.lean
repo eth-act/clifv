@@ -751,4 +751,31 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
     simpa [Nat.add_comm] using
       nativeQEntryCheck_steps hcheck hp (by simpa [Nat.add_comm] using hbody) hrun⟩
 
+/-- Later stack loads cannot overwrite an earlier argument when the scheduled
+virtual destinations are distinct. -/
+theorem nativeStackSchedule_get_payload (rows : List (NativeStackArg × Clif.Val))
+    (w : Arm.ArmState) (ρ : Nat → CV) (hn : (rows.map (·.1.dst)).Nodup)
+    {q : NativeStackArg} {v : Clif.Val} (hq : (q, v) ∈ rows) :
+    (rows.foldl (fun file (p, _) => upd file p.dst (p.payload w)) ρ) q.dst = q.payload w := by
+  have preserves : ∀ (xs : List (NativeStackArg × Clif.Val)) (regs : Nat → CV),
+      q.dst ∉ xs.map (·.1.dst) →
+      (xs.foldl (fun file (p, _) => upd file p.dst (p.payload w)) regs) q.dst = regs q.dst := by
+    intro xs
+    induction xs with
+    | nil => intro _ _; rfl
+    | cons p xs ih =>
+      intro regs h
+      simp only [List.map_cons, List.mem_cons, not_or] at h
+      rw [List.foldl_cons, ih _ h.2]
+      simp [upd, h.1]
+  induction rows generalizing ρ with
+  | nil => cases hq
+  | cons p rows ih =>
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rw [List.foldl_cons]
+    rcases List.mem_cons.mp hq with rfl | htail
+    · rw [preserves _ _ hn.1]
+      simp [upd]
+    · exact ih _ hn.2 htail
+
 end E2E
