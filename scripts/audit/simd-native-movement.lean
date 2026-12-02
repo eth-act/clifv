@@ -1,6 +1,7 @@
 import FV.E2E.GuardedVecMem
 import FV.E2E.GuardedQSelect
-import FV.Backend.Proof.NativeQABI
+import FV.E2E.NativeQABI
+import FV.Backend.Proof.NativeQContext
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -22,3 +23,11 @@ import FV.Backend.Proof.NativeQABI
 #print axioms E2E.withQSelect_refines
 #print axioms E2E.withQSelect_refines_q
 #print axioms E2E.os_withQSelect
+#print axioms Backend.Proof.nativeQCtxCheck_sound
+#print axioms Backend.Proof.qMemTrace_ok
+#print axioms Backend.Proof.qMemRun_ok
+#print axioms Backend.Proof.nativeQStackLayoutB_sound
+#print axioms E2E.qStackArg_call
+#print axioms E2E.nativeQArgsIn_blWord
+#print axioms E2E.nativeQArgsIn_blr
+#print axioms E2E.nativeQArgsIn_body
