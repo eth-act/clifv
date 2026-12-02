@@ -99,6 +99,24 @@ theorem nativeQStackLayoutB_sound {sig : Clif.Signature} (h : nativeQStackLayout
       exact ⟨bytes, locs, area, hb, hloc,
         h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
 
+/-- Successful native location selection has already run the stack-layout check. -/
+theorem nativeQStackLayoutB_complete {sig : Clif.Signature} {locs : List ArgLoc} {area : Nat}
+    (h : sigArgLocsWithQMem true sig = .ok (locs, area)) : nativeQStackLayoutB sig = true := by
+  unfold nativeQStackLayoutB
+  simp only [sigArgLocsWithQMem, if_true] at h
+  split
+  · rename_i he
+    simp [he, bind, Except.bind] at h
+  · rename_i bytes hb
+    simp only [hb, bind, Except.bind, nativeQParamLocs] at h
+    split
+    · rename_i he
+      simp [he, bind, Except.bind] at h
+    · rename_i locs' area' hl
+      by_cases hx : nativeQLayoutB sig bytes locs' area' = true
+      · exact hx
+      · simp [hl, hx, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at h
+
 /-- Mixed return classes use separate register banks, with one physical pin
 per result. In particular none of the ordinary results can use a control register. -/
 theorem retRegsC_pins {cs : List RegClass} {nx nv : Nat} {rs : List Reg}

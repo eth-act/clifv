@@ -148,7 +148,8 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
     (hent : AbiCall r.bin base ra entry) (hroom : StackAvail K r.af entry)
     (hG : ∀ a, G a → ¬ StackBelow (frameDrop r.af + K) (spv entry) a)
     (hYF : ∀ a, r.frameMask entry K G a → Y a)
-    (hbe : BodyEntryW (r.frameMask entry K G) r.vc.EntryArg r.af entry w₀)
+    (hFrameMask : ∀ a, r.frameMask entry K G a → a.toNat < (spv entry).toNat)
+    (hbe : BodyEntry r.af entry w₀)
     (hC : CalleeOkGP (fun _ => True) (r.frameMask entry K G) K G entry
       (CallAt r.asm base) X H r.vc.CallSite (fun _ _ => False))
     (hT : r.vc.hasTryCall = true → CalleeTryOkGP (fun _ => True) (r.frameMask entry K G) K G entry
@@ -166,7 +167,7 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
     (hhidden : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u →
       ∀ vs mem, Clif.step env p u = .done vs mem → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
     (hsource : Clif.runWith env p name args cm fuel = .returned vals resultMem)
-    (hargs : NativeQArgsAtEntry (r.frameMask entry K G) f.sig args w₀)
+    (hargs : NativeQArgsIn f.sig args entry)
     (hstack : ∀ (q : NativeStackArg) (v : Clif.Val),
       (q, v) ∈ nativeStackSchedule r.dests r.locs args →
       q.bytes = 16 → ∀ i < 16, ¬ Y (q.addr w₀ + BitVec.ofNat 64 i))
@@ -184,15 +185,20 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
         ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by
   obtain ⟨lm, ps, hwf⟩ := r.activation_wf X H hent hroom hG
   obtain ⟨_, _, _, hk⟩ := emitFunc_ok r.emitted
+  have hbody := hbe.w (r.frameMask entry K G) (A := r.vc.EntryArg)
+    (fun reg ⟨_, _, hvb, hi, _, hv⟩ => ((ctlCheck_args hwf.alloc.ok.2.2 hvb hi).2.2 _ hv).2)
+  have hargsBody : NativeQArgsAtEntry (r.frameMask entry K G) f.sig args w₀ :=
+    nativeQArgsAtEntry_of_body (nativeQStackLayoutB_complete (nativeEntryStaticB_sound r.entryOk).1)
+      hargs hbe hroom (lowerRFunc_frame r.lowered) hFrameMask
   have hcov : formsCoveredNativeQB (r.activation lm ps base entry X H K G).ctx r.vc = true := by
     change formsCoveredNativeQB ⟨r.asm.k, r.af.slotBase⟩ r.vc = true
     rw [hk]
     exact r.formsOk
   obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, _, h⟩ :=
-    r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbe
+    r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbody
       rfl hsym hMR r.ctxOk hMRo r.bodyReady r.bodyDefs r.prepOk (allocChecked_of_checkAlloc r.allocOk)
-      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargs) r.noEntry
-      hread hhidden hsource hargs hstack hm
+      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargsBody) r.noEntry
+      hread hhidden hsource hargsBody hstack hm
   exact ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, h⟩
 
 end E2E
