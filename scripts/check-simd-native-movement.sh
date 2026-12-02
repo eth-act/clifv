@@ -9,7 +9,7 @@ export OMP_NUM_THREADS=2 OMP_THREAD_LIMIT=2 LEAN_NUM_THREADS=2 FV_MEMCAP=12G
 cat > "$d/witness.lean" <<'LEAN'
 import FV.Backend.Asm
 import FV.Backend.Regalloc
-import FV.Backend.Proof.NativeQContext
+import FV.E2E.NativeQABI
 import FV.Front.Raw
 
 open Backend
@@ -23,8 +23,15 @@ def prepared (src : List String) : Except String VCode := do
   let f ← (Front.Raw.parseFunction src).mapError reprStr
   let vc ← lowerFunctionWithQMem true f
   let (ctx, _, _) ← buildCtx f true
-  unless Backend.Proof.nativeQEntryCheck f ctx id vc do
-    throw "native entry prefix disagrees with emitted VCode"
+  let some entry := f.blocks.head? | throw "missing source entry"
+  let some block := vc.blocks[0]? | throw "missing VCode entry"
+  let some (MInst.args pins) := block.insts[0]? | throw "missing argument pins"
+  let (locs, area) ← sigArgLocsWithQMem true f.sig
+  let dests := entry.params.map Prod.fst
+  unless E2E.nativeEntryStaticB f ctx id vc locs area dests pins do
+    throw "native ABI entry verification rejected emitted VCode"
+  if E2E.nativeEntryStaticB f ctx id vc locs area (dests.drop 1) pins then
+    throw "native ABI entry verification accepted a missing argument"
   prepareChecked vc
 
 def main (args : List String) : IO Unit := do
