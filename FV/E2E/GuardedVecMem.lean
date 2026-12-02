@@ -4,6 +4,7 @@ import FV.Backend.Proof.IselVecMemArm
 import FV.Backend.Proof.IselVecMemPayload
 import FV.Backend.Proof.IselVecMemRules
 import FV.Backend.Proof.RegallocVecMem
+import FV.E2E.NativeReceiptCode
 
 namespace Backend.Proof
 
@@ -708,59 +709,6 @@ theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
   obtain ⟨hL, hS⟩ := withQMem_refines F Rd ctx base
   exact qMemRun_ok (withQMem_refines_base hb) hMR hL hS (nativeQCtxCheck_sound hctx)
     hMRo hi hic hvb hc hrun
-
-private def fragmentMatches (body code : Array MInst) (k : Nat) : Nat → Bool
-  | 0 => true
-  | i + 1 => decide (body[k + i]? = code[i]?) && fragmentMatches body code k i
-
-private theorem fragmentMatches_at {body code : Array MInst} {k n : Nat}
-    (h : fragmentMatches body code k n = true) {i : Nat} (hi : i < n) :
-    body[k + i]? = code[i]? := by
-  induction n with
-  | zero => omega
-  | succ n ih =>
-    simp only [fragmentMatches, Bool.and_eq_true, decide_eq_true_eq] at h
-    by_cases he : i = n
-    · simpa [he] using h.1
-    · exact ih h.2 (by omega)
-
-/-- Tie a successful selector run to an exact contiguous range of emitted
-VCode, leaving at least one instruction for the continuation. -/
-def qMemFragmentB (vb : VBlock) (k : Nat) (code : Array MInst) : Bool :=
-  decide (k + code.size < vb.insts.size) && fragmentMatches vb.insts code k code.size
-
-theorem qMemFragmentB_sound {vb : VBlock} {k : Nat} {code : Array MInst}
-    (h : qMemFragmentB vb k code = true) :
-    Driver.SegAt vb k code.toList ∧ k + code.size < vb.insts.size := by
-  simp only [qMemFragmentB, Bool.and_eq_true, decide_eq_true_eq] at h
-  refine ⟨?_, h.1⟩
-  intro i hi
-  have hj : i < code.size := by simpa using hi
-  simpa [Array.getElem?_eq_getElem hj] using fragmentMatches_at h.2 hj
-
-/-- Finalizing a block with the driver's register map preserves its checked
-statement offsets, including the bound on the continuation. -/
-theorem qMemFragmentB_mapRegs {vb : VBlock} {k : Nat} {code : Array MInst}
-    (h : qMemFragmentB vb k code = true) (g : Reg → Reg) :
-    qMemFragmentB
-      { vb with insts := vb.insts.map (MInst.mapRegs g), branchArgs := vb.branchArgs.map g }
-      k (code.map (MInst.mapRegs g)) = true := by
-  simp only [qMemFragmentB, Bool.and_eq_true, decide_eq_true_eq, Array.size_map] at h ⊢
-  refine ⟨h.1, ?_⟩
-  have hm : ∀ i < code.size,
-      (vb.insts.map (MInst.mapRegs g))[k + i]? = (code.map (MInst.mapRegs g))[i]? := by
-    intro i hi
-    simp only [Array.getElem?_map, fragmentMatches_at h.2 hi]
-  have aux : ∀ n ≤ code.size, fragmentMatches (vb.insts.map (MInst.mapRegs g))
-      (code.map (MInst.mapRegs g)) k n = true := by
-    intro n
-    induction n with
-    | zero => intro _; rfl
-    | succ n ih =>
-      intro hn
-      simp only [fragmentMatches, Bool.and_eq_true, decide_eq_true_eq]
-      exact ⟨hm n (by omega), ih (by omega)⟩
-  exact aux _ (by omega)
 
 /-- Execute a selected native memory statement at its actual block offset.
 The fragment premise ties the selector's output to the VCode being run. -/
