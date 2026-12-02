@@ -227,4 +227,4 @@ import FV.E2E.NativeReceiptLink
 #print axioms Backend.Proof.Clobbered.stack_eq
 #print axioms Backend.Proof.Clobbered.agree
 #print axioms Backend.Proof.stackVal_call_clobber
-#print axioms Backend.Proof.uses_eq_after_clobber
+#print axioms Backend.Proof.uses_eq_after_clobber_and_defs
