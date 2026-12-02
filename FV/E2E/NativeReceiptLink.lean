@@ -100,6 +100,27 @@ theorem nativeLinkedReturn_allHold_defs {t : Arm.ArmState} {pins : List (Reg × 
   apply hmatch.allHold_defs hdefs
   simpa only [List.map_map, Function.comp_def] using nativeLinkedReturn_prefixHold hlen hout
 
+/-- The direct call instruction exposes only the declared return prefix;
+hidden ABI results do not overwrite additional caller definitions. -/
+theorem nativeLinkedReturn_direct_sem {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
+    {s t : Arm.ArmState} {name : String} {us ds : List (Reg × Reg)} {uses : List CV}
+    {pins : List (Reg × Reg)} {vals shadow : List Clif.Val}
+    (hcall : X.call (some name) uses s = some (pins.map fun p => regVal t p.2, t))
+    (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
+    (hdefs : ds.length = vals.length) :
+    ∃ outs, nativeQSem F Rd ctx (csem F ctx X) (.call ⟨.sym name, us, ds⟩) uses s =
+        some (outs, t, .next) ∧ AllHold vals outs := by
+  let xs := pins.map fun p => regVal t p.2
+  refine ⟨xs.take ds.length, ?_, ?_⟩
+  · change (X.call (some name) uses s).map (fun p => (p.1.take ds.length, p.2, Ctl.next)) = _
+    rw [hcall]
+    rfl
+  · rw [hdefs]
+    exact ((nativeLinkedReturn_prefixHold hlen hout).take (Nat.le_refl _)).allHold
+      (by simp [hlen])
+
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
 def NativeReceiptArtifact.linkArt {f : Clif.Function} {k : Nat} {rf : RFunc}
