@@ -60,6 +60,17 @@ private theorem qskip_step (s : Arm.ArmState) :
     Arm.exec_inst qskip s = Arm.w .PC (Arm.read_pc s + 8) s := by
   rfl
 
+/-- State transitions of the three instruction forms in an emitted Q-select. -/
+theorem qSelect_line_sem (env : Env) (s : Arm.ArmState) (cond : Cond)
+    (d n : Nat) (hd : d ≤ 31) (hn : n ≤ 31) :
+    (Insn.bcondRel cond 12).sem env s =
+      .ok (Arm.w .PC (Arm.read_pc s + if Arm.ConditionHolds cond.bits s then 12 else 4) s) ∧
+    (Insn.fpuMove128 (.v d) (.v n)).sem env s =
+      .ok (Arm.w .PC (Arm.read_pc s + 4) (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum n)) s) s)) ∧
+    (Insn.b .skip).sem env s = .ok (Arm.w .PC (Arm.read_pc s + 8) s) := by
+  simp [Insn.sem, qbranch_encoded, qmov_encoded env d n hd hn, qskip_encoded,
+    Functor.map, Except.map, qbranch_step, qmov_step, qskip_step]
+
 /-- Run the emitted select diamond along its actual path. Both paths reach the
 same successor and copy a complete SIMD register without changing other fields. -/
 theorem nativeQSelect_step (s : Arm.ArmState) (d n m : BitVec 5) (cond : Cond) :

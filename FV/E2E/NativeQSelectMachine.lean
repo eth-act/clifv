@@ -1,6 +1,7 @@
 import FV.Backend.Proof.NativeQSelect
 import FV.E2E.RegLevelMachine
 import FV.E2E.RegLevelGoodX
+import FV.E2E.RegLevelOp
 
 namespace Backend.Proof
 
@@ -164,6 +165,23 @@ theorem os_qSelect_emitted_hooked {F : BitVec 64 → Prop} {X : ExtSem} {H : Arm
     (by simpa only [(qSelect_emission_stable hemit).1 far] using hslice)
   exact ⟨hc, Option.some.inj (hr.symm.trans hh) ▸ post⟩
 
+/-- Relate the hooked machine to the instruction-state transition at an
+unhooked line; no assumption about the line's control flow is needed. -/
+theorem armStepX_of_line_sem {X : ExtSem} {H : ArmHooks} {fa : FnAsm} {bin : FnBin}
+    {lm : Std.HashMap Lbl Nat} {base : BitVec 64} {s t : Arm.ArmState} {j : Nat} {i : Insn}
+    (hl : fa.layout = .ok bin) (hm : labelOffsets fa.lines = .ok lm)
+    (hfit : 4 * bin.words.size ≤ 2 ^ 64)
+    (hj : fa.lines.toList[j]? = some (.ins i)) (hi : i.hooked = false)
+    (hprog : s.program = bin.program base)
+    (hpc : Arm.r .PC s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
+    (herr : Arm.r .ERR s = .None)
+    (hs : i.sem ⟨lineOffset fa.lines.toList j, (lm[·]?)⟩ s = .ok t) :
+    ArmStepX X H fa s = t := by
+  rw [select_unhooked_step hl hm hfit hj hi hprog hpc herr]
+  have he := FnAsm.stepi_eq_sem hl hm hj (by have := (FnAsm.layout_size hl).1; omega) hprog hpc herr
+  rw [hs] at he
+  exact Except.ok.inj he.symm
+
 /-- Every instruction in the Q-select diamond is unhooked and has no memory
 reads. A successor immediately after any diamond instruction is a valid
 next PC, including the two branch targets. -/
@@ -184,5 +202,117 @@ theorem RL.goodX_qSelect_line {R : RL} (hR : R.Wf) {u : Arm.ArmState}
   simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
   rcases hx with rfl | rfl | rfl | rfl <;>
     exact RL.goodX_ofIns hR hj hpc rfl rfl hg herr hp hn' (RL.readsAt_noLoad hR hj hpc rfl)
+
+/-- Every executed state before the continuation of the four-line diamond is
+safe. The untaken path includes the skip branch; the taken path does not. -/
+theorem RL.goodX_qSelect_trace {R : RL} (hR : R.Wf) {s : Arm.ArmState}
+    {j d n m : Nat} {cond : Cond}
+    (ha : R.L[j]? = some (.ins (.bcondRel cond 12)))
+    (hb : R.L[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))))
+    (hc : R.L[j + 2]? = some (.ins (.b .skip)))
+    (he : R.L[j + 3]? = some (.ins (.fpuMove128 (.v d) (.v n))))
+    (hpc : Arm.read_pc s = R.pcOf j)
+    (hprog : s.program = R.fb.program R.base) (herr : Arm.r .ERR s = .None)
+    (hsp : spOf s = R.spB) (hd : d ≤ 31) (hm : m ≤ 31)
+    (hend : Arm.read_pc (iterN R.step (if Arm.ConditionHolds cond.bits s then 2 else 3) s) =
+      R.pcOf (j + 4)) :
+    ∀ i < (if Arm.ConditionHolds cond.bits s then 2 else 3), R.GoodX (iterN R.step i s) := by
+  have off {k : Nat} {x : Insn} (h : R.L[k]? = some (.ins x)) :
+      R.pcOf (k + 1) = R.pcOf k + 4 := by
+    simp only [RL.pcOf, lineOffset_succ _ _ _ h, Line.size, BitVec.ofNat_add, BitVec.add_assoc]
+    rfl
+  have p1 := off ha
+  have p2 : R.pcOf (j + 2) = R.pcOf j + 8 := by
+    rw [show j + 2 = (j + 1) + 1 from rfl, off hb, p1, BitVec.add_assoc]
+    rfl
+  have p3 : R.pcOf (j + 3) = R.pcOf j + 12 := by
+    rw [show j + 3 = (j + 2) + 1 from rfl, off hc, p2, BitVec.add_assoc]
+    rfl
+  have sa : R.step s =
+      Arm.w .PC (Arm.read_pc s + if Arm.ConditionHolds cond.bits s then 12 else 4) s :=
+    armStepX_of_line_sem hR.layout hR.lm hR.fit ha rfl hprog hpc herr
+      (qSelect_line_sem _ s cond d m hd hm).1
+  have pe (u : Arm.ArmState) (p : BitVec 64) :
+      (Arm.w .PC p u).program = u.program ∧
+      Arm.r .ERR (Arm.w .PC p u) = Arm.r .ERR u ∧
+      spOf (Arm.w .PC p u) = spOf u := by
+    simp [Arm.w_program, spOf, Arm.r_of_w_different]
+  have fg {u : Arm.ArmState} (h : spOf u = R.spB) : R.Good u := Or.inr h
+  intro i hi
+  by_cases ht : Arm.ConditionHolds cond.bits s
+  · simp only [ht, ite_true] at sa hend hi
+    have h1 : Arm.r .PC (R.step s) = R.pcOf (j + 3) := by
+      rw [sa, Arm.r_of_w_same, hpc, p3]
+    have ⟨hp, he', hs⟩ := pe s (Arm.read_pc s + 12)
+    have his : i = 0 ∨ i = 1 := by omega
+    rcases his with rfl | rfl
+    · exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+        (by simp) (by simp) ha hc hpc h1 (fg hsp) herr hprog
+    · change R.GoodX (R.step s)
+      exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+        (by simp) (by simp) he he h1 hend
+        (fg (by rw [sa, hs, hsp])) (by rw [sa, he', herr]) (by rw [sa, hp, hprog])
+  · simp only [ht, Bool.false_eq_true, ite_false] at sa hend hi
+    have h1 : Arm.r .PC (R.step s) = R.pcOf (j + 1) := by
+      rw [sa, Arm.r_of_w_same, hpc, p1]
+    have ⟨hp, he', hs⟩ := pe s (Arm.read_pc s + 4)
+    have hp1 : (R.step s).program = R.fb.program R.base := by rw [sa, hp, hprog]
+    have he1 : Arm.r .ERR (R.step s) = .None := by rw [sa, he', herr]
+    have hs1 : spOf (R.step s) = R.spB := by rw [sa, hs, hsp]
+    have sb : R.step (R.step s) = Arm.w .PC (Arm.read_pc (R.step s) + 4)
+        (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) (R.step s)) (R.step s)) :=
+      armStepX_of_line_sem hR.layout hR.lm hR.fit hb rfl hp1 h1 he1
+        (qSelect_line_sem _ (R.step s) cond d m hd hm).2.1
+    have h2 : Arm.r .PC (R.step (R.step s)) = R.pcOf (j + 2) := by
+      rw [sb, Arm.r_of_w_same, show Arm.read_pc (R.step s) = _ from h1, p1, p2,
+        BitVec.add_assoc]
+      rfl
+    have his : i = 0 ∨ i = 1 ∨ i = 2 := by omega
+    rcases his with rfl | rfl | rfl
+    · exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+        (by simp) (by simp) ha ha hpc h1 (fg hsp) herr hprog
+    · exact R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+        (by simp) (by simp) hb hb h1 h2 (fg hs1) he1 hp1
+    · apply R.goodX_qSelect_line hR (cond := cond) (d := d) (n := n) (m := m)
+        (by simp) (by simp) hc he h2 hend
+      · apply fg
+        simpa [iterN, sb, spOf, Arm.r_of_w_different] using hs1
+      · simpa [iterN, sb, Arm.r_of_w_different] using he1
+      · simpa [iterN, sb, Arm.w_program] using hp1
+
+/-- The emitted select diamond meets the register-level instruction-run interface. -/
+theorem runsAs_qSelect {R : RL} (hR : R.Wf) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) :
+    RunsAs R (fun env _ => execQSelect env d n m cond) (.vecCSel (.v d) (.v n) (.v m) cond)
+      [.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b .skip),
+        .ins (.fpuMove128 (.v d) (.v n))] (fun _ => True) := by
+  intro j T s store w t hdrop hst hpc _ hex
+  have emit : (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines R.ctx {} =
+      .ok ([.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b .skip),
+        .ins (.fpuMove128 (.v d) (.v n))], {}) := rfl
+  have drop' := hdrop
+  rw [← (qSelect_emission_stable emit).1 R.far] at drop'
+  obtain ⟨he, hc⟩ := execQSelect_emitted_hooked (X := R.X) (H := R.H)
+    hR.layout hR.lm hR.fit hst.prog hpc hst.err hd hn hm emit drop'
+  have eq : iterN R.step (if Arm.ConditionHolds cond.bits s then 2 else 3) s = t :=
+    Option.some.inj (he.symm.trans hex)
+  refine ⟨_, eq, ?_, ?_⟩
+  · rw [← eq]; exact hc
+  · apply R.goodX_qSelect_trace hR (j := j) (d := d) (n := n) (m := m)
+    · have e := congrArg (·[0]?) hdrop
+      simpa [List.getElem?_drop] using e
+    · have e := congrArg (·[1]?) hdrop
+      simpa [List.getElem?_drop] using e
+    · have e := congrArg (·[2]?) hdrop
+      simpa [List.getElem?_drop] using e
+    · have e := congrArg (·[3]?) hdrop
+      simpa [List.getElem?_drop] using e
+    · exact hpc
+    · exact hst.prog
+    · exact hst.err
+    · exact hst.sp
+    · exact hd
+    · exact hm
+    · exact hc
 
 end Backend.Proof

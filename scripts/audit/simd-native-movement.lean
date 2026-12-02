@@ -157,3 +157,7 @@ import FV.E2E.RegLevelOp
 #print axioms Backend.Proof.os_qSelect_emitted_hooked
 #print axioms Backend.Proof.realizes_op_core_relaxX
 #print axioms Backend.Proof.RL.goodX_qSelect_line
+#print axioms Backend.Proof.qSelect_line_sem
+#print axioms Backend.Proof.armStepX_of_line_sem
+#print axioms Backend.Proof.RL.goodX_qSelect_trace
+#print axioms Backend.Proof.runsAs_qSelect
