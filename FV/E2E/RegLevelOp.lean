@@ -182,7 +182,7 @@ theorem operandsSound_stepI {F FK : BitVec 64 → Prop} {P : MInst → Prop}
 states satisfying `Pre` (`RunsAs`, given the checker's static facts of the allocation): given
 the operand-view obligation for `exec` at the state (`OperandsSoundCtlAt`, keeping the frame
 `R.FK`), the machine reaches `Q` at the next item, every state before it satisfying `GoodX`. -/
-theorem realizes_op_coreX {R : RL} (hR : R.Wf) {s : Arm.ArmState} {b k : Nat} {allocs : Array Loc}
+theorem realizes_op_core_relaxX {R : RL} (hR : R.Wf) {s : Arm.ArmState} {b k : Nat} {allocs : Array Loc}
     {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
     (hq : Q R s (.run ⟨b, .op k allocs :: its, m, w⟩))
     {vb : VBlock} {i : MInst} {ops : Array Operand} {outs : List CV} {w' : Arm.ArmState}
@@ -200,7 +200,7 @@ theorem realizes_op_coreX {R : RL} (hR : R.Wf) {s : Arm.ArmState} {b k : Nat} {a
       (∃ env s s', exec env i' s = some s') →
       (∃ (c : CheckCtx) (wh : String), c.checkStatic wh ops (regs.map Loc.reg) i.clobbers = .ok ()) →
       ∃ ls1, (∀ ps, i'.lines R.ctx ps = .ok (ls1, ps)) ∧
-      (∀ ln ∈ ls1, ln.plain = true) ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
+      relaxLines R.far ls1 = ls1 ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
       RunsAs R exec i' ls1 Pre)
     (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
     ∃ n c'', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, m, w⟩) c'' ∧
@@ -242,13 +242,13 @@ theorem realizes_op_coreX {R : RL} (hR : R.Wf) {s : Arm.ArmState} {b k : Nat} {a
   -- the lines at `j`
   have hdrop' : R.L.drop j = ls1 ++ (relaxLines R.far (X' ++ x.2.1) ++
       R.L.drop (rix R.far (planLines R.fa.k R.af) x.2.2)) := by
-    rw [hdrop, relaxLines_plain hpl]
+    rw [hdrop, hpl]
   obtain ⟨nst, hiter, hpc', hgood⟩ := hruns j _ s m w s' hdrop' hst hpc hpre hex
   refine ⟨nst, _, MStep.op hvb hi hops hsz hsem hlen (HavocOuts.refl _ _ _) hc2' (MNext.next hk), ?_,
     hgood⟩
   have hfr := R.frameOkK hR
   refine qs_next hvb hit hsplit hchk' hc2 h2 h3 htr hdrop ?_ ?_ hx hsc
-  · rw [relaxLines_plain hpl, hiter, hpc']
+  · rw [hpl, hiter, hpc']
   · rw [hiter]
     have hsp' : spOf s' = R.spB := hK.1.trans hst.sp
     have herr' : Arm.r .ERR s' = .None := by
@@ -267,6 +267,35 @@ theorem realizes_op_coreX {R : RL} (hR : R.Wf) {s : Arm.ArmState} {b k : Nat} {a
     · rw [hW.2.2, hW'.2, ← hst.world.2.2, hst.prog]
     · rw [← hst.fplr hframe]
       exact read_mem_bytes_congr _ _ (fun k hk => hK.2.1 _ (fplr_inF hR hframe k hk))
+
+/-- The straight-line case of `realizes_op_core_relaxX`. -/
+theorem realizes_op_coreX {R : RL} (hR : R.Wf) {s : Arm.ArmState} {b k : Nat} {allocs : Array Loc}
+    {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
+    (hq : Q R s (.run ⟨b, .op k allocs :: its, m, w⟩))
+    {vb : VBlock} {i : MInst} {ops : Array Operand} {outs : List CV} {w' : Arm.ArmState}
+    (hvb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i) (hops : i.operands = .ok ops)
+    (hsz : allocs.size = ops.size)
+    (hsem : R.sem i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w =
+      some (outs, w', .next))
+    (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
+    (hk : k + 1 < vb.insts.size)
+    {exec : Env → MInst → Arm.ArmState → Option Arm.ArmState}
+    (hOS : ∀ env, OperandsSoundCtlAtI R.F R.FK
+      (fun i' => ∃ regs, allocs = regs.map Loc.reg ∧ i.assign regs = .ok i') (exec env) R.sem i .next s)
+    {Pre : Arm.ArmState → Prop} (hpre : Pre s)
+    (hL : ∀ regs i', i.assign regs = .ok i' → allocs = regs.map Loc.reg →
+      (∃ env s s', exec env i' s = some s') →
+      (∃ (c : CheckCtx) (wh : String), c.checkStatic wh ops (regs.map Loc.reg) i.clobbers = .ok ()) →
+      ∃ ls1, (∀ ps, i'.lines R.ctx ps = .ok (ls1, ps)) ∧
+      (∀ ln ∈ ls1, ln.plain = true) ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
+      RunsAs R exec i' ls1 Pre)
+    (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
+    ∃ n c'', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, m, w⟩) c'' ∧
+      Q R (iterN R.step n s) c'' ∧ ∀ i < n, R.GoodX (iterN R.step i s) := by
+  refine realizes_op_core_relaxX hR hq hvb hi hops hsz hsem hlen hk hOS hpre ?_ hW'
+  intro regs i' ha hr he hs
+  obtain ⟨ls, hl, hp, hna, hnr, hrun⟩ := hL regs i' ha hr he hs
+  exact ⟨ls, hl, relaxLines_plain hp, hna, hnr, hrun⟩
 
 /-- Straight-line lines (`LinesOk`) run on the machine as `execMInst` runs them. -/
 theorem runsAs_of_linesOk {R : RL} (hR : R.Wf) {i' : MInst} {ls1 : List Line}
