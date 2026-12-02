@@ -1,6 +1,7 @@
 import FV.E2E.Statement
 import FV.E2E.ExecWords
 import FV.Backend.Proof.NativeQABI
+import FV.E2E.GuardedVecMem
 
 namespace E2E
 
@@ -319,5 +320,39 @@ theorem nativeQArgsAtEntry_of_body {sig : Clif.Signature} {args : List Clif.Val}
     have hh := hF _ hprivate
     rw [BitVec.toNat_add_of_lt (by rw [hk']; omega), hk'] at hh
     omega
+
+/-- The emitted incoming Q load binds the complete source value in the VCode
+register file, then continues with its remaining entry instructions. -/
+theorem nativeQEntryLoad_seq {F Rd : BitVec 64 → Prop} {sig : Clif.Signature}
+    {args : List Clif.Val} {body : Arm.ArmState} {locs : List ArgLoc} {area : Nat}
+    (h : NativeQArgsAtEntry F sig args body)
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    {off : Nat} {v : Clif.Val} (hm : (.stack off, v) ∈ locs.zip args)
+    (hb : v.ty.bytes = 16) (ctx : FnCtx) (base : Sem) (d : Nat) (ρ : Nat → CV)
+    (hrd : ∀ k < 16, Rd (xreg 29 body + BitVec.ofInt 64 (16 + (off : Int)) + BitVec.ofNat 64 k)) :
+    ∃ o body', VHolds v o ∧ SameWorld F body' body ∧ ∀ tail,
+      seqRun (withQMem F Rd ctx base)
+          (.load .fpuLoad128 (.vreg d .float) (.fpOffset (16 + (off : Int))) trustedFlags :: tail) ρ body =
+        (seqRun (withQMem F Rd ctx base) tail (upd ρ d o) body').map SeqEnd.succ := by
+  obtain ⟨ls, bs, hl', _, _, hargs⟩ := h
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  have hstack := hargs _ _ hm
+  change Avoids F v.ty.bytes (xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))) ∧ _ at hstack
+  simp only [hb] at hstack
+  obtain ⟨body', hload, hworld⟩ := withQMem_load F Rd ctx base d (.fpOffset (16 + (off : Int)))
+    trustedFlags [] body _ rfl hstack.1 hrd
+  refine ⟨Arm.read_mem_bytes 16 (xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))) body,
+    body', ?_, hworld, fun tail => ?_⟩
+  · have hbytes := hstack.2
+    rw [hb] at hbytes
+    exact hbytes
+  · have hops : (MInst.load .fpuLoad128 (.vreg d .float)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .float, .def, .late, .reg⟩] := rfl
+    have hv : vuses #[(⟨d, .float, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    simp only [seqRun, hops, hv, hload]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV]
+    rfl
 
 end E2E
