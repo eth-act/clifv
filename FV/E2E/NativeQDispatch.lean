@@ -464,6 +464,7 @@ theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
         start (.run ⟨b, .op k a :: its, m, w'⟩) ∧
       R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
       pins.length = vals.length ∧
+      m = m' ∧
       MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf
         (.run ⟨b, .op k a :: its, m, w'⟩) (.ret vals m' w') := by
   obtain ⟨pred, hp, hlast⟩ := native_star_last run hne
@@ -474,6 +475,9 @@ theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
     | ret he =>
       subst i
       change some (([] : List CV), w, Ctl.ret) = _ at hsem
+      have houts : outs = [] :=
+        (congrArg Prod.fst (Option.some.inj hsem)).symm
+      have hmret := (rets_store hl houts hho hcl).symm
       have hew := congrArg (fun x : List CV × Arm.ArmState × Ctl => x.2.1) (Option.some.inj hsem)
       cases hew
       obtain ⟨ns, hpins⟩ := ctlCheck_rets hR.alloc.ok.2.2 hb hi
@@ -490,7 +494,7 @@ theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
         obtain ⟨_, _, he⟩ := List.mem_map.mp hmem
         rw [← he]
         rfl
-      refine ⟨b, k, a, its, m, vb, _, hp, hb, hi, ?_, hs⟩
+      refine ⟨b, k, a, its, m, vb, _, hp, hb, hi, ?_, hmret, hs⟩
       have hlen : a.toList.length = ns.length := by simpa [retOpsC] using hsz
       rw [hpins, List.length_map, hfilter, Array.toList_zip, List.length_zip, hlen]
       simp [argPairsC, retOpsC]
@@ -530,7 +534,7 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
         Arm.r field t = Arm.r field w) ∧
       (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
-  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, hret⟩ :=
+  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, _, hret⟩ :=
     nativeReceipt_last_return hR run hne
   rw [nativeReceipt_sem_eq_of_frame hFrame] at hprefix hret hops
   obtain ⟨n, h⟩ :=
