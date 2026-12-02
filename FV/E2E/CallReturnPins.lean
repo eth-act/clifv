@@ -39,6 +39,27 @@ theorem callDefs_take (definitions : List (Reg × Nat)) (n : Nat) :
     (callDefs definitions).take n = callDefs (definitions.take n) := by
   simp only [callDefs,List.map_take]
 
+/-- When the caller declares exactly the source results, matched physical
+pins transfer the callee's result prefix to every caller definition. -/
+theorem CallReturnPins.allHold_defs {definitions : List (Reg × Nat)} {pins : List Reg}
+    {vals : List Clif.Val} {s : Arm.ArmState}
+    (matched : CallReturnPins definitions pins) (hlen : definitions.length = vals.length)
+    (hvals : PrefixHold vals (pins.map (regVal s))) :
+    AllHold vals (definitions.map fun d => regVal s d.1) := by
+  have hle : definitions.length ≤ pins.length := by
+    simpa only [hlen, List.length_map] using hvals.1
+  have hmatch : definitions.map (·.1) = pins.take definitions.length := by
+    unfold CallReturnPins at matched
+    rwa [List.take_of_length_le (by simpa only [List.length_map] using hle)] at matched
+  have hreads : (definitions.map fun d => regVal s d.1) =
+      (pins.map (regVal s)).take definitions.length := by
+    rw [← List.map_take, ← hmatch, List.map_map]
+    rfl
+  apply PrefixHold.allHold
+  · rw [hreads]
+    exact hvals.take (Nat.le_of_eq hlen.symm)
+  · simp [hlen]
+
 /-- Equal return values agree in every actual return pin, including x8. -/
 theorem ActRet.pins_agree {ra ra' : BitVec 64} {F G F' G' : BitVec 64 → Prop}
     {us : List (Reg × Reg)} {outs : List CV} {w s t w' s' t' : Arm.ArmState}
