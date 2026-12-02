@@ -368,6 +368,19 @@ theorem MInst.call_vreg_def_or_clobber (info : CallInfo) {n : Nat} (hn : n < 32)
     simp only [MInst.clobbers, List.mem_filter, h, Bool.not_false, and_true]
     exact List.mem_append_right _ (List.mem_map.mpr ⟨n, List.mem_range.mpr hn, rfl⟩)
 
+/-- Both exceptional-call clobber policies kill all physical SIMD registers
+that are not explicitly defined by the instruction. -/
+theorem MInst.tryCall_vreg_def_or_clobber (info : CallInfo) (ti : TryInfo) {n : Nat} (hn : n < 32) :
+    info.defs.any (·.1 == Reg.v n) = true ∨ Reg.v n ∈ (MInst.tryCall info ti).clobbers := by
+  cases h : info.defs.any (·.1 == Reg.v n) with
+  | true => exact .inl rfl
+  | false =>
+    right
+    simp only [MInst.clobbers, List.mem_filter, h, Bool.not_false, and_true]
+    have hv : Reg.v n ∈ (List.range 32).map Reg.v :=
+      List.mem_map.mpr ⟨n, List.mem_range.mpr hn, rfl⟩
+    split <;> exact List.mem_append_right _ hv
+
 /-- `VCode::is_ret`: `Rets`, or a block-ending trap. -/
 def MInst.isRet : MInst → Bool
   | .rets _ | .udf _ => true
