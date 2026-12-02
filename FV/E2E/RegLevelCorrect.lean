@@ -231,7 +231,7 @@ def isQSelectFormB : MInst → Bool
   | .vecCSel (.vreg _ .float) (.vreg _ .float) (.vreg _ .float) _ => true
   | _ => false
 
-private theorem isQSelectFormB_iff (i : MInst) :
+theorem isQSelectFormB_iff (i : MInst) :
     isQSelectFormB i = true ↔ IsQSelectForm i := by
   constructor
   · intro h

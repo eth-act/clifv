@@ -11,6 +11,8 @@ import FV.E2E.RegLevelCorrect
 import FV.E2E.RegLevelCorrectCYSF
 import FV.E2E.RegLevelValueGS
 import FV.E2E.NativeQMemMachine
+import FV.E2E.NativeQCover
+import FV.E2E.NativeQDispatch
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -185,3 +187,9 @@ import FV.E2E.NativeQMemMachine
 #print axioms Backend.Proof.mstore_q_reads
 #print axioms Backend.Proof.withQMem_store_linesReads
 #print axioms Backend.Proof.runsAsNA_guardedQMem
+#print axioms Backend.Proof.realizes_guardedQMemNAF
+#print axioms Backend.Proof.withQMem_result
+#print axioms Backend.Proof.qMemAddrB_iff
+#print axioms Backend.Proof.formsCoveredNativeQB_iff
+#print axioms Backend.Proof.realizes_stepNativeQ
+#print axioms Backend.Proof.realizes_allNativeQ
