@@ -108,6 +108,71 @@ theorem realizes_stepNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
           (fun a ha => ⟨(hgood a ha).1.1, Y, hYF, .inr ⟨w, hOk⟩, (hgood a ha).2⟩),
           hop0.symm ▸ countIn_zero_of (fun a ha => (hgood a ha).1.2), RL.segLenA_of_run hrun hlen', hf⟩
 
+/-- A Q load or store has no allocated havoc or register clobbers. Its
+guarded step identifies the exact successor, not just the item shape. -/
+theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
+    {b k : Nat} {a : Array Loc} {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
+    {vb : VBlock} {i : MInst} {c₁ c₂ : MConf CV Arm.ArmState}
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
+    (hm : IsQMemForm i) (herr : Arm.r .ERR w = .None)
+    (h₁ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
+    (h₂ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
+    c₁ = c₂ := by
+  obtain ⟨d, am, fl, _, hform⟩ := hm
+  cases h₁ with
+  | op hb₁ hi₁ hop₁ _ hs₁ _ ho₁ hc₁ hn₁ =>
+    rw [hb] at hb₁; cases hb₁
+    rw [hi] at hi₁; cases hi₁
+    cases h₂ with
+    | op hb₂ hi₂ hop₂ _ hs₂ _ ho₂ hc₂ hn₂ =>
+      rw [hb] at hb₂; cases hb₂
+      rw [hi] at hi₂; cases hi₂
+      rw [hop₁] at hop₂; cases hop₂
+      rw [hs₁] at hs₂; cases hs₂
+      obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs₁
+      have hh : havocFrom i .next = none := by
+        rcases hform with rfl | rfl <;> rfl
+      obtain rfl := ho₁.2.1 hh
+      obtain rfl := ho₂.2.1 hh
+      have hn : i.clobbers = [] := by
+        rcases hform with rfl | rfl <;> rfl
+      rw [hn] at hc₁ hc₂
+      cases hn₁
+      cases hn₂
+      congr 3
+      exact funext fun l => (hc₁.1 l (by simp)).trans (hc₂.1 l (by simp)).symm
+
+/-- Exact realization of the allocated successor at a checked Q-memory
+instruction. In particular the outgoing world can be used by the next
+source-corresponding allocated step without a shape-only substitution. -/
+theorem realizes_qMem_exact {R : RL} (hR : R.Wf)
+    {Y : BitVec 64 → Prop} {base : Sem} {s : Arm.ArmState} {j : Nat}
+    {ps : PState} {T : List Line} {b k : Nat} {a : Array Loc} {its : List RItem}
+    {m : Loc → CV} {w : Arm.ArmState} {vb : VBlock} {i : MInst}
+    {c' : MConf CV Arm.ArmState}
+    (hq : QW R s j ps T (.run ⟨b, .op k a :: its, m, w⟩))
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i) (hm : IsQMemForm i)
+    (hG : MStep R.vc (E2E.withQMem R.F (fun x => ¬ Y x) R.ctx base) ckeep R.rf
+      (.run ⟨b, .op k a :: its, m, w⟩) c') :
+    ∃ n, R.SegNA Y s j ps T (.run ⟨b, .op k a :: its, m, w⟩) c' n ∧ R.FRFree s n := by
+  have hm₀ := hm
+  obtain ⟨d, am, fl, _, hform⟩ := hm
+  have hsr := q_stRel hq.q
+  have herr : Arm.r .ERR w = .None := by
+    rw [← hsr.world.1 .ERR (by simp [Masked]), hsr.err]
+  have hstep := hG
+  cases hG with
+  | op hb' hi' hop hsz hs hlen _ _ hn =>
+    rw [hb] at hb'; cases hb'
+    rw [hi] at hi'; cases hi'
+    obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs
+    cases hn with
+    | next hk =>
+      obtain ⟨n, d, hreal, hseg, hf⟩ := realizes_guardedQMemNAF hR hq hb hi hform hop hsz hs hlen hk
+      have he := qMemMStep_det hb hi hm₀ herr hreal hstep
+      cases he
+      exact ⟨n, hseg, hf⟩
+
 /-- The counted allocation simulation for scalar code mixed with checked
 native Q loads, stores, and selects. -/
 theorem realizes_allNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
