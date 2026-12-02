@@ -233,3 +233,6 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeAtomicDirectCall_step
 #print axioms E2E.nativeRunLoop_block_atomicDirect
 #print axioms E2E.nativeLinkedRun_block_atomicDirect
+#print axioms E2E.nativeLinkedReturn_prefixHold
+#print axioms E2E.CallReturnPins.allHold_defs
+#print axioms E2E.nativeLinkedReturn_allHold_defs

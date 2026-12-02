@@ -1,5 +1,6 @@
 import FV.E2E.NativeReceiptArtifact
 import FV.E2E.LinkArm
+import FV.E2E.CallReturnPins
 
 namespace E2E
 
@@ -47,6 +48,19 @@ theorem nativeLinkedReturn_prefixHold {t : Arm.ArmState} {pins : List (Reg × Re
   rw [List.getElem?_map, hp] at hx
   cases hx
   exact hval
+
+/-- Read the linked native callee's visible results using the caller's
+declared result registers, after checking their agreement with callee pins. -/
+theorem nativeLinkedReturn_allHold_defs {t : Arm.ArmState} {pins : List (Reg × Reg)}
+    {definitions : List (Reg × Nat)} {vals shadow : List Clif.Val}
+    (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
+    (hmatch : CallReturnPins definitions (pins.map Prod.snd))
+    (hdefs : definitions.length = vals.length) :
+    AllHold vals (definitions.map fun d => regVal t d.1) := by
+  apply hmatch.allHold_defs hdefs
+  simpa only [List.map_map, Function.comp_def] using nativeLinkedReturn_prefixHold hlen hout
 
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
