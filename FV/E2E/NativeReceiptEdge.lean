@@ -688,7 +688,7 @@ theorem nativeBrifArmB_target {ctx : Ctx} {vc : VCode} {a : Array (Option Nat)} 
     · simp [nativeDirectArmB, he] at hd
     · simp [nativeSplitEdgeB, he] at hc
 
-private theorem nativeBlock_lookup {f : Clif.Function} {id ti : Nat} {t : Clif.Block}
+theorem nativeBlock_lookup {f : Clif.Function} {id ti : Nat} {t : Clif.Block}
     (hidx : Driver.blockIdx? f id = some ti) (htgt : f.blocks[ti]? = some t) :
     f.block? id = some t := by
   obtain ⟨hl, hp, hlt⟩ := List.findIdx?_eq_some_iff_getElem.mp hidx

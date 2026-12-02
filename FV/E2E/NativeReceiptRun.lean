@@ -224,14 +224,18 @@ theorem NativeCheckedBody.projected_prefix {F Rd : BitVec 64 → Prop} {fn : FnC
     {A : Nat → List Clif.ValueId}
     (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
     (hlayout : nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true)
-    (hready : nativeBodyReadyB body = true)
+    (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
     (hflow : ∀ j < b.body.length, ∀ stmt,
       (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
-      (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧ (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results))
-    (hdfg : ∀ j < b.body.length, DFGCons body.ctx (Driver.restrict (s j).frame (A j)))
+      (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧ (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results) ∧
+      (∀ x ∈ stmt.results, x ∉ A j))
+    (hclosed : ∀ j ≤ b.body.length, ∀ x ∈ A j, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A j)
+    (hdfg : DFGCons body.ctx (Driver.restrict (s 0).frame (A 0)))
     (ρ : Nat → CV) (w : Arm.ArmState) :
     let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
     let dst := s b.body.length
@@ -242,16 +246,31 @@ theorem NativeCheckedBody.projected_prefix {F Rd : BitVec 64 → Prop} {fn : FnC
       (.run ⟨bi, entry, ρ, w⟩) (.run ⟨bi, vb.insts.size - 1, ρ', w'⟩) ∧
       ValsHeld (Driver.restrict dst.frame (A b.body.length)) (ρ' ∘ gn) ∧
       MR dst.frame.slots dst.mem w' ∧ dst.frame.body = [] ∧ dst.frame.func = f ∧
-      dst.frame.term = b.term ∧ dst.callers = (s 0).callers := by
+      dst.frame.term = b.term ∧ dst.callers = (s 0).callers ∧
+      DFGCons body.ctx (Driver.restrict dst.frame (A b.body.length)) := by
   intro gn dst hbound hheld hm
   obtain ⟨r, hr, htrace, he, hfunc, hterm, hcaller⟩ :=
     body.trace_shape hb hready hbody (hf.trans (nativeQCtxCheck_sound hctx).func.symm) hstep hread
+  have hd : ∀ j ≤ b.body.length, DFGCons body.ctx (Driver.restrict (s j).frame (A j)) := by
+    intro j
+    induction j with
+    | zero => exact fun _ => hdfg
+    | succ j ih =>
+      intro hj
+      have hlt : j < b.body.length := by omega
+      refine (htrace j hlt).projectDFG hready hctx hdefs (hr j hlt) (ih (by omega)) ?_ (hflow j hlt)
+      intro S hS
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hS
+      rcases hS with rfl | rfl
+      · exact hclosed j (by omega)
+      · exact hclosed (j + 1) hj
   obtain ⟨hblock, hentry, hfinal⟩ := nativeBlockLayoutB_offsets hb hv hlayout hr
   obtain ⟨file, world, hp, hh, hw⟩ := body.projected_stmt_sequence hbase hdsem hMR hctx hMRo
-    hready hr hblock hentry htrace hflow hdfg ρ w
+    hready hr hblock hentry htrace (fun j hj stmt hs => ⟨(hflow j hj stmt hs).1, (hflow j hj stmt hs).2.1⟩)
+    (fun j hj => hd j (by omega)) ρ w
     (fun j hj x hx hbad => (Nat.not_le_of_lt (hbound j hj _ (hr j hj) x hx)) hbad.1) hheld hm
   rw [hfinal] at hp
-  exact ⟨file, world, hp, hh, hw, he, hfunc.trans hf, hterm.trans ht, hcaller⟩
+  exact ⟨file, world, hp, hh, hw, he, hfunc.trans hf, hterm.trans ht, hcaller, hd _ (Nat.le_refl _)⟩
 
 /-- Source-side certificate for a block whose machine simulation tracks only
 the registers admitted by a CFG availability map. -/
@@ -274,8 +293,11 @@ structure NativeProjectedBlock {f : Clif.Function} (body : NativeCheckedBody f)
   flow : ∀ j < block.body.length, ∀ stmt,
     (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
     (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A bi j) ∧
-    (∀ x ∈ A bi (j + 1), x ∈ A bi j ∨ x ∈ stmt.results)
-  dfg : ∀ j ≤ block.body.length, DFGCons body.ctx (Driver.restrict (trace j).frame (A bi j))
+    (∀ x ∈ A bi (j + 1), x ∈ A bi j ∨ x ∈ stmt.results) ∧
+    (∀ x ∈ stmt.results, x ∉ A bi j)
+  closed : ∀ j ≤ block.body.length, ∀ x ∈ A bi j, ∀ d info cl,
+    body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+    pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A bi j
   bound : ∀ j < block.body.length, ∀ r, body.state.receipts[nativeBlockStart f bi + j]? = some r →
     ∀ x ∈ A bi j, nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg
   callers : s.callers = []
@@ -298,6 +320,10 @@ inductive NativeProjectedRun {f : Clif.Function} (body : NativeCheckedBody f)
       (cond : ∀ x yes no, seg.block.term = .brif x yes no → x ∈ A bi seg.block.body.length)
       (args : ∀ x ∈ call.args, x ∈ A bi seg.block.body.length)
       (keep : ∀ x ∈ A ti 0, x ∈ A bi seg.block.body.length ∨ x ∈ target.params.map Prod.fst)
+      (params : nativeEntryDFGB body.ctx target = true)
+      (stable : ∀ x ∈ A ti 0, x ∉ target.params.map Prod.fst → ∀ d info cl,
+        body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+        pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A ti 0 ∧ y ∉ target.params.map Prod.fst)
       (rest : NativeProjectedRun body Rd env p A ti 0 t vals shadow cm final) :
       NativeProjectedRun body Rd env p A bi entry s vals shadow cm final
 
@@ -306,13 +332,14 @@ theorem NativeProjectedRun.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {bas
     {syms : String → Option Nat} {body : NativeCheckedBody f} {A : Nat → Nat → List Clif.ValueId}
     (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
-    (hready : nativeBodyReadyB body = true)
+    (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
     (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
     {bi entry : Nat} {s final : Clif.State} {vals shadow : List Clif.Val} {cm : Clif.Mem}
     (h : NativeProjectedRun body Rd env p A bi entry s vals shadow cm final)
     (ρ : Nat → CV) (w : Arm.ArmState)
     (held : ValsHeld (Driver.restrict s.frame (A bi 0))
       (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (dfg : DFGCons body.ctx (Driver.restrict s.frame (A bi 0)))
     (mem : MR s.frame.slots s.mem w) :
     ∃ outs w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨bi, entry, ρ, w⟩) (.ret outs w') ∧
       MR final.frame.slots final.mem w' ∧ cm = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
@@ -321,15 +348,17 @@ theorem NativeProjectedRun.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {bas
   have runPrefix {k e : Nat} {u : Clif.State} (seg : NativeProjectedBlock body Rd env p A k e u)
       (file : Nat → CV) (world : Arm.ArmState) (hh : ValsHeld (Driver.restrict u.frame (A k 0))
         (file ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+      (hdfg : DFGCons body.ctx (Driver.restrict u.frame (A k 0)))
       (hm : MR u.frame.slots u.mem world) :=
-    body.projected_prefix hbase hdsem hMR hctx hMRo seg.source seg.lowered seg.layout hready
+    body.projected_prefix hbase hdsem hMR hctx hMRo seg.source seg.lowered seg.layout hready hdefs
       (by simpa only [seg.starts] using seg.sourceBody) (by simpa only [seg.starts] using seg.func)
       (by simpa only [seg.starts] using seg.sourceTerm) seg.steps
-      (by simpa only [seg.starts] using seg.readable) seg.flow (fun j hj => seg.dfg j (by omega))
+      (by simpa only [seg.starts] using seg.readable) seg.flow seg.closed
+      (by simpa only [seg.starts] using hdfg)
       file world seg.bound (by simpa only [seg.starts] using hh) (by simpa only [seg.starts] using hm)
   induction h generalizing ρ w with
   | @ret k _ _ _ _ _ _ seg hterm hdone hhidden havail =>
-    obtain ⟨file, world, hp, hh, hm, he, _, ht, hs⟩ := runPrefix seg ρ w held mem
+    obtain ⟨file, world, hp, hh, hm, he, _, ht, hs, _⟩ := runPrefix seg ρ w held dfg mem
     have hc : nativeReturnB f body.vcode
         (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) k = true := by
       simpa only [nativeBlockTermB, seg.source, hterm] using seg.term
@@ -338,14 +367,18 @@ theorem NativeProjectedRun.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {bas
       body.projected_term_return seg.source seg.lowered hterm ht he hc hret hstack hdone hhidden
         havail file world hh
     exact ⟨outs, world, hp.trans (Star.single hr), hm, hcm, hlen, hout⟩
-  | next seg hstep hsel hdest htgt hnd hcond hargs hkeep rest ih =>
-    obtain ⟨file, world, hp, hh, hm, he, hf, ht, hs⟩ := runPrefix seg ρ w held mem
+  | next seg hstep hsel hdest htgt hnd hcond hargs hkeep hparams hstable rest ih =>
+    obtain ⟨file, world, hp, hh, hm, he, hf, ht, hs, hd⟩ := runPrefix seg ρ w held dfg mem
     have hstack := hs.trans (by simpa only [seg.starts] using seg.callers)
     obtain ⟨file', world', hedge, hh', hm'⟩ := body.projected_term_next hbase hdsem hMR hctx
       seg.source seg.lowered seg.term hf he ht hstack hstep hsel hdest htgt hnd
       (fun x y n hc => hcond x y n (ht.symm.trans hc)) hargs hkeep
-      (seg.dfg _ (Nat.le_refl _)) file world hh hm
-    obtain ⟨outs, world'', hr, hmem, hcm, hlen, hout⟩ := ih file' world' hh' hm'
+      hd file world hh hm
+    obtain ⟨henter, _, _⟩ := nativeEdge_source he hsel hstep
+    have htarget := hf ▸ nativeBlock_lookup hdest htgt
+    have hd' := nativeEdge_projectDFG henter htarget hnd hparams hd
+      (fun x hx hn => (hkeep x hx).resolve_right hn) hstable
+    obtain ⟨outs, world'', hr, hmem, hcm, hlen, hout⟩ := ih file' world' hh' hd' hm'
     exact ⟨outs, world'', hp.trans (hedge.trans hr), hmem, hcm, hlen, hout⟩
 
 /-- Projected certificates describe the original CLIF interpreter result;
@@ -363,7 +396,7 @@ theorem NativeProjectedRun.source_returns {Rd : BitVec 64 → Prop}
       _ = Clif.runLoop env p (seg.block.body.length + 1) (seg.trace 0) :=
         congrArg (Clif.runLoop env p (seg.block.body.length + 1)) seg.starts.symm
       _ = _ := by rw [nativeRunLoop_prefix seg.steps, Clif.runLoop_succ, hd]
-  | next seg hs _ _ _ _ _ _ _ _ ih =>
+  | next seg hs _ _ _ _ _ _ _ _ _ _ ih =>
     obtain ⟨fuel, hfuel⟩ := ih
     refine ⟨seg.block.body.length + (fuel + 1), ?_⟩
     calc
@@ -379,12 +412,13 @@ theorem NativeProjectedRun.refines_entry {F Rd : BitVec 64 → Prop} {fn : FnCtx
     (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
     (hM : MemRefines F fn.slotBase syms base) (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
-    (hready : nativeBodyReadyB body = true)
+    (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
     (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
     {name : String} {args vals shadow : List Clif.Val} {cm cm' resultMem : Clif.Mem}
     {fr : Clif.Frame} {final : Clif.State} {dests : List Nat} {locs : List ArgLoc}
     {area : Nat} {pins : List (Reg × Reg)}
     (hfun : p.func? name = some f) (henter : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (hparam : ∀ b, f.entry? = some b → (b.params.map Prod.fst).Nodup ∧ nativeEntryDFGB body.ctx b = true)
     (hcheck : nativeEntryStaticB f body.ctx
       (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
       locs area dests pins = true)
@@ -421,8 +455,16 @@ theorem NativeProjectedRun.refines_entry {F Rd : BitVec 64 → Prop} {fn : FnCtx
     have hx : x ∈ A 0 0 := Driver.restrict_regs_isSome (fr := fr) (by rw [hv]; rfl)
     rw [Driver.restrict_regs_of_mem hx] at hv
     exact hh x v hv
+  have hclosed : ∀ x ∈ A 0 0, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A 0 0 := by
+    cases h with
+    | ret seg _ _ _ _ => exact seg.closed 0 (Nat.zero_le _)
+    | next seg _ _ _ _ _ _ _ _ _ _ _ => exact seg.closed 0 (Nat.zero_le _)
+  obtain ⟨hnd, hparamB⟩ := hparam b hb
+  have hdfg := nativeDFG_restrict (nativeEntryDFGB_sound hb henter hnd hparamB) hclosed
   obtain ⟨outs, w', hrun, hmem, hfree, hlen, hvals⟩ :=
-    h.refines hbase hdsem hMR hctx hMRo hready hret file world hheld hw
+    h.refines hbase hdsem hMR hctx hMRo hready hdefs hret file world hheld hdfg hw
   exact ⟨outs, w', hprefix.trans hrun, hmem, hfree, hlen, hvals⟩
 
 end E2E

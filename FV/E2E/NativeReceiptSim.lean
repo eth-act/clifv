@@ -861,6 +861,58 @@ theorem nativeEval_project {fr : Clif.Frame} {cm cm' : Clif.Mem} {stmt : Clif.St
   · obtain ⟨tracked, ht⟩ := nativeSetMany_exists (Driver.restrict fr A).regs (Driver.setMany_length hf)
     exact ⟨tracked, ht, nativeSetMany_restrict hf ht hnd hkeep⟩
 
+/-- Projected DFG consistency is inductive across original statements when
+availability sets are closed, operands are live, and results are fresh. -/
+theorem NativeTraceStep.projectDFG {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State} {A B : List Clif.ValueId}
+    (h : NativeTraceStep body Rd env p i bi r s t)
+    (hready : nativeBodyReadyB body = true) (hctx : nativeQCtxCheck f body.ctx = true)
+    (hdefs : nativeBodyDefsB body = true) (hr : body.state.receipts[i]? = some r)
+    (hd : DFGCons body.ctx (Driver.restrict s.frame A))
+    (hclosed : ∀ S ∈ [A, B], ∀ x ∈ S, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ S)
+    (hflow : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A) ∧ (∀ x ∈ B, x ∈ A ∨ x ∈ stmt.results) ∧
+      (∀ x ∈ stmt.results, x ∉ A)) :
+    DFGCons body.ctx (Driver.restrict t.frame B) := by
+  obtain ⟨stmt, rest, vals, full, cm, hs, hb, hset, ht, _, he⟩ := h.transition hready hr
+  obtain ⟨_, _, _, hnc, hnd, _, _⟩ :=
+    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+  obtain ⟨hargs, hkeep, hfresh⟩ := hflow stmt hs
+  obtain ⟨hp, tracked, hset', heq⟩ := nativeEval_project he hset hargs hnd hkeep
+  let u : Clif.State := { s with frame := Driver.restrict s.frame A }
+  let v : Clif.State := { s with frame := { s.frame with regs := tracked, body := rest }, mem := cm }
+  have hstep : Clif.step env p u = .next v := by
+    rw [Clif.step_inst env p u stmt rest hb
+      (fun fn args he => by simp [he, nativeNonCallB] at hnc)
+      (fun sig callee args he => by simp [he, nativeNonCallB] at hnc)]
+    simp only [show Clif.evalInst u.frame u.mem stmt.inst = .ok (vals, cm) from hp,
+      Clif.StepResult.ofRes_ok, Clif.continueWith, show u.frame.regs.setMany stmt.results vals = _ from hset']
+    rfl
+  have hu : NativeSourceStep body Rd env p i bi r u v :=
+    ⟨⟨⟨stmt, rest, hs, hb⟩, hstep, h.func, h.readable⟩, hd⟩
+  obtain ⟨hty, hw⟩ := nativeBodyDefsB_sound hdefs hr
+  have hstable : ∀ stm, (Driver.nativeSourceStmts f)[i]? = some (bi, stm) →
+      NativeDFGStep body.ctx r u.frame stm := by
+    intro stm hstm
+    have he' : stmt = stm := congrArg Prod.snd (Option.some.inj (hs.symm.trans hstm))
+    subst stm
+    refine ⟨(body.writeOrigin hs hr hw).1, (body.writeOrigin hs hr hw).2, ?_⟩
+    intro x d info cl val _ hv hi hinfo hc hpu y hy hwr
+    have hx : x ∈ A := Driver.restrict_regs_isSome (fr := s.frame) (by
+      change (u.frame.regs x).isSome
+      rw [hv]; rfl)
+    exact hfresh y hwr (hclosed A (by simp) x hx d info cl hi hinfo hc hpu y hy)
+  have hnext := nativeDFG_restrict (hu.dfg_next hready hr hctx hty hstable) (hclosed B (by simp))
+  have hframes : Driver.restrict v.frame B = Driver.restrict t.frame B := by
+    rw [ht]
+    change { s.frame with regs := (Driver.restrict { s.frame with regs := tracked } B).regs, body := rest } =
+      { s.frame with regs := (Driver.restrict { s.frame with regs := full } B).regs, body := rest }
+    rw [heq]
+  exact hframes ▸ hnext
+
 /-- Execute a checked native statement while tracking only CFG-available
 values. The source transition itself is the original unrestricted CLIF step. -/
 theorem NativeCheckedBody.projected_stmt_step {F Rd : BitVec 64 → Prop} {fn : FnCtx}

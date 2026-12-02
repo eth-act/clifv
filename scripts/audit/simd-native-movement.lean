@@ -122,3 +122,4 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeProjectedRun.refines
 #print axioms E2E.NativeProjectedRun.source_returns
 #print axioms E2E.NativeProjectedRun.refines_entry
+#print axioms E2E.NativeTraceStep.projectDFG
