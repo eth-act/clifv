@@ -4,6 +4,7 @@ import FV.E2E.NativeQABI
 import FV.Backend.Proof.NativeQContext
 import FV.E2E.NativeReceiptSim
 import FV.E2E.NativeReceiptRun
+import FV.E2E.NativeQSelectMachine
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -148,3 +149,7 @@ import FV.E2E.NativeReceiptRun
 #print axioms Backend.Proof.execQSelect_emitted_run
 #print axioms Backend.Proof.os_qSelect_emitted
 #print axioms Backend.Proof.qSelect_emission_stable
+#print axioms Backend.Proof.execQSelect_fetch_step
+#print axioms Backend.Proof.execQSelect_layout_step
+#print axioms Backend.Proof.execQSelect_layout_hooked
+#print axioms Backend.Proof.execQSelect_emitted_hooked

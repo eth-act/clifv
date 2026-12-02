@@ -1,5 +1,6 @@
 import FV.Backend.Proof.RegallocCSem
 import FV.Backend.Proof.EncodeStep
+import FV.Backend.Proof.RegallocFwd
 
 namespace Backend.Proof
 
@@ -185,6 +186,68 @@ theorem os_qSelect (F : BitVec 64 → Prop) (env : Env) (d n m : Nat) (c : Cond)
 
 /-- Execute the select diamond by fetching and decoding its four laid-out
 words. The taken arm uses two machine steps; the other uses three. -/
+theorem execQSelect_fetch_step (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (herr : Arm.r .ERR s = .None)
+    (words : BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32)
+    (ha : Arm.fetch_inst (Arm.read_pc s) s = some words.1)
+    (hb : Arm.fetch_inst (Arm.read_pc s + 4) s = some words.2.1)
+    (hc : Arm.fetch_inst (Arm.read_pc s + 8) s = some words.2.2.1)
+    (he : Arm.fetch_inst (Arm.read_pc s + 12) s = some words.2.2.2)
+    (hda : ((Insn.bcondRel cond 12).toArmInst env).toOption = Arm.decode_raw_inst words.1)
+    (hdb : ((Insn.fpuMove128 (.v d) (.v m)).toArmInst {env with pc := env.pc + 4}).toOption =
+      Arm.decode_raw_inst words.2.1)
+    (hdc : ((Insn.b .skip).toArmInst {env with pc := env.pc + 8}).toOption =
+      Arm.decode_raw_inst words.2.2.1)
+    (hde : ((Insn.fpuMove128 (.v d) (.v n)).toArmInst {env with pc := env.pc + 12}).toOption =
+      Arm.decode_raw_inst words.2.2.2)
+    (step : Arm.ArmState → Arm.ArmState)
+    (hstep : ∀ u, u.program = s.program → Arm.r .ERR u = .None →
+      Arm.read_pc u ∈ [Arm.read_pc s, Arm.read_pc s + 4, Arm.read_pc s + 8, Arm.read_pc s + 12] →
+      step u = Arm.stepi u) :
+    execQSelect env d n m cond s =
+      some (iterN step (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have da := (congrArg Except.toOption (qbranch_encoded env cond)).symm.trans hda
+  have db := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 4} d m hd hm)).symm.trans hdb
+  have dc := (congrArg Except.toOption (qskip_encoded {env with pc := env.pc + 8})).symm.trans hdc
+  have de := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 12} d n hd hn)).symm.trans hde
+  have first := (hstep s rfl herr (by simp)).trans
+    (Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst s _ _ _ herr rfl ha da.symm)
+  have stepPC {pc : BitVec 64} {word : BitVec 32} {inst : Arm.ArmInst}
+      (hp : pc ∈ [Arm.read_pc s, Arm.read_pc s + 4, Arm.read_pc s + 8, Arm.read_pc s + 12])
+      (hf : Arm.fetch_inst pc s = some word) (hi : Arm.decode_raw_inst word = some inst) :
+      step (Arm.w .PC pc s) = Arm.exec_inst inst (Arm.w .PC pc s) := by
+    have he : Arm.r .ERR (Arm.w .PC pc s) = .None := by
+      simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC)] using herr
+    have hpc : Arm.read_pc (Arm.w .PC pc s) = pc := Arm.r_of_w_same
+    exact (hstep _ (Arm.w_program ..) he (by rwa [hpc])).trans
+      (Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ pc word inst he hpc
+        (by rwa [Arm.fetch_inst_of_w]) hi)
+  rw [execQSelect_ok env d n m hd hn hm]
+  by_cases ht : Arm.ConditionHolds cond.bits s
+  · simp only [ht, ite_true, iterN, first, qbranch_step]
+    rw [stepPC (by simp) he de.symm, qmov_step]
+    simp [Arm.read_pc, Arm.r_of_w_same, Arm.r_of_w_different, BitVec.add_assoc,
+      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+  · simp only [ht, Bool.false_eq_true, ite_false, iterN, first, qbranch_step]
+    rw [stepPC (by simp) hb db.symm, qmov_step]
+    simp only [Arm.read_pc, Arm.r_of_w_same, BitVec.add_assoc,
+      Arm.r_of_w_different (by simp : Arm.StateField.SFP (rnum m) ≠ .PC),
+      show (4 + 4 : BitVec 64) = 8 by decide,
+      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+    let u := Arm.w .PC (Arm.read_pc s + 8)
+      (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)
+    have herr' : Arm.r .ERR u = .None := by
+      simpa only [u, Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC),
+        Arm.r_of_w_different (by simp : Arm.StateField.ERR ≠ .SFP (rnum d))] using herr
+    have hp : Arm.read_pc u = Arm.read_pc s + 8 := Arm.r_of_w_same
+    have hlast : step u = Arm.exec_inst qskip u :=
+      (hstep u (by simp only [u, Arm.w_program]) herr' (by simp [hp])).trans
+        (Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst u _ _ _ herr' hp
+          (by dsimp only [u]; rwa [Arm.fetch_inst_of_w, Arm.fetch_inst_of_w]) dc.symm)
+    unfold u Arm.read_pc at hlast
+    rw [hlast, qskip_step]
+    simp [Arm.read_pc, Arm.r_of_w_same, Arm.w_of_w_shadow, BitVec.add_assoc]
+
 theorem execQSelect_fetch (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
     (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (herr : Arm.r .ERR s = .None)
     (words : BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32)
@@ -201,42 +264,10 @@ theorem execQSelect_fetch (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : C
       Arm.decode_raw_inst words.2.2.2) :
     execQSelect env d n m cond s =
       some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
-  have da := (congrArg Except.toOption (qbranch_encoded env cond)).symm.trans hda
-  have db := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 4} d m hd hm)).symm.trans hdb
-  have dc := (congrArg Except.toOption (qskip_encoded {env with pc := env.pc + 8})).symm.trans hdc
-  have de := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 12} d n hd hn)).symm.trans hde
-  have first := Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst s _ _ _ herr rfl ha da.symm
-  have stepPC {pc : BitVec 64} {word : BitVec 32} {inst : Arm.ArmInst}
-      (hf : Arm.fetch_inst pc s = some word) (hi : Arm.decode_raw_inst word = some inst) :
-      Arm.stepi (Arm.w .PC pc s) = Arm.exec_inst inst (Arm.w .PC pc s) :=
-    Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ pc word inst
-      (by simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC)] using herr)
-      (by simp only [Arm.r_of_w_same])
-      (by rwa [Arm.fetch_inst_of_w]) hi
-  rw [execQSelect_ok env d n m hd hn hm]
-  by_cases ht : Arm.ConditionHolds cond.bits s
-  · simp only [ht, ite_true, Arm.run, first, qbranch_step]
-    rw [stepPC he de.symm, qmov_step]
-    simp [Arm.read_pc, Arm.r_of_w_same, Arm.r_of_w_different, BitVec.add_assoc,
-      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
-  · simp only [ht, Bool.false_eq_true, ite_false, Arm.run, first, qbranch_step]
-    rw [stepPC hb db.symm, qmov_step]
-    simp only [Arm.read_pc, Arm.r_of_w_same, BitVec.add_assoc,
-      Arm.r_of_w_different (by simp : Arm.StateField.SFP (rnum m) ≠ .PC),
-      show (4 + 4 : BitVec 64) = 8 by decide,
-      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
-    have hlast : Arm.stepi (Arm.w .PC (Arm.read_pc s + 8)
-          (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)) =
-        Arm.exec_inst qskip (Arm.w .PC (Arm.read_pc s + 8)
-          (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)) :=
-      Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ (Arm.read_pc s + 8) _ _
-        (by simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC),
-          Arm.r_of_w_different (by simp : Arm.StateField.ERR ≠ .SFP (rnum d))] using herr)
-        (by simp only [Arm.r_of_w_same])
-        (by rwa [Arm.fetch_inst_of_w, Arm.fetch_inst_of_w]) dc.symm
-    unfold Arm.read_pc at hlast
-    rw [hlast, qskip_step]
-    simp [Arm.read_pc, Arm.r_of_w_same, Arm.w_of_w_shadow, BitVec.add_assoc]
+  have hr := execQSelect_fetch_step env s d n m cond hd hn hm herr words ha hb hc he hda hdb hdc hde
+    Arm.stepi (fun _ _ _ _ => rfl)
+  rw [hr]
+  split <;> rfl
 
 /-- Encoder-produced words suffice for the fetched select proof. -/
 theorem execQSelect_encoded_run (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
@@ -262,7 +293,7 @@ theorem execQSelect_encoded_run (env : Env) (s : Arm.ArmState) (d n m : Nat) (co
 
 /-- Run the native select from the actual laid-out function image. The
 line slice fixes the ordering and offsets of all four instructions. -/
-theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
+theorem execQSelect_layout_step {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
     {base : BitVec 64} {s : Arm.ArmState} {j k d n m : Nat} {cond : Cond}
     (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
     (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
@@ -275,9 +306,13 @@ theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap 
     (oa : lineOffset fa.lines.toList j = 4 * k)
     (ob : lineOffset fa.lines.toList (j + 1) = 4 * (k + 1))
     (oc : lineOffset fa.lines.toList (j + 2) = 4 * (k + 2))
-    (oe : lineOffset fa.lines.toList (j + 3) = 4 * (k + 3)) :
+    (oe : lineOffset fa.lines.toList (j + 3) = 4 * (k + 3))
+    (step : Arm.ArmState → Arm.ArmState)
+    (hstep : ∀ u, u.program = s.program → Arm.r .ERR u = .None →
+      Arm.read_pc u ∈ [Arm.read_pc s, Arm.read_pc s + 4, Arm.read_pc s + 8, Arm.read_pc s + 12] →
+      step u = Arm.stepi u) :
     execQSelect ⟨4 * k, (labels[·]?)⟩ d n m cond s =
-      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+      some (iterN step (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
   have word {idx off : Nat} {i : Insn}
       (hi : fa.lines.toList[idx]? = some (.ins i))
       (ho : lineOffset fa.lines.toList idx = 4 * off) :
@@ -294,8 +329,14 @@ theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap 
   obtain ⟨b, eb, fb'⟩ := word hb ob
   obtain ⟨c, ec, fc'⟩ := word hc oc
   obtain ⟨e, ee, fe'⟩ := word he oe
-  refine execQSelect_encoded_run _ s d n m cond hd hn hm herr (b := b) (c := c) (e := e)
-    ea ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  have decode {i : Insn} {env : Env} {w : BitVec 32} (h : i.encode env = .ok w) :
+      (i.toArmInst env).toOption = Arm.decode_raw_inst w := by
+    obtain ⟨a, hi, hd⟩ := Insn.decode_encode h
+    rw [hi, hd]
+    rfl
+  refine execQSelect_fetch_step _ s d n m cond hd hn hm herr (a, b, c, e)
+    ?_ ?_ ?_ ?_ (decode ea) (decode ?_) (decode ?_) (decode ?_) step hstep
+  rotate_right 3
   · simpa only [Nat.mul_add, Nat.mul_one] using eb
   · simpa only [Nat.mul_add] using ec
   · simpa only [Nat.mul_add] using ee
@@ -306,6 +347,26 @@ theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap 
       show BitVec.ofNat 64 (4 * 2) = 8 by decide] using fc'
   · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
       show BitVec.ofNat 64 (4 * 3) = 12 by decide] using fe'
+
+theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
+    {base : BitVec 64} {s : Arm.ArmState} {j k d n m : Nat} {cond : Cond}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (4 * k)) (herr : Arm.r .ERR s = .None)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31)
+    (ha : fa.lines.toList[j]? = some (.ins (.bcondRel cond 12)))
+    (hb : fa.lines.toList[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))))
+    (hc : fa.lines.toList[j + 2]? = some (.ins (.b .skip)))
+    (he : fa.lines.toList[j + 3]? = some (.ins (.fpuMove128 (.v d) (.v n))))
+    (oa : lineOffset fa.lines.toList j = 4 * k)
+    (ob : lineOffset fa.lines.toList (j + 1) = 4 * (k + 1))
+    (oc : lineOffset fa.lines.toList (j + 2) = 4 * (k + 2))
+    (oe : lineOffset fa.lines.toList (j + 3) = 4 * (k + 3)) :
+    execQSelect ⟨4 * k, (labels[·]?)⟩ d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  rw [execQSelect_layout_step h hl hsz hprog hpc herr hd hn hm ha hb hc he oa ob oc oe
+    Arm.stepi (fun _ _ _ _ => rfl)]
+  split <;> rfl
 
 private theorem select_lineOffset_next {L : List Line} {j : Nat} {i : Insn}
     (h : L[j]? = some (.ins i)) : lineOffset L (j + 1) = lineOffset L j + 4 := by
