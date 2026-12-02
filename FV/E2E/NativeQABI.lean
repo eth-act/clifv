@@ -349,6 +349,77 @@ theorem seqRun_nativeArgStore_cons {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {ba
   simp only [hi, List.cons_append, List.nil_append, seqRun, hop, huse, hstep]
   simp [Operand.isDef, vdefUpd, writeV]
 
+/-- Execute the ordered outgoing stack rows, writing every argument's exact
+payload and retaining the caller's non-outgoing memory relation. -/
+theorem nativeArgStores_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR) (cls : Nat → RegClass) (ρ : Nat → CV) :
+    ∀ (rows : List (Nat × Nat × Nat)) (lo : Nat) (sl : List (Clif.SlotId × Nat))
+      (cm : Clif.Mem) (w : Arm.ArmState),
+      slotsOk (rows.map fun e => (e.1, e.2.2)) lo area = true →
+      (∀ e ∈ rows, (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+        (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16))) →
+      MR sl cm w →
+      ∃ w', seqRun (withQMem F Rd ctx base)
+          (nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b))) ρ w =
+          some (.fall ρ w') ∧ MR sl cm w' ∧ spOf w' = spOf w ∧
+        (∀ e ∈ rows, Arm.read_mem_bytes e.2.2 (spOf w + BitVec.ofNat 64 e.1) w' =
+          (ρ e.2.1).setWidth (e.2.2 * 8)) ∧
+        (∀ k, k < lo → k < area →
+          w'.mem (spOf w + BitVec.ofNat 64 k) = w.mem (spOf w + BitVec.ofNat 64 k))
+  | [], _, _, _, w, _, _, hmem => ⟨w, rfl, hmem, rfl, by simp, fun _ _ _ => rfl⟩
+  | (off, x, b) :: rows, lo, sl, cm, w, hl, hw, hmem => by
+    simp only [List.map_cons, slotsOk, Bool.and_eq_true, decide_eq_true_eq] at hl
+    obtain ⟨⟨hlo, hend⟩, htail⟩ := hl
+    have hform := hw (off, x, b) List.mem_cons_self
+    change (cls x = .int ∧ (b = 1 ∨ b = 2 ∨ b = 4 ∨ b = 8)) ∨
+      (cls x = .float ∧ (b = 4 ∨ b = 8 ∨ b = 16)) at hform
+    have hpos : 0 < b := by
+      rcases hform with ⟨_, h | h | h | h⟩ | ⟨_, h | h | h⟩ <;> omega
+    obtain ⟨h64, hav, hW⟩ := hOut sl cm w hmem
+    have havoid : Avoids F b (spOf w + BitVec.ofNat 64 off) := fun k hk => by
+      rw [add_ofNat_add]
+      exact hav (off + k) (by omega)
+    let tail := nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b))
+    obtain ⟨w1, hw1, hstep⟩ := seqRun_nativeArgStore_cons hM hFP (x := x) hform ρ w tail havoid
+    have hmem1 : MR sl cm w1 := hMR _ _ _ _ (SameWorld.nf hw1) (hW off b _ hend)
+    have hsp1 : spOf w1 = spOf w := by
+      simp only [spOf]
+      rw [hw1.1 (.GPR 31#5) (by simp [Masked]), Arm.r_of_write_mem_bytes]
+    obtain ⟨w', hrun, hmem', hsp', hreads, hbelow⟩ :=
+      nativeArgStores_run hM hFP hMR hOut cls ρ rows (off + b) sl cm w1 htail
+        (fun e he => hw e (List.mem_cons_of_mem _ he)) hmem1
+    rw [hsp1] at hreads hbelow
+    have hw1m : ∀ k, k < area → w1.mem (spOf w + BitVec.ofNat 64 k) =
+        (Arm.write_mem_bytes b (spOf w + BitVec.ofNat 64 off) ((ρ x).setWidth (b * 8)) w).mem
+          (spOf w + BitVec.ofNat 64 k) := fun k hk => hw1.2.1 _ (hav k hk)
+    refine ⟨w', ?_, hmem', hsp'.trans hsp1, ?_, ?_⟩
+    · have hsplit : nativeArgStores (((.stack off, .vreg x (cls x)), b) ::
+          rows.map (fun (o, y, n) => ((.stack o, .vreg y (cls y)), n))) =
+          nativeArgStores [((.stack off, .vreg x (cls x)), b)] ++ tail := by
+        unfold tail nativeArgStores
+        rw [← List.filterMap_append]
+        rfl
+      simp only [List.map_cons]
+      rw [hsplit, hstep, show seqRun (withQMem F Rd ctx base) tail ρ w1 = _ from hrun]
+      rfl
+    · intro e he
+      rcases List.mem_cons.mp he with rfl | he
+      · show Arm.read_mem_bytes b (spOf w + BitVec.ofNat 64 off) w' = (ρ x).setWidth (b * 8)
+        rw [← Arm.read_mem_bytes_of_write_mem_bytes_same (n := b) (addr := spOf w + BitVec.ofNat 64 off)
+          (v := (ρ x).setWidth (b * 8)) (s := w) (by omega)]
+        apply read_mem_bytes_congr
+        intro k hk
+        rw [add_ofNat_add, hbelow (off + k) (by omega) (by omega), hw1m (off + k) (by omega)]
+      · exact hreads e he
+    · intro k hk hka
+      rw [hbelow k (by omega) hka, hw1m k hka]
+      apply writeBytes_mem_ne
+      intro j hj he
+      rw [add_ofNat_add] at he
+      exact add_ofNat_ne (k := k) (k' := off + j) (by omega) (by omega) (by omega) he
+
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
 call fragment. -/
