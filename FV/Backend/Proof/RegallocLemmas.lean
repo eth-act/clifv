@@ -343,6 +343,26 @@ theorem AState.mem_get_forgetDefs {a : AState} {pairs : List (Operand × Loc)} {
     beq_iff_eq, not_and] at h
   exact ⟨h.1, fun p hp hk e => h.2 p hp hk e⟩
 
+/-- A clobbered location can hold a virtual value after transfer only if
+the instruction has a late definition at that location. In particular, an
+entry token for an ABI-preserved low half cannot justify a full-width use. -/
+theorem transferOp_clobbered_vreg_requires_late_def {i : MInst}
+    {pairs : List (Operand × Loc)} {a : AState} {r : Reg} {v : Nat}
+    (hc : r ∈ i.clobbers) (hv : .vreg v ∈ (transferOp i pairs a).get (.reg r)) :
+    .reg r ∈ (atPos pairs .def .late).map (·.2) := by
+  classical
+  apply Classical.byContradiction
+  intro hn
+  unfold transferOp at hv
+  have hw : .vreg v ∈
+      (defineAll (clobberAll (defineAll a (atPos pairs .def .early)) i.clobbers)
+        (atPos pairs .def .late)).get (.reg r) := by
+    split at hv
+    · exact hv
+    · exact (AState.mem_get_forgetDefs hv).1
+  have hz := (mem_get_clobberAll (mem_get_defineAll hn hw)).2 r hc rfl
+  cases hz
+
 theorem Inv_forgetDefs {a : AState} {pairs : List (Operand × Loc)} {m : Loc → V} {ρ ρ' : Nat → V}
     {r₀ : Reg → V} (h : Inv keep a m ρ r₀)
     (hρ : ∀ u, (∀ p ∈ pairs, p.1.kind = .def → u ≠ p.1.vreg) → ρ u = ρ' u) :
