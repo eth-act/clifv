@@ -109,3 +109,4 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.nativeSetMany_restrict
 #print axioms E2E.nativeEval_project
 #print axioms E2E.NativeCheckedBody.projected_stmt_step
+#print axioms E2E.NativeCheckedBody.projected_stmt_sequence

@@ -894,6 +894,38 @@ theorem NativeCheckedBody.projected_stmt_step {F Rd : BitVec 64 → Prop} {fn : 
   rw [Driver.restrict_regs_of_mem hx] at hv'
   exact hvals x v hv'
 
+/-- Compose projected statements at certified offsets without changing the source trace. -/
+theorem NativeCheckedBody.projected_stmt_sequence {F Rd : BitVec 64 → Prop} {fn : FnCtx}
+    {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
+    {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    {bi start n entry : Nat} {r : Nat → LowerStmtReceipt} {s : Nat → Clif.State}
+    {A : Nat → List Clif.ValueId}
+    (hready : nativeBodyReadyB body = true)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi) (hentry : 0 < n → (r 0).offset = entry)
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hflow : ∀ j < n, ∀ stmt, (Driver.nativeSourceStmts f)[start + j]? = some (bi, stmt) →
+      (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧ (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results))
+    (hdfg : ∀ j < n, DFGCons body.ctx (Driver.restrict (s j).frame (A j)))
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    (∀ j < n, ∀ x ∈ A j, ¬ ((r j).before.nextVreg ≤ gn x ∧ gn x < (r j).after.nextVreg)) →
+    ValsHeld (Driver.restrict (s 0).frame (A 0)) (ρ ∘ gn) → MR (s 0).frame.slots (s 0).mem w →
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨bi, entry, ρ, w⟩)
+      (.run ⟨bi, if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size,
+        ρ', w'⟩) ∧ ValsHeld (Driver.restrict (s n).frame (A n)) (ρ' ∘ gn) ∧
+      MR (s n).frame.slots (s n).mem w' := by
+  intro gn hno hheld hm
+  refine body.stmt_sequence bi start n entry
+    (fun j => { s j with frame := Driver.restrict (s j).frame (A j) }) r hr hblock hentry
+    (fun st file world => ValsHeld st.frame (file ∘ gn) ∧ MR st.frame.slots st.mem world)
+    ?_ ρ w ⟨hheld, hm⟩
+  intro j hj file world ⟨held, mem⟩
+  exact body.projected_stmt_step hbase hdsem hMR hctx hMRo (htrace j hj) hready (hr j hj)
+    (hflow j hj) (hdfg j hj) mem held (hno j hj)
+
 /-- Recover per-statement receipt witnesses from an actual successful CLIF
 trace, carrying DFG consistency forward from block entry. -/
 theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeCheckedBody f)
