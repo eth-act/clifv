@@ -1,3 +1,4 @@
+import FV.Backend.Proof.NativeQContext
 import FV.E2E.GuardedFP
 import FV.Backend.Proof.IselVecMemArm
 import FV.Backend.Proof.IselVecMemPayload
@@ -645,6 +646,28 @@ theorem qMemRootInst_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtS
   obtain ⟨hL, hS⟩ := withQMem_refines F Rd ctx base
   exact qMemRootInst_ok (withQMem_refines_base hb) hMR hL hS hctx hMRo hi hic hscope
     hco hm hn hvb hmatch heval
+
+/-- A checked context and the actual generated selector receipt supply
+the source-to-VCode contract for a native vector load or store. -/
+theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
+    {syms : String → Option Nat} {exts : List Clif.ExtFunc} {sigs : List Clif.Signature}
+    {sp0 : BitVec 64} {Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop}
+    {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {lctx : Ctx}
+    (hMR : MRStable F MR) (hctx : nativeQCtxCheck f lctx = true)
+    (hMRo : MemRelOk F ctx.slotBase syms f MR)
+    {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    {st st' : LState} {tr : List Isle.RuleId} {out : V}
+    (hvb : ValsBelow lctx st) (hc : qMemTraceB lctx inst tr = true)
+    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr)) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd (withQMem F Rd ctx (csemGF F ctx X Rd syms exts sigs sp0 Pc))
+        MR env cp lctx inst info.results st rss st' ms := by
+  let base := csemGF F ctx X Rd syms exts sigs sp0 Pc
+  have hb : Refines F base := refines_csemGF
+  obtain ⟨hL, hS⟩ := withQMem_refines F Rd ctx base
+  exact qMemRun_ok (withQMem_refines_base hb) hMR hL hS (nativeQCtxCheck_sound hctx)
+    hMRo hi hic hvb hc hrun
 
 /-- Accepted operands for a guarded Q load execute under arbitrary checked allocation. -/
 theorem os_withQMem_load {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env}
