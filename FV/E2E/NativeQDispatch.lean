@@ -305,4 +305,53 @@ theorem realizes_allNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     exact ⟨n, h1, fun i hi => ⟨(h2 i hi).1.1, fun _ => True, fun _ _ => trivial,
       .inl fun _ => trivial, (h2 i hi).2⟩, countIn_zero_of fun i hi => (h2 i hi).1.2, h3, h4⟩
 
+/-- Compose counted machine segments along a guarded allocation trace. The
+no-havoc and no-clobber conditions preserve the supplied trace's exact
+successor, rather than replacing it with a shape-equivalent configuration. -/
+theorem realizes_runNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc) (hPstep : ∀ s, P s → P (R.step s))
+    {start finish : MConf CV Arm.ArmState}
+    (run : Star (MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok))
+      ckeep R.rf) start finish)
+    (hops : ∀ c, Star (MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok))
+      ckeep R.rf) start c →
+      ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
+        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+        (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [] ∧ (IsQMemForm i → Ok w Y))
+    {s : Arm.ArmState} {j : Nat} {ps : PState} {T : List Line}
+    (hq : QWA R s j ps T start) (hp : P s) :
+    ∃ n j' ps' T', QWA R (iterN R.step n s) j' ps' T' finish ∧
+      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) := by
+  have hpN : ∀ n u, P u → P (iterN R.step n u) := by
+    intro n u hu
+    induction n generalizing u with
+    | zero => exact hu
+    | succ n ih => exact ih _ (hPstep _ hu)
+  induction run generalizing s j ps T with
+  | refl c =>
+    exact ⟨0, j, ps, T, hq, fun _ hi => (Nat.not_lt_zero _ hi).elim⟩
+  | @step a b c hab _ ih =>
+    have hhere := hops a (.refl a)
+    obtain ⟨n, d, hd, _, hq', ht, _, _, _⟩ :=
+      realizes_allNativeQ hR Ok hYF hC hT hTls hcov hq hp hab
+        (fun b k a its m w vb i he hb hi => (hhere b k a its m w vb i he hb hi).2.2)
+    have he : d = b := by
+      cases hab with
+      | move => cases hd; rfl
+      | @op b k a its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hl hho hcl hn =>
+        have hdet := hhere b k a its m w vb i rfl hb hi
+        exact mstep_op_det_of_noHavoc hb hi hdet.1 hdet.2.1 hd
+          (.op hb hi hop hsz hs hl hho hcl hn)
+    subst d
+    obtain ⟨m, j', ps', T', hfinal, ht'⟩ :=
+      ih (fun x hx => hops x (.step hab hx)) hq' (hpN n s hp)
+    exact ⟨n + m, j', ps', T', by simpa only [iterN_add] using hfinal,
+      trace_add (T := fun u => R.GoodX u ∧ R.WReadsIn Ok u) ht ht'⟩
+
 end Backend.Proof
