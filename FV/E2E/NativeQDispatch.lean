@@ -1,5 +1,6 @@
 import FV.E2E.NativeQCover
 import FV.E2E.RegLevelValueGS
+import FV.E2E.GuardedQSelect
 
 namespace Backend.Proof
 
@@ -24,6 +25,51 @@ private theorem MStep.resem {vc : VCode} {rf : RFunc} {sem sem' : Sem}
   | op hb hi hop hsz hs hl hho hcl hn =>
     rw [he _ _ _ _ _ _ _ _ rfl hb hi] at hs
     exact .op hb hi hop hsz hs hl hho hcl hn
+
+private theorem withQSelect_sem (R : RL) : E2E.withQSelect R.sem = R.sem := by
+  funext i us w
+  cases i
+  all_goals try rfl
+  case vecCSel d n m c =>
+    change qSelectSem (.vecCSel d n m c) us w = csem R.F R.ctx R.X (.vecCSel d n m c) us w
+    rw [csem_qSelect]
+    rcases us with _ | ⟨a, _ | ⟨b, _ | ⟨x, xs⟩⟩⟩ <;> rfl
+
+/-- An allocated step in the receipt model can be used by the guarded machine
+simulation. The scalar read guard is required on the actual operands only
+when the Q-memory wrapper delegates to the base semantics. -/
+theorem nativeReceipt_step_guarded {R : RL} {Y : BitVec 64 → Prop}
+    {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop} {c c' : MConf CV Arm.ArmState}
+    (h : MStep R.vc (E2E.nativeQSem R.F (fun x => ¬ Y x) R.ctx R.sem) ckeep R.rf c c')
+    (hg : ∀ b k allocs its m w vb i ops, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → i.operands = .ok ops →
+      (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) →
+      (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) →
+      WGuardS R.F R.ctx R.X Ok i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w) :
+    MStep R.vc (E2E.withQMem R.F (fun x => ¬ Y x) R.ctx (R.semGS Ok)) ckeep R.rf c c' := by
+  cases h with
+  | move => exact .move
+  | @op b k allocs its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hl hho hcl hn =>
+    refine .op hb hi hop hsz ?_ hl hho hcl hn
+    simp only [E2E.nativeQSem, withQSelect_sem] at hs
+    by_cases hl' : ∃ d am fl, i = .load .fpuLoad128 (.vreg d .float) am fl
+    · obtain ⟨d, am, fl, rfl⟩ := hl'
+      exact hs
+    by_cases hs' : ∃ d am fl, i = .store .fpuStore128 (.vreg d .float) am fl
+    · obtain ⟨d, am, fl, rfl⟩ := hs'
+      generalize List.map (m ·.2) ((ops.zip allocs).toList.filter (·.1.isUse)) = us at hs ⊢
+      cases us <;> exact hs
+    have hnl : ∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl :=
+      fun d am fl he => hl' ⟨d, am, fl, he⟩
+    have hns : ∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl :=
+      fun d am fl he => hs' ⟨d, am, fl, he⟩
+    rw [withQMem_other hnl hns] at hs ⊢
+    have hguard := hg b k allocs its m w vb i ops rfl hb hi hop hnl hns
+    unfold RL.sem at hs
+    unfold RL.semGS csemVGS
+    split
+    · exact hs
+    · contradiction
 
 private theorem legacy_not_qMem {ctx : FnCtx} {i : MInst}
     (h : i.isCtl = true ∨ FormOk ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i) :
