@@ -5,6 +5,7 @@ import FV.E2E.GuardedVecMem
 import FV.Backend.Proof.NativeQContext
 import FV.Backend.Proof.IselCmpRun
 import FV.Backend.Proof.LowerContract
+import FV.Backend.Proof.PairsC
 
 namespace E2E
 
@@ -963,5 +964,71 @@ theorem nativeEntryStack_preserves_pin {dests : List Nat} {locs : List ArgLoc}
           change (nativeStackSchedule js ls vs).foldl _ (upd ρ j _) d = ρ d
           rw [ih htail hp]
           simp [upd, show d ≠ j from fun he => hj (he ▸ hd)]
+
+/-- Actual fixed-def operands seed the entire physical register value for
+each distinct entry pin, independent of the pin's register class. -/
+theorem nativeArgsLookup {ns : List (Nat × RegClass × Reg)} {ops : Array Operand}
+    (hop : (MInst.args (argPairsC ns)).operands = .ok ops)
+    (hn : (ns.map (·.1)).Nodup) {q : Nat × RegClass × Reg} (hq : q ∈ ns)
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    vdefUpd ops ((argPairsC ns).map fun p => regVal w p.2) ρ q.1 = regVal w q.2.2 := by
+  rw [operands_argsC] at hop
+  cases hop
+  let outs := ns.map (fun p => regVal w p.2.2)
+  have hdef : (argOpsC ns).filter Operand.isDef = argOpsC ns := by
+    apply List.filter_eq_self.mpr
+    intro o ho
+    obtain ⟨j, _, rfl⟩ := List.mem_map.mp ho
+    rfl
+  have hearly : ((argOpsC ns).zip outs).filter (·.1.isEarly) = [] := by
+    apply List.filter_eq_nil_iff.mpr
+    intro p hp
+    obtain ⟨j, _, hj⟩ := List.mem_map.mp (List.of_mem_zip hp).1
+    rw [← hj]
+    simp [Operand.isEarly]
+  have hlate : ((argOpsC ns).zip outs).filter (·.1.isLate) = (argOpsC ns).zip outs := by
+    apply List.filter_eq_self.mpr
+    intro p hp
+    obtain ⟨j, _, hj⟩ := List.mem_map.mp (List.of_mem_zip hp).1
+    rw [← hj]
+    rfl
+  simp only [argPairsC, List.map_map, Function.comp_def]
+  change vdefUpd (argOpsC ns).toArray outs ρ q.1 = _
+  simp only [vdefUpd, List.toList_toArray, hdef, hearly, hlate]
+  change writeV ρ ((argOpsC ns).zip outs) q.1 = _
+  dsimp only [outs]
+  clear hdef hearly hlate outs
+  induction ns generalizing ρ with
+  | nil => cases hq
+  | cons j ns ih =>
+    obtain ⟨hnot, htail⟩ := List.nodup_cons.mp hn
+    rcases List.mem_cons.mp hq with rfl | hq
+    · change writeV (upd ρ q.1 (regVal w q.2.2))
+        ((argOpsC ns).zip (ns.map fun p => regVal w p.2.2)) q.1 = _
+      rw [writeV_not_mem]
+      · simp [upd]
+      · intro p hp he
+        obtain ⟨k, hk, hoperand⟩ := List.mem_map.mp (List.of_mem_zip hp).1
+        exact hnot (List.mem_map.mpr ⟨k, hk, (congrArg Operand.vreg hoperand).trans he⟩)
+    · exact ih htail hq (upd ρ j.1 (regVal w j.2.2))
+
+/-- Register-passed arguments survive both entry phases when the fixed
+operand receipt and the source ABI register agree. -/
+theorem nativeEntryReg_held {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} {ns : List (Nat × RegClass × Reg)} {ops : Array Operand}
+    (hn : dests.Nodup) (hns : (ns.map (·.1)).Nodup)
+    (hpins : argPairsC ns = nativeRegisterPins dests locs (args.map Clif.Val.ty))
+    (hop : (MInst.args (argPairsC ns)).operands = .ok ops)
+    {q : Nat × RegClass × Reg} (hq : q ∈ ns) {v : Clif.Val}
+    (ρ : Nat → CV) (w : Arm.ArmState) (hv : VHolds v (regVal w q.2.2)) :
+    VHolds v ((nativeStackSchedule dests locs args).foldl
+      (fun file (p, _) => upd file p.dst (p.payload w))
+      (vdefUpd ops ((argPairsC ns).map fun p => regVal w p.2) ρ) q.1) := by
+  have hp : (.vreg q.1 q.2.1, q.2.2) ∈
+      nativeRegisterPins dests locs (args.map Clif.Val.ty) := by
+    rw [← hpins]
+    exact List.mem_map.mpr ⟨q, hq, rfl⟩
+  rw [nativeEntryStack_preserves_pin hn hp, nativeArgsLookup hop hns hq]
+  exact hv
 
 end E2E
