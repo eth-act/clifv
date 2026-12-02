@@ -255,4 +255,29 @@ theorem nativeSelectDirectB_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
         split <;> first | exact hh _ _ hxv | exact hh _ _ hyv⟩
   · cases hcheck
 
+/-- The checked direct select executes in its actual VCode block and leaves
+the full selected source value in the virtual result register. -/
+theorem nativeSelectDirect_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {lctx : Ctx}
+    {st st' : LState} {c x y : Nat} {out : V} {sh : Clif.VShape} {results : List Nat}
+    (hb : Refines F base) (hMR : MRStable F MR)
+    {sz : OperandSize} (hcheck : nativeSelectDirectB sz lctx st st' c x y out = true)
+    (hempty : st.emitted = #[]) {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hblock : vc.blocks[b]? = some vb) (hfrag : qMemFragmentB vb k st'.emitted = true)
+    {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hf : fr.func = lctx.func) (hv : ValsHeld fr ρ) (hd : DFGCons lctx fr)
+    (hm : MR fr.slots cm w) {vals : List Clif.Val} {cm' : Clif.Mem}
+    (hs : instOutcome env p fr cm (.select (.vec sh) c x y) = .ok (vals, cm')) :
+    ∃ rss ρ' w', out = .regsVec rss ∧
+      Star (VStep vc (nativeQSem F Rd ctx base)) (.run ⟨b, k, ρ, w⟩)
+        (.run ⟨b, k + st'.emitted.size, ρ', w'⟩) ∧
+      (results = [] ∨ ResultsHeld st.nextVreg fr rss vals ρ') ∧ MR fr.slots cm' w' := by
+  obtain ⟨ms, rss, hemit, hout, hinst⟩ :=
+    nativeSelectDirectB_sound (Rd := Rd) (ctx := ctx) (env := env) (p := p)
+      (sh := sh) (results := results) hb hMR hcheck
+  obtain ⟨ρ', w', hsteps, hres, hmem⟩ :=
+    qMemFragment_steps (LowerInstOk.toR (Rd := fun _ => True) hinst) hemit hempty
+      hblock hfrag hf hv hd hm (fun _ _ _ => trivial) hs
+  exact ⟨rss, ρ', w', hout, by simpa [hemit, hempty] using hsteps, hres, hmem⟩
+
 end E2E
