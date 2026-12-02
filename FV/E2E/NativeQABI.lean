@@ -259,6 +259,27 @@ theorem qStackArg_checked_suffix_keeps (ctx : FnCtx) (env : Env)
     refine .step ⟨dst, d, hd, ha, ?_, he⟩ ih
     simpa only [Nat.reduceSub] using hs
 
+/-- A Q-store suffix emitted for the remaining argument rows cannot alter
+the prepared head argument. The offset membership comes from the emitted
+instruction, not a separately supplied set of write addresses. -/
+theorem qStackArg_emitted_suffix_keeps (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off lo area : Nat}
+    {locs : List ArgLoc} {regs : List Reg} {bytes : List Nat}
+    (harg : StackArgAt v off s) (hbytes : 0 < v.ty.bytes)
+    (hl : slotsOk ((off, v.ty.bytes) :: stackSlots locs bytes) lo area = true)
+    (hrun : Star (fun u w : Arm.ArmState =>
+      ∃ dst d : Nat, d < 32 ∧ Arm.CheckSPAlignment u ∧ (spv u).toNat + area ≤ 2 ^ 64 ∧
+        let i := MInst.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags
+        i ∈ nativeArgStores ((locs.zip regs).zip bytes) ∧ execMInst ctx env i u = some w) s t) :
+    StackArgAt v off t := by
+  apply qStackArg_checked_suffix_keeps ctx env harg hbytes hl
+  clear harg
+  induction hrun with
+  | refl => exact .refl _
+  | step hstep _ ih =>
+    obtain ⟨dst, d, hd, ha, hf, hm, he⟩ := hstep
+    exact .step ⟨dst, d, nativeArgStores_q_slot hm, hd, ha, hf, he⟩ ih
+
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
 theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
