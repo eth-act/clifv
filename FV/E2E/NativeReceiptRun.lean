@@ -29,7 +29,34 @@ structure NativeRunBlock {f : Clif.Function} (body : NativeCheckedBody f)
   bound : 0 < block.body.length → ∀ r, body.state.receipts[nativeBlockStart f bi]? = some r →
     NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
       r.before.nextVreg s.frame.regs
-  callers : (trace block.body.length).callers = []
+  callers : s.callers = []
+
+/-- Statements admitted by the native body receipt do not push or pop a
+CLIF activation. The caller stack at the end of the segment is determined
+by its initial state. -/
+theorem NativeRunBlock.callers_eq {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {bi entry : Nat} {s : Clif.State} (seg : NativeRunBlock body Rd env p bi entry s)
+    (hready : nativeBodyReadyB body = true) (hctx : nativeQCtxCheck f body.ctx = true)
+    (hdefs : nativeBodyDefsB body = true) (hf : f = body.ctx.func) :
+    (seg.trace seg.block.body.length).callers = s.callers := by
+  obtain ⟨r, hr, hsteps, _⟩ := body.source_trace seg.source hready
+    (by simpa only [seg.starts] using seg.sourceBody)
+    (by simpa only [seg.starts] using seg.func.trans hf) seg.steps hctx hdefs
+    (by simpa only [seg.starts] using seg.dfg) seg.writes
+    (by simpa only [seg.starts] using seg.readable)
+  have h : ∀ j ≤ seg.block.body.length, (seg.trace j).callers = s.callers := by
+    intro j
+    induction j with
+    | zero => intro _; rw [seg.starts]
+    | succ j ih =>
+      intro hj
+      have hlt : j < seg.block.body.length := by omega
+      obtain ⟨_, _, _, _, _, _, _, _, he, _, _⟩ :=
+        (hsteps j hlt).transition hready (hr j hlt)
+      rw [he]
+      exact ih (by omega)
+  exact h _ (Nat.le_refl _)
 
 /-- Successful source activations, partitioned at block edges. The recursive
 case records the selected CLIF destination; no machine steps are premises. -/
@@ -82,14 +109,17 @@ theorem NativeRunTrace.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : 
     exact body.checked_return hbase hdsem hMR hctx hMRo seg.source seg.lowered seg.layout
       hready hbounds hb hf ht seg.steps htypes hdfg seg.writes
       (by simpa only [seg.starts] using seg.readable) (by simpa only [seg.starts] using seg.bound)
-      hterm hc hret seg.callers hd hs ρ w hin hm
+      hterm hc hret ((seg.callers_eq hready hctx htypes (nativeQCtxCheck_sound hctx).func.symm).trans
+        seg.callers) hd hs ρ w hin hm
   | next seg hs hselected hdest rest ih =>
     obtain ⟨ti, file, world, _, _, _, hi, _, hselected', _, _, _, _, _, hstep, hheld, hmem⟩ :=
       body.checked_next hbase hdsem hMR hctx hMRo seg.source seg.lowered seg.layout hready hbounds
         (by simpa only [seg.starts] using seg.sourceBody) (by simpa only [seg.starts] using seg.func)
         (by simpa only [seg.starts] using seg.sourceTerm) seg.steps htypes
         (by simpa only [seg.starts] using seg.dfg) seg.writes (by simpa only [seg.starts] using seg.readable)
-        (by simpa only [seg.starts] using seg.bound) seg.term seg.callers hs ρ w
+        (by simpa only [seg.starts] using seg.bound) seg.term
+        ((seg.callers_eq hready hctx htypes (nativeQCtxCheck_sound hctx).func.symm).trans seg.callers)
+        hs ρ w
         (by simpa only [seg.starts] using held) (by simpa only [seg.starts] using mem)
     have hti := Option.some.inj (hi.symm.trans ((hselected'.unique hselected).symm ▸ hdest))
     subst ti
