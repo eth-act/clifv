@@ -1,3 +1,4 @@
+import FV.Backend.Proof.LowerSim
 import FV.E2E.GuardedQSelect
 import FV.E2E.NativeReceiptReturn
 
@@ -400,6 +401,40 @@ theorem NativeRegsBelow.noClobber {gn : Nat → Nat} {lo hi : Nat} {regs : Clif.
   | some v =>
     have hv := h x v he
     omega
+
+/-- Check that the ABI-defined entry values cannot overlap the first
+statement's temporary range. If there are no receipts, no bound is needed. -/
+def nativeEntryBoundB {f : Clif.Function} (body : NativeCheckedBody f) (dests : List Nat) : Bool :=
+  (body.state.receipts[0]?).all fun r => dests.all fun x => decide
+    (nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg)
+
+theorem nativeEntryBoundB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    {dests : List Nat} {args : List Clif.Val} {regs : Clif.Regs} {r : LowerStmtReceipt}
+    (h : nativeEntryBoundB body dests = true)
+    (hr : body.state.receipts[0]? = some r)
+    (hregs : Clif.Regs.empty.setMany dests args = some regs) :
+    NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      r.before.nextVreg regs := by
+  have hbelow : NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1)) 0 Clif.Regs.empty := by
+    intro x v hx
+    cases hx
+  exact hbelow.setMany (Nat.zero_le _) hregs (by simpa [nativeEntryBoundB, hr] using h)
+
+/-- Source function entry defines only the checked ABI arguments. -/
+theorem nativeEntryBoundB_enterFunc {f : Clif.Function} {body : NativeCheckedBody f}
+    {b : Clif.Block} {args : List Clif.Val} {fr : Clif.Frame} {cm cm' : Clif.Mem}
+    {r : LowerStmtReceipt}
+    (hb : f.entry? = some b) (he : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (h : nativeEntryBoundB body (b.params.map Prod.fst) = true)
+    (hr : body.state.receipts[0]? = some r) :
+    NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      r.before.nextVreg fr.regs := by
+  obtain ⟨target, regs, ht, _, _, hregs, _, hfr⟩ := Opt.enterFunc_ok he
+  rw [hb] at ht
+  cases ht
+  rw [hfr]
+  exact nativeEntryBoundB_sound h hr hregs
 
 /-- Dynamic source invariants for one successful statement of a checked native block. -/
 structure NativeSourceStep {f : Clif.Function} (body : NativeCheckedBody f)
@@ -842,7 +877,7 @@ theorem NativeCheckedBody.checked_return {F Rd : BitVec 64 → Prop}
     (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
     {bi entry : Nat} {b : Clif.Block} {vb : VBlock} {s : Nat → Clif.State}
-    {xs : List Nat} {vals : List Clif.Val}
+    {xs : List Nat} {vals shadow : List Clif.Val} {cm : Clif.Mem}
     (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
     (hlayout : nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true)
     (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
@@ -858,19 +893,27 @@ theorem NativeCheckedBody.checked_return {F Rd : BitVec 64 → Prop}
     (hc : nativeReturnB f body.vcode
       (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) bi = true)
     (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
-    (hvals : (s b.body.length).frame.getMany (xs ++ sretRet f) = .ok vals)
+    (hcallers : (s b.body.length).callers = [])
+    (hdone : Clif.step env p (s b.body.length) = .done vals cm)
+    (hshadow : (s b.body.length).frame.getMany (sretRet f) = .ok shadow)
     (ρ : Nat → CV) (w : Arm.ArmState)
     (hheld : ValsHeld (s 0).frame
       (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
     (hm : MR (s 0).frame.slots (s 0).mem w) :
     ∃ outs w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨bi, entry, ρ, w⟩) (.ret outs w') ∧
-      MR (s b.body.length).frame.slots (s b.body.length).mem w' ∧ outs.length = vals.length ∧
-      ∀ (j : Nat) v, vals[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
-  obtain ⟨ρ', w', hp, hh, hm', _⟩ :=
+      MR (s b.body.length).frame.slots (s b.body.length).mem w' ∧
+      cm = ((s b.body.length).mem.free ((s b.body.length).frame.slots.map (·.2))).leave ∧
+      outs.length = (vals ++ shadow).length ∧
+      ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  obtain ⟨ρ', w', hp, hh, hm', hempty, _, hsourceTerm⟩ :=
     body.checked_prefix hbase hdsem hMR hctx hMRo hb hv hlayout hready hbounds
       hbody hf ht hstep hdfg hread hbound ρ w hheld hm
+  have hdone' : Clif.stepTerm env p (s b.body.length) (.ret xs) = .done vals cm := by
+    simpa only [Clif.step, hempty, hsourceTerm, hterm] using hdone
+  obtain ⟨hvals, hmem⟩ := (Driver.stepTerm_ret hcallers).2.2 _ _ hdone'
+  have habi := Driver.getMany_append hvals hshadow
   obtain ⟨outs, hnext, hlen, hout⟩ :=
-    nativeReturn_source_values hret body hb hterm hv hc ρ' w' hvals VHolds hh
-  exact ⟨outs, w', hp.trans (Star.single hnext), hm', hlen, hout⟩
+    nativeReturn_source_values hret body hb hterm hv hc ρ' w' habi VHolds hh
+  exact ⟨outs, w', hp.trans (Star.single hnext), hm', hmem, hlen, hout⟩
 
 end E2E

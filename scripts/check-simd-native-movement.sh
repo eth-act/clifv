@@ -49,6 +49,10 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "missing native statement receipts")
   unless E2E.nativeBodyReadyB body && E2E.nativeBodyBoundsB body do
     throw (IO.userError "rejected actual load/select/bitcast receipts")
+  unless E2E.nativeEntryBoundB body [0, 1, 2] do
+    throw (IO.userError "rejected actual entry registers")
+  if E2E.nativeEntryBoundB body [load.before.nextVreg + body.state.alias.size] then
+    throw (IO.userError "accepted an entry register in the temporary range")
   unless E2E.nativeBlockLayoutB body 0 0 load.offset do
     throw (IO.userError "rejected actual native receipt layout")
   if E2E.nativeBlockLayoutB body 0 0 (load.offset + 1) then
