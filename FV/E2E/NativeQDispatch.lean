@@ -306,6 +306,34 @@ theorem realizes_allNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     exact ⟨n, h1, fun i hi => ⟨(h2 i hi).1.1, fun _ => True, fun _ _ => trivial,
       .inl fun _ => trivial, (h2 i hi).2⟩, countIn_zero_of fun i hi => (h2 i hi).1.2, h3, h4⟩
 
+/-- Use the allocated successor selected by the machine simulation, rather
+than requiring it to make the same choices for clobbered values as a
+separately constructed allocation trace. -/
+theorem realizes_nativeQ_forward {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a) (hPstep : ∀ s, P s → P (R.step s))
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc)
+    (hguard : ∀ w, Ok w Y) :
+    Realizes R.vc R.rf (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.step
+      (fun s c => P s ∧ ∃ j ps T, QWA R s j ps T c) R.GoodX := by
+  intro s c c' h hs
+  obtain ⟨hp, j, ps, T, hq⟩ := h
+  obtain ⟨n, d, hstep, _, hq', ht, _, _, _⟩ :=
+    realizes_allNativeQ hR Ok hYF hC hT hTls hcov hq hp hs
+      (fun _ _ _ _ _ w _ _ _ _ _ _ => hguard w)
+  have hpN : ∀ k, P (iterN R.step k s) := by
+    intro k
+    induction k with
+    | zero => exact hp
+    | succ k ih =>
+      rw [iterN_add]
+      exact hPstep _ ih
+  exact ⟨n, d, hstep, ⟨hpN n, _, _, _, hq'⟩, fun i hi => (ht i hi).1⟩
+
 /-- Compose counted machine segments along a guarded allocation trace. The
 no-havoc and no-clobber conditions preserve the supplied trace's exact
 successor, rather than replacing it with a shape-equivalent configuration. -/

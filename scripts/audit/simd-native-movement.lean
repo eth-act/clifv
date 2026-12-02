@@ -209,6 +209,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms Backend.Proof.realizes_receipt_returnNativeQ
 #print axioms Backend.Proof.nativeReceipt_init_witness
 #print axioms Backend.Proof.realizes_entry_receipt_returnNativeQ
+#print axioms Backend.Proof.realizes_nativeQ_forward
 #print axioms E2E.NativeCheckedBody.machine_refines_runWith
 #print axioms Backend.Proof.nativeExactOpsB_sound
 #print axioms E2E.NativeReceiptArtifact.projectedLayout
