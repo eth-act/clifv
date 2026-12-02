@@ -179,6 +179,32 @@ theorem qStackArg_store_keeps_disjoint (ctx : FnCtx) (env : Env)
       Arm.read_mem_bytes_of_write_mem_bytes_different (n2 := 16) hwidth (by decide) hsep]
     cases tmp <;> simpa only [x16w, Arm.read_mem_bytes_of_w] using harg.bytes
 
+/-- Ordered, nonempty stack slots fitting above SP denote disjoint machine
+ranges. The upper bound prevents address wrap before the inclusive endpoint. -/
+theorem outgoingSlots_mem_separate (sp : BitVec 64) {lo hi n m : Nat}
+    (hn : 0 < n) (hm : 0 < m) (horder : lo + n ≤ hi)
+    (hfit : sp.toNat + hi + m ≤ 2 ^ 64) :
+    Arm.mem_separate (sp + BitVec.ofNat 64 lo)
+      (sp + BitVec.ofNat 64 lo + BitVec.ofNat 64 (n - 1))
+      (sp + BitVec.ofNat 64 hi)
+      (sp + BitVec.ofNat 64 hi + BitVec.ofNat 64 (m - 1)) := by
+  have readOffset (i : Nat) (h : sp.toNat + i < 2 ^ 64) :
+      (sp + BitVec.ofNat 64 i).toNat = sp.toNat + i := by
+    have hmod := Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega)
+    have hi : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat, hmod]
+    rw [BitVec.toNat_add_of_lt (by rwa [hi]), hi]
+  rw [BitVec.add_assoc, BitVec.add_assoc, ← BitVec.ofNat_add, ← BitVec.ofNat_add]
+  apply Arm.mem_separate_of_lt_or_gt_of_mem_legal_of_mem_legal
+  · left
+    rw [BitVec.lt_def, readOffset (lo + (n - 1)) (by omega), readOffset hi (by omega)]
+    omega
+  · simp only [Arm.mem_legal, decide_eq_true_eq, BitVec.le_def]
+    rw [readOffset lo (by omega), readOffset (lo + (n - 1)) (by omega)]
+    omega
+  · simp only [Arm.mem_legal, decide_eq_true_eq, BitVec.le_def]
+    rw [readOffset hi (by omega), readOffset (hi + (m - 1)) (by omega)]
+    omega
+
 /-- Preserve a prepared argument through a suffix of emitted, disjoint
 outgoing Q stores. Each edge is an execution of the existing machine form. -/
 theorem qStackArg_store_suffix_keeps (ctx : FnCtx) (env : Env)
