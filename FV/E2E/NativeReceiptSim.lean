@@ -756,6 +756,66 @@ def NativeBlockDFG {f : Clif.Function} (body : NativeCheckedBody f) (bi n : Nat)
       info.clif = some cl → pureInst cl = true →
       ∀ y ∈ Driver.instArgs cl, y ∉ stmt.results
 
+/-- Dropping unavailable registers preserves DFG consistency when the
+available set is closed under pure-definition operands. -/
+theorem nativeDFG_restrict {ctx : Ctx} {fr : Clif.Frame} {A : List Clif.ValueId}
+    (hd : DFGCons ctx fr)
+    (closed : ∀ x ∈ A, ∀ d info cl, ctx.defInst? x = some d → ctx.insts[d]? = some info →
+      info.clif = some cl → pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A) :
+    DFGCons ctx (Driver.restrict fr A) := by
+  refine ⟨?_, ?_⟩
+  · intro x d info cl v hdef hi hc hp hv
+    have hx : x ∈ A := Driver.restrict_regs_isSome (fr := fr) (by rw [hv]; rfl)
+    rw [Driver.restrict_regs_of_mem hx] at hv
+    obtain ⟨vals, he, hv⟩ := hd.1 x d info cl v hdef hi hc hp hv
+    refine ⟨vals, fun cm => ?_, hv⟩
+    exact (Driver.evalInst_congr (fr := fr) (fr' := Driver.restrict fr A)
+      rfl rfl cm cl (fun y hy => Driver.restrict_regs_of_mem (closed x hx d info cl hdef hi hc hp y hy))).trans
+      (he cm)
+  · intro x ty v ht hv
+    have hx : x ∈ A := Driver.restrict_regs_isSome (fr := fr) (by rw [hv]; rfl)
+    rw [Driver.restrict_regs_of_mem hx] at hv
+    exact hd.2 x ty v ht hv
+
+/-- Closure plus result freshness discharges the inherited-write obligation
+on frames restricted to CFG-available values. -/
+theorem nativeBlockDFG_restrict {f : Clif.Function} {body : NativeCheckedBody f} {bi n : Nat}
+    {s : Nat → Clif.State} {A : Nat → List Clif.ValueId}
+    (closed : ∀ j < n, ∀ x ∈ A j, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info →
+      info.clif = some cl → pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A j)
+    (fresh : ∀ j < n, ∀ stmt,
+      (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+      ∀ y ∈ stmt.results, y ∉ A j) :
+    NativeBlockDFG body bi n (fun j => { s j with frame := Driver.restrict (s j).frame (A j) }) := by
+  intro j hj stmt hs x d info cl v _ hv hd hi hc hp y hy hw
+  change (Driver.restrict (s j).frame (A j)).regs x = some v at hv
+  have hx : x ∈ A j := Driver.restrict_regs_isSome (fr := (s j).frame) (by rw [hv]; rfl)
+  exact fresh j hj stmt hs y hw (closed j hj x hx d info cl hd hi hc hp y hy)
+
+/-- Corresponding register updates agree on newly available values, provided
+every such value was already available or is written by the update. -/
+theorem nativeSetMany_restrict {fr : Clif.Frame} {A B xs : List Clif.ValueId}
+    {vs : List Clif.Val} {full tracked : Clif.Regs}
+    (hf : fr.regs.setMany xs vs = some full)
+    (ht : (Driver.restrict fr A).regs.setMany xs vs = some tracked)
+    (hnd : xs.Nodup) (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ xs) :
+    (Driver.restrict { fr with regs := tracked } B).regs =
+      (Driver.restrict { fr with regs := full } B).regs := by
+  funext x
+  by_cases hx : x ∈ B
+  · simp only [Driver.restrict, hx, if_true]
+    by_cases hw : x ∈ xs
+    · obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hw
+      obtain ⟨hl, _⟩ := List.getElem?_eq_some_iff.mp hj
+      have hlt : j < vs.length := Driver.setMany_length hf ▸ hl
+      have hv : vs[j]? = some vs[j] := List.getElem?_eq_getElem hlt
+      exact (Driver.setMany_nodup ht hnd j x _ hj hv).trans
+        (Driver.setMany_nodup hf hnd j x _ hj hv).symm
+    · rw [Driver.setMany_other ht hw, Driver.setMany_other hf hw]
+      exact Driver.restrict_regs_of_mem ((hkeep x hx).resolve_right hw)
+  · simp [Driver.restrict, hx]
+
 /-- Recover per-statement receipt witnesses from an actual successful CLIF
 trace, carrying DFG consistency forward from block entry. -/
 theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeCheckedBody f)
