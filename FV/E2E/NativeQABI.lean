@@ -205,6 +205,20 @@ theorem outgoingSlots_mem_separate (sp : BitVec 64) {lo hi n m : Nat}
     rw [readOffset hi (by omega), readOffset (hi + (m - 1)) (by omega)]
     omega
 
+/-- The layout check orders every later outgoing slot after the first one.
+A fitting outgoing area therefore supplies physical byte separation. -/
+theorem outgoingSlots_head_separate (sp : BitVec 64) {off bytes lo area : Nat}
+    {rest : List (Nat × Nat)} (hl : slotsOk ((off, bytes) :: rest) lo area = true)
+    (hfit : sp.toNat + area ≤ 2 ^ 64) (hbytes : 0 < bytes)
+    {dst width : Nat} (hm : (dst, width) ∈ rest) (hwidth : 0 < width) :
+    Arm.mem_separate (sp + BitVec.ofNat 64 off)
+      (sp + BitVec.ofNat 64 off + BitVec.ofNat 64 (bytes - 1))
+      (sp + BitVec.ofNat 64 dst)
+      (sp + BitVec.ofNat 64 dst + BitVec.ofNat 64 (width - 1)) := by
+  simp only [slotsOk, Bool.and_eq_true, decide_eq_true_eq] at hl
+  obtain ⟨horder, hend⟩ := slotsOk_bound rest (off + bytes) area hl.2 (dst, width) hm
+  exact outgoingSlots_mem_separate sp hbytes hwidth horder (by omega)
+
 /-- Preserve a prepared argument through a suffix of emitted, disjoint
 outgoing Q stores. Each edge is an execution of the existing machine form. -/
 theorem qStackArg_store_suffix_keeps (ctx : FnCtx) (env : Env)
