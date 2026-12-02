@@ -199,6 +199,68 @@ theorem nativeCanon_mem {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
     (nativeCanon L locs uses w).mem a = w.mem a := by
   rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, if_neg ha]
 
+private theorem nativeCallRows_pins (locs : List ArgLoc) (args : List Clif.Val)
+    (hlen : locs.length = args.length) :
+    ((locs.zip args).filterMap fun (loc, v) =>
+      match loc with | .reg r => some (r, v) | .stack _ => none).map Prod.fst =
+      locs.filterMap (fun | .reg r => some r | .stack _ => none) := by
+  induction locs generalizing args with
+  | nil => rfl
+  | cons loc locs ih =>
+    cases args with
+    | nil => simp at hlen
+    | cons v args =>
+      have he := ih args (by simpa using hlen)
+      cases loc <;> simp [he]
+
+/-- Turn checked operand and outgoing-stack rows into the callee's ABI
+entry relation at the state used by the native linked interpreter. -/
+theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Clif.Val}
+    {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState} {area : Nat}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hlen : locs.length = args.length)
+    (hnd : (locs.filterMap fun | .reg r => some r | .stack _ => none).Nodup)
+    (hp : ∀ r ∈ (locs.filterMap fun | .reg r => some r | .stack _ => none), PlainReg r)
+    (hrows : let rows := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      rows.length = uses.length ∧ ∀ (i : Nat) (r : Reg) (v : Clif.Val) (u : CV),
+        rows[i]? = some (r, v) → uses[i]? = some u →
+        VHolds v u ∧ (∀ n, r = Reg.x n → v.ty.width ≤ 64))
+    (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args →
+      StackArgAt v off (nativeCanon L locs uses w)) :
+    NativeQArgsIn sig args (nativeCanon L locs uses w) := by
+  apply nativeQArgsIn_of_call_rows hl ht hlen _ hstack
+  let rows := (locs.zip args).filterMap fun (loc, v) =>
+    match loc with | .reg r => some (r, v) | .stack _ => none
+  change AllHold (rows.map Prod.snd) (rows.map fun p => regVal (nativeCanon L locs uses w) p.1)
+  refine ⟨by simp, ?_⟩
+  intro j v x hv hx
+  rw [List.getElem?_map] at hv hx
+  cases hrow : rows[j]? with
+  | none => simp [hrow] at hv
+  | some row =>
+    obtain ⟨r, val⟩ := row
+    simp only [hrow, Option.map_some, Option.some.injEq] at hv hx
+    subst v x
+    have hj := (List.getElem?_eq_some_iff.mp hrow).1
+    have hj' : j < uses.length := hrows.1 ▸ hj
+    let u := uses[j]'hj'
+    have hu : uses[j]? = some u := List.getElem?_eq_getElem hj'
+    have hr : (locs.filterMap fun | .reg r => some r | .stack _ => none)[j]? = some r := by
+      rw [← nativeCallRows_pins locs args hlen]
+      change (rows.map Prod.fst)[j]? = some r
+      rw [List.getElem?_map, hrow]
+      rfl
+    obtain ⟨hval, hw⟩ := hrows.2 j r val u hrow hu
+    rw [nativeCanon_arg hnd hp hr hu]
+    rcases hp r (List.mem_iff_getElem?.mpr ⟨j, hr⟩) with ⟨n, _, rfl⟩ | ⟨n, _, rfl⟩
+    · unfold VHolds normVal lo64 at *
+      rw [BitVec.setWidth_setWidth_of_le _ (show val.ty.width ≤ 128 by have := hw n rfl; omega),
+        BitVec.setWidth_setWidth_of_le _ (hw n rfl)]
+      exact hval
+    · exact hval
+
 /-- Interpret direct program calls with the existing linked machine runner
 but with the mixed GPR/SIMD signature layout. The activation's call premises
 are supplied by `ready`; this does not discharge them. -/
