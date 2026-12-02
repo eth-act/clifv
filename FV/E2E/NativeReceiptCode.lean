@@ -126,4 +126,38 @@ theorem NativeCheckedBody.statement {f : Clif.Function} (b : NativeCheckedBody f
   rw [hbi] at hblock
   exact ⟨r, info, vb, hr, hbi, hctx, hclif, hresults, halias, hblock, hcode⟩
 
+/-- Check one native return against the original signature and the driver's
+actual renaming. Vector values use the same class placement as scalar FP. -/
+def nativeReturnB (f : Clif.Function) (vc : VCode) (resolve : Reg → Reg) (bi : Nat) : Bool :=
+  match f.blocks[bi]?, vc.blocks[bi]? with
+  | some b, some vb =>
+    match b.term with
+    | .ret xs =>
+      let ids := xs ++ sretRet f
+      let cs := (sigRets f.sig).map fun p => tyClass p.ty
+      ids.length == cs.length &&
+        (match retRegsK xs.length cs with
+        | some ps =>
+          let pins := ((ids.zip cs).map fun (x, c) => resolve (.vreg x c)).zip ps
+          decide (vb.insts[vb.insts.size - 1]? = some (.rets pins))
+        | none => false)
+    | _ => false
+  | _, _ => false
+
+theorem nativeReturnB_sound {f : Clif.Function} {vc : VCode} {g : Reg → Reg}
+    {bi : Nat} {b : Clif.Block} {xs : List Nat} {vb : VBlock}
+    (hb : f.blocks[bi]? = some b) (ht : b.term = .ret xs) (hv : vc.blocks[bi]? = some vb)
+    (hc : nativeReturnB f vc g bi = true) :
+    let cs := (sigRets f.sig).map fun p => tyClass p.ty
+    let ids := xs ++ sretRet f
+    ids.length = cs.length ∧
+      ∃ ps, retRegsK xs.length cs = some ps ∧ vb.insts[vb.insts.size - 1]? =
+        some (.rets (((ids.zip cs).map fun (x, c) => g (.vreg x c)).zip ps)) := by
+  simp only [nativeReturnB, hb, hv, ht, Bool.and_eq_true, beq_iff_eq] at hc
+  refine ⟨hc.1, ?_⟩
+  split at hc
+  · rename_i ps hp
+    exact ⟨ps, hp, of_decide_eq_true hc.2⟩
+  · simp at hc
+
 end E2E
