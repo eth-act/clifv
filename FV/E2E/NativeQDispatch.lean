@@ -354,4 +354,33 @@ theorem realizes_runNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     exact ⟨n + m, j', ps', T', by simpa only [iterN_add] using hfinal,
       trace_add (T := fun u => R.GoodX u ∧ R.WReadsIn Ok u) ht ht'⟩
 
+open E2E in
+/-- Execute the concrete epilogue from the last allocated return item.
+The values observed at the ABI pins are those of the actual guarded
+allocation step, including the full SIMD register value. -/
+theorem realizes_returnNativeQ {R : RL} (hR : R.Wf) {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop}
+    {Rd : BitVec 64 → Prop} {ra : BitVec 64} (hent : AbiCall R.fb R.base ra R.s0)
+    {s w w' : Arm.ArmState} {b k j : Nat} {a : Array Loc} {its : List RItem}
+    {ps : PState} {T : List Line} {m m' : Loc → CV} {vals : List CV}
+    {vb : VBlock} {pins : List (Reg × Reg)}
+    (hq : QWA R s j ps T (.run ⟨b, .op k a :: its, m, w⟩))
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hret : MStep R.vc (E2E.withQMem R.F Rd R.ctx (R.semGS Ok)) ckeep R.rf
+      (.run ⟨b, .op k a :: its, m, w⟩) (.ret vals m' w'))
+    (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0) :
+    ∃ n, let t := iterN R.step n s
+      (∀ i < n, R.GoodX (iterN R.step i s)) ∧
+      Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧
+      xreg 29 t = xreg 29 R.s0 ∧ t.mem = s.mem ∧ t.program = s.program ∧
+      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
+  cases hret with
+  | op hb' hi' hop hsz hs hl hho hcl hn =>
+    rw [hb] at hb'; cases hb'
+    rw [hi] at hi'; cases hi'
+    cases hn
+    obtain ⟨n, ht, hpc, herr, hsp, hfp, _, hsave, hmem, _, hprog, hvals⟩ :=
+      ret_machine hR hent hq.qa hb hi hLeaf
+    exact ⟨n, ht, hpc, herr, hsp, hfp, hmem, hprog, hsave, hvals _ hop⟩
+
 end Backend.Proof
