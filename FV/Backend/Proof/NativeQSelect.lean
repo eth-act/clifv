@@ -1,4 +1,5 @@
 import FV.Backend.Proof.RegallocCSem
+import FV.Backend.Proof.Encode
 
 namespace Backend.Proof
 
@@ -181,5 +182,82 @@ theorem os_qSelect (F : BitVec 64 → Prop) (env : Env) (d n m : Nat) (c : Cond)
       simp [t, regVal, Arm.r_of_w_different, hneq]
   · intro r hr
     simp [MInst.clobbers] at hr
+
+/-- Execute the select diamond by fetching and decoding its four laid-out
+words. The taken arm uses two machine steps; the other uses three. -/
+theorem execQSelect_fetch (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (herr : Arm.r .ERR s = .None)
+    (words : BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32)
+    (ha : Arm.fetch_inst (Arm.read_pc s) s = some words.1)
+    (hb : Arm.fetch_inst (Arm.read_pc s + 4) s = some words.2.1)
+    (hc : Arm.fetch_inst (Arm.read_pc s + 8) s = some words.2.2.1)
+    (he : Arm.fetch_inst (Arm.read_pc s + 12) s = some words.2.2.2)
+    (hda : ((Insn.bcondRel cond 12).toArmInst env).toOption = Arm.decode_raw_inst words.1)
+    (hdb : ((Insn.fpuMove128 (.v d) (.v m)).toArmInst {env with pc := env.pc + 4}).toOption =
+      Arm.decode_raw_inst words.2.1)
+    (hdc : ((Insn.b .skip).toArmInst {env with pc := env.pc + 8}).toOption =
+      Arm.decode_raw_inst words.2.2.1)
+    (hde : ((Insn.fpuMove128 (.v d) (.v n)).toArmInst {env with pc := env.pc + 12}).toOption =
+      Arm.decode_raw_inst words.2.2.2) :
+    execQSelect env d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have da := (congrArg Except.toOption (qbranch_encoded env cond)).symm.trans hda
+  have db := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 4} d m hd hm)).symm.trans hdb
+  have dc := (congrArg Except.toOption (qskip_encoded {env with pc := env.pc + 8})).symm.trans hdc
+  have de := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 12} d n hd hn)).symm.trans hde
+  have first := Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst s _ _ _ herr rfl ha da.symm
+  have stepPC {pc : BitVec 64} {word : BitVec 32} {inst : Arm.ArmInst}
+      (hf : Arm.fetch_inst pc s = some word) (hi : Arm.decode_raw_inst word = some inst) :
+      Arm.stepi (Arm.w .PC pc s) = Arm.exec_inst inst (Arm.w .PC pc s) :=
+    Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ pc word inst
+      (by simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC)] using herr)
+      (by simp only [Arm.r_of_w_same])
+      (by rwa [Arm.fetch_inst_of_w]) hi
+  rw [execQSelect_ok env d n m hd hn hm]
+  by_cases ht : Arm.ConditionHolds cond.bits s
+  · simp only [ht, ite_true, Arm.run, first, qbranch_step]
+    rw [stepPC he de.symm, qmov_step]
+    simp [Arm.read_pc, Arm.r_of_w_same, Arm.r_of_w_different, BitVec.add_assoc,
+      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+  · simp only [ht, Bool.false_eq_true, ite_false, Arm.run, first, qbranch_step]
+    rw [stepPC hb db.symm, qmov_step]
+    simp only [Arm.read_pc, Arm.r_of_w_same, BitVec.add_assoc,
+      Arm.r_of_w_different (by simp : Arm.StateField.SFP (rnum m) ≠ .PC),
+      show (4 + 4 : BitVec 64) = 8 by decide,
+      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+    have hlast : Arm.stepi (Arm.w .PC (Arm.read_pc s + 8)
+          (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)) =
+        Arm.exec_inst qskip (Arm.w .PC (Arm.read_pc s + 8)
+          (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)) :=
+      Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ (Arm.read_pc s + 8) _ _
+        (by simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC),
+          Arm.r_of_w_different (by simp : Arm.StateField.ERR ≠ .SFP (rnum d))] using herr)
+        (by simp only [Arm.r_of_w_same])
+        (by rwa [Arm.fetch_inst_of_w, Arm.fetch_inst_of_w]) dc.symm
+    unfold Arm.read_pc at hlast
+    rw [hlast, qskip_step]
+    simp [Arm.read_pc, Arm.r_of_w_same, Arm.w_of_w_shadow, BitVec.add_assoc]
+
+/-- Encoder-produced words suffice for the fetched select proof. -/
+theorem execQSelect_encoded_run (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (herr : Arm.r .ERR s = .None)
+    {a b c e : BitVec 32}
+    (ha : (Insn.bcondRel cond 12).encode env = .ok a)
+    (hb : (Insn.fpuMove128 (.v d) (.v m)).encode {env with pc := env.pc + 4} = .ok b)
+    (hc : (Insn.b .skip).encode {env with pc := env.pc + 8} = .ok c)
+    (he : (Insn.fpuMove128 (.v d) (.v n)).encode {env with pc := env.pc + 12} = .ok e)
+    (fa : Arm.fetch_inst (Arm.read_pc s) s = some a)
+    (fb : Arm.fetch_inst (Arm.read_pc s + 4) s = some b)
+    (fc : Arm.fetch_inst (Arm.read_pc s + 8) s = some c)
+    (fe : Arm.fetch_inst (Arm.read_pc s + 12) s = some e) :
+    execQSelect env d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have decode {i : Insn} {env : Env} {word : BitVec 32} (h : i.encode env = .ok word) :
+      (i.toArmInst env).toOption = Arm.decode_raw_inst word := by
+    obtain ⟨a, hi, hd⟩ := Insn.decode_encode h
+    rw [hi, hd]
+    rfl
+  exact execQSelect_fetch env s d n m cond hd hn hm herr (a, b, c, e)
+    fa fb fc fe (decode ha) (decode hb) (decode hc) (decode he)
 
 end Backend.Proof
