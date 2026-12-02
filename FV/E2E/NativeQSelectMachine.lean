@@ -345,18 +345,19 @@ theorem realizes_qSelect {R : RL} (hR : R.Wf) {s : Arm.ArmState}
       (((ops.zip allocs).toList.filter (·.1.isUse)).map (store ·.2)) w = some (outs, w', .next))
     (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
     (hk : k + 1 < vb.insts.size)
-    (hmodel : R.sem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond) =
-      qSelectSem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond))
     (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
     ∃ steps c', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, store, w⟩) c' ∧
       Q R (iterN R.step steps s) c' ∧ ∀ a < steps, R.GoodX (iterN R.step a s) := by
   refine realizes_op_core_relaxX hR hq hvb hi hops hsz hsem hlen hk
     (exec := execQSelectInst) ?_ (Pre := fun _ => True) trivial ?_ hW'
   · intro env c wh os regs i' world ys world' hos hst hasg _ hw hal herr he
-    rw [hmodel] at he
+    have he := R.sem_csem he
+    rw [csem_qSelect] at he
     obtain ⟨t, ht, hw', hf, hdef, hother, hcl⟩ :=
       os_qSelect R.F env d n m cond c wh os regs i' s world ys world'
-        hos hst hasg hw hal herr he
+        hos hst hasg hw hal herr (by
+          rcases hu : useVals os regs s with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩ <;>
+            simpa only [hu, qSelectSem] using he)
     exact ⟨t, ht, hw', ⟨hf.1, fun a ha => hf.2.1 a (RL.FK_F ha), hf.2.2⟩, hdef, hother, hcl⟩
   · intro regs i' hasg _ _ hs
     obtain ⟨c, wh, hst⟩ := hs
@@ -390,18 +391,19 @@ theorem realizes_qSelectNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : A
       (((ops.zip allocs).toList.filter (·.1.isUse)).map (store ·.2)) w = some (outs, w', .next))
     (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
     (hk : k + 1 < vb.insts.size)
-    (hmodel : R.sem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond) =
-      qSelectSem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond))
     (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
     ∃ steps c', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, store, w⟩) c' ∧
       R.SegNA Y s j ps T (.run ⟨b, .op k allocs :: its, store, w⟩) c' steps ∧ R.FRFree s steps := by
   refine realizes_op_core_relaxXNAF hR hq hvb hi hops hsz hsem hlen hk
     (exec := execQSelectInst) ?_ (Pre := fun _ => True) trivial ?_ hW'
   · intro env c wh os regs i' world ys world' hos hst hasg _ hw hal herr he
-    rw [hmodel] at he
+    have he := R.sem_csem he
+    rw [csem_qSelect] at he
     obtain ⟨t, ht, hw', hf, hdef, hother, hcl⟩ :=
       os_qSelect R.F env d n m cond c wh os regs i' s world ys world'
-        hos hst hasg hw hal herr he
+        hos hst hasg hw hal herr (by
+          rcases hu : useVals os regs s with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩ <;>
+            simpa only [hu, qSelectSem] using he)
     exact ⟨t, ht, hw', ⟨hf.1, fun a ha => hf.2.1 a (RL.FK_F ha), hf.2.2⟩, hdef, hother, hcl⟩
   · intro regs i' hasg _ _ hs
     obtain ⟨c, wh, hst⟩ := hs
