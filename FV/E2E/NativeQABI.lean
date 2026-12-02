@@ -147,6 +147,38 @@ theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
     (hprog : t.program = s.program) : StackArgAt v off t :=
   stackArgAt_of_slot_bytes h hsp hprog (fun _ _ => by rw [hmem])
 
+/-- Executing a Q outgoing stack store preserves an already prepared
+argument at a disjoint slot. Ranges include their last byte. -/
+theorem qStackArg_store_keeps_disjoint (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off dst d : Nat}
+    (halign : Arm.CheckSPAlignment s) (hd : d < 32)
+    (harg : StackArgAt v off s) (hwidth : v.ty.bytes ≤ 2 ^ 64)
+    (hsep : Arm.mem_separate (spv s + BitVec.ofNat 64 off)
+      (spv s + BitVec.ofNat 64 off + BitVec.ofNat 64 (v.ty.bytes - 1))
+      (spv s + BitVec.ofNat 64 dst) (spv s + BitVec.ofNat 64 dst + 15#64))
+    (hrun : execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags) s = some t) :
+    StackArgAt v off t := by
+  obtain ⟨pc, tmp, hstore⟩ := execMInst_qstore_frame ctx env .sp (.inl rfl)
+    (.spOffset dst) dst hd trustedFlags s halign rfl
+  change _ = some (Arm.w .PC pc
+    (Arm.write_mem_bytes 16 (spv s + BitVec.ofNat 64 dst)
+      (Arm.read_sfp 128 (rnum d) s) (x16w tmp s))) at hstore
+  rw [hstore] at hrun
+  obtain rfl := Option.some.inj hrun
+  have hsp : spv (Arm.w .PC pc
+      (Arm.write_mem_bytes 16 (spv s + BitVec.ofNat 64 dst)
+        (Arm.read_sfp 128 (rnum d) s) (x16w tmp s))) = spv s := by
+    simp only [spv, Arm.r_of_w_different (by simp : .GPR 31#5 ≠ .PC),
+      Arm.r_of_write_mem_bytes]
+    exact (x16w_facts tmp s).2.2.2.2
+  have hprog := (x16w_facts tmp s).2.2.1
+  refine ⟨by simpa only [hsp] using harg.fits, ?_, ?_⟩
+  · intro k hk
+    simpa only [hsp, CodeAddr, Arm.w_program, Arm.write_mem_bytes_program, hprog] using harg.noCode k hk
+  · rw [hsp, Arm.read_mem_bytes_of_w,
+      Arm.read_mem_bytes_of_write_mem_bytes_different (n2 := 16) hwidth (by decide) hsep]
+    cases tmp <;> simpa only [x16w, Arm.read_mem_bytes_of_w] using harg.bytes
+
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
 theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
