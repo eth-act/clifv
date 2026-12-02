@@ -221,3 +221,10 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.NativeReceiptArtifact.linked_entry
 #print axioms E2E.NativeReceiptArtifact.linked_return
 #print axioms E2E.NativeReceiptArtifact.linked_refines_runWith
+#print axioms Backend.MInst.call_vreg_def_or_clobber
+#print axioms Backend.MInst.tryCall_vreg_def_or_clobber
+#print axioms Backend.Proof.transferOp_clobbered_vreg_requires_late_def
+#print axioms Backend.Proof.Clobbered.stack_eq
+#print axioms Backend.Proof.Clobbered.agree
+#print axioms Backend.Proof.stackVal_call_clobber
+#print axioms Backend.Proof.uses_eq_after_clobber
