@@ -845,4 +845,21 @@ theorem NativeCheckedBody.checked_block_jump {F Rd : BitVec 64 → Prop}
       hb htarget ht hv hvt hexit hj ha hend (hterm.trans (ht0.trans ht)) hstep htgt ρ w hheld hm
   exact ⟨ti, ρ', w', hidx, hs, hh, hm'⟩
 
+/-- Check the fresh-register watermark for the values bound by a block edge. -/
+def nativeEdgeBoundB (a : Array (Option Nat)) (fuel lo : Nat) (target : Clif.Block) : Bool :=
+  target.params.all fun p => decide (nativeResolvedNum a fuel p.1 < lo)
+
+/-- A checked edge supplies the next block's initial register bound when
+the incoming values already lie below that block's watermark. -/
+theorem nativeEdge_regsBelow {a : Array (Option Nat)} {fuel lo : Nat}
+    {fr fr' : Clif.Frame} {call : Clif.BlockCall} {target : Clif.Block}
+    (he : Clif.enterBlock fr call = .ok fr') (ht : fr.func.block? call.block = some target)
+    (h : nativeEdgeBoundB a fuel lo target = true)
+    (hin : NativeRegsBelow (nativeResolvedNum a fuel) lo fr.regs) :
+    NativeRegsBelow (nativeResolvedNum a fuel) lo fr'.regs := by
+  obtain ⟨b, args, regs, hblock, _, _, hset, rfl⟩ := Driver.enterBlock_spec he
+  rw [ht] at hblock
+  cases hblock
+  exact hin.setMany (Nat.le_refl _) hset (by simpa [nativeEdgeBoundB, List.all_map] using h)
+
 end E2E

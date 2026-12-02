@@ -91,3 +91,6 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.NativeCheckedBody.checked_return
 #print axioms E2E.nativeEntryBoundB_sound
 #print axioms E2E.nativeEntryBoundB_enterFunc
+#print axioms E2E.nativeEdge_regsBelow
+#print axioms E2E.nativeEntryDFGB_sound
+#print axioms E2E.native_initIn_of_allocs
