@@ -14,29 +14,31 @@ def nativeDirectCallReceiptB (ctx : Ctx) (fn : Clif.FnRef) (args : List Clif.Val
   | none => false
   | some ext =>
     match sigArgLocsWithQMem true ext.sig, ext.sig.params.mapM nativeQArgBytes,
-        args.mapM ctx.valueReg?, retRegsC (ext.sig.returns.map retClass) 0 0,
-        r.results.mapM (fun | [q] => some q | _ => none) with
-    | .ok (locs, area), .ok bytes, some regs, some pins, some dests =>
+        args.mapM ctx.valueReg?, retRegsC (ext.sig.returns.map retClass) 0 0 with
+    | .ok (locs, area), .ok bytes, some regs, some pins =>
       let rows := (locs.zip regs).zip bytes
-      let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, pins.zip dests⟩
-      decide (args.length = locs.length) && decide (dests.length = pins.length) &&
+      let cs := ext.sig.returns.map retClass
+      let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, callDefsC (outDefsC r.before.nextVreg pins cs)⟩
+      decide (args.length = locs.length) && decide (r.results = outRegsC r.before cs) &&
+        decide (r.after.nextVreg = r.before.nextVreg + cs.length) &&
         decide (r.after.outgoing = max r.before.outgoing area) &&
         decide (r.after.emitted = r.before.emitted ++ (nativeArgStores rows ++ [MInst.call info]).toArray) &&
         nativeMemoryReplayB ctx r
-    | _, _, _, _, _ => false
+    | _, _, _, _ => false
 
 theorem nativeDirectCallReceiptB_sound {ctx : Ctx} {fn : Clif.FnRef}
     {args : List Clif.ValueId} {r : LowerStmtReceipt}
     (h : nativeDirectCallReceiptB ctx fn args r = true) :
-    ∃ ext locs area bytes regs pins dests,
+    ∃ ext locs area bytes regs pins,
       ctx.func.extern? fn = some ext ∧ sigArgLocsWithQMem true ext.sig = .ok (locs, area) ∧
       ext.sig.params.mapM nativeQArgBytes = .ok bytes ∧ args.mapM ctx.valueReg? = some regs ∧
       retRegsC (ext.sig.returns.map retClass) 0 0 = some pins ∧
-      r.results.mapM (fun | [q] => some q | _ => none) = some dests ∧
-      args.length = locs.length ∧ dests.length = pins.length ∧
+      args.length = locs.length ∧ r.results = outRegsC r.before (ext.sig.returns.map retClass) ∧
+      r.after.nextVreg = r.before.nextVreg + ext.sig.returns.length ∧
       r.after.outgoing = max r.before.outgoing area ∧
       (let rows := (locs.zip regs).zip bytes
-       let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, pins.zip dests⟩
+       let defs := outDefsC r.before.nextVreg pins (ext.sig.returns.map retClass)
+       let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, callDefsC defs⟩
        r.after.emitted = r.before.emitted ++ (nativeArgStores rows ++ [MInst.call info]).toArray) ∧
       runTerm ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace) := by
   unfold nativeDirectCallReceiptB at h
@@ -44,12 +46,31 @@ theorem nativeDirectCallReceiptB_sound {ctx : Ctx} {fn : Clif.FnRef}
   · cases h
   · rename_i ext he
     split at h
-    · rename_i locs area bytes regs pins dests hl hb hr hp hd
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨⟨⟨ha, hlen⟩, ho⟩, hem⟩, hreplay⟩ := h
-      exact ⟨ext, locs, area, bytes, regs, pins, dests, he, hl, hb, hr, hp, hd, ha, hlen, ho, hem,
+    · rename_i locs area bytes regs pins hl hb hr hp
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.length_map] at h
+      obtain ⟨⟨⟨⟨⟨ha, hres⟩, hfresh⟩, ho⟩, hem⟩, hreplay⟩ := h
+      exact ⟨ext, locs, area, bytes, regs, pins, he, hl, hb, hr, hp, ha, hres, hfresh, ho, hem,
         nativeMemoryReplayB_sound hreplay⟩
     · cases h
+
+/-- The receipt's fresh typed outputs hold the linked callee's declared
+results after the direct call's definition update. -/
+theorem nativeDirectCallReceipt_results {ctx : Ctx} {fn : Clif.FnRef}
+    {args : List Clif.ValueId} {r : LowerStmtReceipt} {ext : Clif.ExtFunc}
+    {fr : Clif.Frame} {ρ : Nat → CV} {vals : List Clif.Val} {outs : List CV}
+    (h : nativeDirectCallReceiptB ctx fn args r = true)
+    (hext : ctx.func.extern? fn = some ext)
+    (hlen : vals.length = ext.sig.returns.length) (hhold : AllHold vals outs) :
+    ∃ pins, retRegsC (ext.sig.returns.map retClass) 0 0 = some pins ∧
+      ResultsHeld r.before.nextVreg fr r.results vals
+        (writeV ρ ((callDefOpsC (outDefsC r.before.nextVreg pins (ext.sig.returns.map retClass))).zip outs)) := by
+  obtain ⟨e, _, _, _, _, pins, he, _, _, _, hp, _, hres, _, _, _, _⟩ :=
+    nativeDirectCallReceiptB_sound h
+  rw [hext] at he
+  cases he
+  refine ⟨pins, hp, ?_⟩
+  rw [hres]
+  exact resultsHeld_callC (retRegsC_pins hp).1 (by simpa using hlen) hhold
 
 /-- Check that all returns in the prepared code use the same ABI pins.
 Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
