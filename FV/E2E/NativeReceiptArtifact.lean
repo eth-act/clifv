@@ -4,10 +4,8 @@ namespace E2E
 
 open Backend Backend.Proof
 
-/-- Static evidence tied to one original function, one allocation, and the
-binary produced by the normal emitter. This does not assert the runtime
-entry or memory premises of the native machine theorem. -/
-structure NativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) where
+/-- Native lowering, ABI checks and preparation, retained across the allocator boundary. -/
+structure PreparedNativeReceipt (f : Clif.Function) where
   body : NativeCheckedBody f
   dests : List Nat
   locs : List ArgLoc
@@ -27,8 +25,13 @@ structure NativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) where
   noEntry : nativeProjectedNoEntryB f = true
   vc : VCode
   prepOk : Driver.prepCheck body.vcode vc = true
-  allocOk : checkAlloc vc rf = .ok ()
   exactOk : nativeExactOpsB vc = true
+
+/-- Static evidence tied to one original function, one allocation, and the
+exact binary produced by the normal emitter. -/
+structure NativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc)
+    extends PreparedNativeReceipt f where
+  allocOk : checkAlloc vc rf = .ok ()
   af : AFunc
   lowered : lowerRFunc vc rf = .ok af
   formsOk : formsCoveredNativeQB ⟨k, af.slotBase⟩ vc = true
@@ -40,10 +43,8 @@ structure NativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) where
 private def requireNative (b : Bool) (err : String) : Except String (PLift (b = true)) :=
   if h : b = true then .ok ⟨h⟩ else .error err
 
-/-- Check original native lowering, ABI entry and the supplied allocation,
-then produce the exact assembly and binary that the receipt describes. -/
-def checkNativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) :
-    Except String (NativeReceiptArtifact f k rf) := do
+/-- Validate original lowering and ABI entry before allocating its prepared code. -/
+def prepareNativeReceipt (f : Clif.Function) : Except String (PreparedNativeReceipt f) := do
   let body ← lowerNativeCheckedBody f
   let (locs, area) ← sigArgLocsWithQMem true f.sig
   let some entry := f.blocks.head? | throw "native SIMD entry block missing"
@@ -66,10 +67,16 @@ def checkNativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) :
   let ⟨hn⟩ ← requireNative (nativeProjectedNoEntryB f) "native SIMD control flow re-enters the entry block"
   let vc ← prepare body.vcode
   let ⟨hp⟩ ← requireNative (Driver.prepCheck body.vcode vc) "native SIMD preparation receipt rejected"
+  let ⟨hx⟩ ← requireNative (nativeExactOpsB vc) "native SIMD prepared instruction has havoc or clobbers"
+  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn, vc, hp, hx⟩
+
+/-- Check the allocation against the exact prepared code and emit the recorded artifact. -/
+def PreparedNativeReceipt.emit {f : Clif.Function} (r : PreparedNativeReceipt f)
+    (k : Nat) (rf : RFunc) : Except String (NativeReceiptArtifact f k rf) := do
+  let vc := r.vc
   let checked : PLift (checkAlloc vc rf = .ok ()) ← match h : checkAlloc vc rf with
     | .error e => throw e
     | .ok () => pure ⟨h⟩
-  let ⟨hx⟩ ← requireNative (nativeExactOpsB vc) "native SIMD prepared instruction has havoc or clobbers"
   let a : {af // lowerRFunc vc rf = .ok af} ← match h : lowerRFunc vc rf with
     | .error e => throw e
     | .ok af => pure ⟨af, h⟩
@@ -81,8 +88,7 @@ def checkNativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) :
   let b : {bin // s.1.layout = .ok bin} ← match h : s.1.layout with
     | .error e => throw e
     | .ok bin => pure ⟨bin, h⟩
-  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn,
-    vc, hp, checked.down, hx, a.1, a.2, hf, s.1, s.2, b.1, b.2⟩
+  pure ⟨r, checked.down, a.1, a.2, hf, s.1, s.2, b.1, b.2⟩
 
 /-- The checked layout index agrees with the schedule for typed runtime arguments. -/
 theorem NativeReceiptArtifact.projectedLayout {f : Clif.Function} {k : Nat} {rf : RFunc}
