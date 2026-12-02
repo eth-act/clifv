@@ -92,6 +92,19 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "rejected actual i32 conditional test")
   if E2E.nativeBrifTestB g 0 .i64 vbranch || E2E.nativeBrifTestB g 1 .i32 vbranch then
     throw (IO.userError "accepted conditional test with wrong width or operand")
+  let df ← checked ((Front.Raw.parseFunction [
+    "function %qdirect(i32, i8x16) -> i8x16 {",
+    "block0(v0: i32, v1: i8x16):", "brif v0, block1, block2(v1)",
+    "block1:", "return v1", "block2(v2: i8x16):", "return v2", "}"]).mapError reprStr)
+  let direct ← checked (E2E.lowerNativeCheckedBody df)
+  let [start, endBlock, _] := df.blocks | throw (IO.userError "missing direct conditional blocks")
+  let Clif.Terminator.brif _ plain split := start.term | throw (IO.userError "missing mixed brif")
+  let dg := lowerFunction.resolve direct.state.alias (direct.state.alias.size + 1)
+  unless E2E.nativeDirectArmB direct.ctx direct.vcode dg plain endBlock 0 0 1 do
+    throw (IO.userError "rejected empty direct conditional edge")
+  if E2E.nativeDirectArmB direct.ctx direct.vcode dg plain endBlock 0 1 1 ||
+      E2E.nativeDirectArmB direct.ctx direct.vcode dg split endBlock 0 0 1 then
+    throw (IO.userError "accepted wrong arm or nonempty direct copy")
   let checkEdge := E2E.nativeSplitEdgeB branched.ctx branched.vcode g
   unless checkEdge yes join 0 0 ei 1 && checkEdge no join 0 1 ej 1 do
     throw (IO.userError "rejected actual vector conditional edges")

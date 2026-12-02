@@ -391,4 +391,81 @@ theorem nativeBrif_checked_split {F : BitVec 64 → Prop} {sem : Sem} {ctx : Ctx
     hi (by omega) rfl rfl hm rfl (fun l => hdriver.jump l w') hc htgt ha hreg hh
   exact ⟨ρ', w', hv, hheld, hmem, hslots, hw⟩
 
+/-- Check an unsplit conditional arm. The actual successor receives an empty
+parallel copy, so only branches without arguments can take this route. -/
+def nativeDirectArmB (ctx : Ctx) (vc : VCode) (g : Reg → Reg) (call : Clif.BlockCall)
+    (target : Clif.Block) (bi arm ti : Nat) : Bool :=
+  match vc.blocks[bi]?, vc.blocks[ti]? with
+  | some src, some dest =>
+    call.args.isEmpty && decide (succOf vc bi arm = some ti) &&
+      nativeEdgePinsB ctx g call target src dest
+  | _, _ => false
+
+theorem nativeDirectArm_sound {V : Type} {ctx : Ctx} {vc : VCode}
+    {a : Array (Option Nat)} {fuel : Nat} {call : Clif.BlockCall} {target : Clif.Block}
+    {bi arm ti : Nat} {src dest : VBlock} (hb : vc.blocks[bi]? = some src)
+    (hd : vc.blocks[ti]? = some dest)
+    (h : nativeDirectArmB ctx vc (lowerFunction.resolve a fuel) call target bi arm ti = true)
+    (ρ : Nat → V) :
+    succOf vc bi arm = some ti ∧ call.args = [] ∧ target.params = [] ∧
+      edgeEnv vc bi ti ρ = some ρ := by
+  simp only [nativeDirectArmB, hb, hd, Bool.and_eq_true, decide_eq_true_eq, List.isEmpty_iff] at h
+  obtain ⟨⟨hargs, hs⟩, hp⟩ := h
+  have hps : target.params = [] := by
+    have hl := (nativeEdgePinsB_sound hp).2.1
+    simpa [hargs] using hl.symm
+  obtain ⟨_, _, hdps, regs, hregs, hba⟩ := nativeEdgePinsB_sound hp
+  have hnil : regs = [] := by simpa [hargs] using hregs.symm
+  have hdnil : dest.params = #[] := by simpa [hps] using hdps
+  have hbnil : src.branchArgs = #[] := by simpa [hnil] using hba
+  refine ⟨hs, hargs, hps, ?_⟩
+  simp [edgeEnv, hb, hd, hdnil, hbnil, Except.toOption]
+  rfl
+
+/-- Execute an unsplit CBNZ arm and match the CLIF transition. No parallel
+copy is needed, so the held vector values are unchanged. -/
+theorem nativeBrif_checked_direct {F : BitVec 64 → Prop} {sem : Sem} {ctx : Ctx} {vc : VCode}
+    {a : Array (Option Nat)} {fuel : Nat} {target : Clif.Block}
+    {bi ti : Nat} {src dest : VBlock} {yes no : Clif.BlockCall} {cond : Nat} {v : Clif.Val}
+    {env : Clif.Env} {p : Clif.Program} {s s' : Clif.State} {ρ : Nat → CV} {w : Arm.ArmState}
+    (href : Refines F sem) (hb : vc.blocks[bi]? = some src) (hd : vc.blocks[ti]? = some dest)
+    (hbody : s.frame.body = []) (hterm : s.frame.term = .brif cond yes no)
+    (hcond : s.frame.get cond = .ok v) (hstep : Clif.step env p s = .next s')
+    (hcheck : nativeBrifTestB (lowerFunction.resolve a fuel) cond v.ty src = true)
+    (hc : nativeDirectArmB ctx vc (lowerFunction.resolve a fuel)
+      (if Clif.Sem.truthy v.bits then yes else no) target bi
+      (if Clif.Sem.truthy v.bits then 0 else 1) ti = true)
+    (htgt : s.frame.func.block? (if Clif.Sem.truthy v.bits then yes else no).block = some target)
+    (hh : ValsHeld s.frame (ρ ∘ nativeResolvedNum a fuel)) :
+    ∃ w', VStep vc sem (.run ⟨bi, src.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ, w'⟩) ∧
+      ValsHeld s'.frame (ρ ∘ nativeResolvedNum a fuel) ∧
+      s'.mem = s.mem ∧ s'.frame.slots = s.frame.slots ∧ SameWorld F w' w := by
+  have hr : s.frame.regs cond = some v := by
+    simp only [Clif.Frame.get] at hcond
+    cases h : s.frame.regs cond <;> simp_all [Clif.Res.ofOption]
+  obtain ⟨y, n, sz, hi, htruth⟩ := nativeBrifTestB_sound hcheck ρ w (hh cond v hr)
+  let x := nativeResolvedNum a fuel cond
+  let mi := MInst.condBr y n (.notZero (.vreg x .int) sz)
+  have hs : ispec mi [ρ x] w = some ([], w, .goto (if Clif.Sem.truthy v.bits then 0 else 1)) := by
+    change some ([], w, Ctl.goto (if condBrHolds (.notZero (.vreg x .int) sz) [ρ x] w then 0 else 1)) = _
+    rw [htruth]
+  obtain ⟨w', hm, hw⟩ := href mi [ρ x] w [] w hs
+  obtain ⟨hsucc, hargs, hps, henv⟩ := nativeDirectArm_sound hb hd hc ρ
+  have hk := (getElem?_eq_some_iff.mp hi).1
+  have hv : VStep vc sem (.run ⟨bi, src.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ, w'⟩) :=
+    VStep.step (ops := #[⟨x, .int, .use, .early, .reg⟩]) hb hi rfl hm rfl
+      (.goto (by omega) hsucc henv)
+  simp only [Clif.step, hbody, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes_ok] at hstep
+  cases hent : Clif.enterBlock s.frame (if Clif.Sem.truthy v.bits then yes else no) with
+  | trap code => simp [hent, Clif.StepResult.ofRes] at hstep
+  | stuck msg => simp [hent, Clif.StepResult.ofRes] at hstep
+  | ok fr' =>
+    simp only [hent, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hstep
+    subst s'
+    have held := nativeEdge_enterHeld (gn := nativeResolvedNum a fuel) hent htgt
+      (by simp [hps]) (by simp [hps]) (by simp [hps]) hh
+    obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
+    have hcopy : parCopyEnv ρ [] [] = ρ := rfl
+    exact ⟨w', hv, by simpa [hps, hargs, hcopy] using held, rfl, by simp [hframe], hw⟩
+
 end E2E

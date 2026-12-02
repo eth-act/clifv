@@ -71,3 +71,5 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.nativeBrif_notZero
 #print axioms E2E.nativeBrifTestB_sound
 #print axioms E2E.nativeBrif_checked_split
+#print axioms E2E.nativeDirectArm_sound
+#print axioms E2E.nativeBrif_checked_direct
