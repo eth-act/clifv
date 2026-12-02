@@ -1009,6 +1009,71 @@ theorem nativeEdge_projectDFG {ctx : Ctx} {fr fr' : Clif.Frame} {call : Clif.Blo
     · exact hdfg.2 x ty v hty ((Driver.restrict_regs_of_mem (hkeep x hxB hx)).trans
         ((Driver.setMany_other hset hx).symm.trans hv))
 
+/-- A jump or conditional edge selected by the interpreter is unchanged by
+register projection when the condition remains available. -/
+theorem NativeSourceEdge.restrict {fr : Clif.Frame} {call : Clif.BlockCall} {A : List Clif.ValueId}
+    (h : NativeSourceEdge fr call)
+    (hcond : ∀ cond yes no, fr.term = .brif cond yes no → cond ∈ A) :
+    NativeSourceEdge (Driver.restrict fr A) call := by
+  rcases h with hj | ⟨cond, yes, no, v, ht, hv, hc⟩
+  · exact Or.inl hj
+  · exact Or.inr ⟨cond, yes, no, v, ht,
+      (Driver.get_congr (Driver.restrict_regs_of_mem (hcond cond yes no ht))).trans hv, hc⟩
+
+/-- Replay source block entry after projection. The edge reads the same
+arguments and produces the same registers on the successor's available set. -/
+theorem nativeEnterBlock_project {fr fr' : Clif.Frame} {call : Clif.BlockCall}
+    {target : Clif.Block} {A B : List Clif.ValueId}
+    (he : Clif.enterBlock fr call = .ok fr') (ht : fr.func.block? call.block = some target)
+    (hnd : (target.params.map Prod.fst).Nodup) (hargs : ∀ x ∈ call.args, x ∈ A)
+    (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ target.params.map Prod.fst) :
+    ∃ next, Clif.enterBlock (Driver.restrict fr A) call = .ok next ∧
+      Driver.restrict next B = Driver.restrict fr' B := by
+  obtain ⟨b, args, full, hb, ha, htys, hset, rfl⟩ := Driver.enterBlock_spec he
+  rw [ht] at hb
+  cases hb
+  have ha' : (Driver.restrict fr A).getMany call.args = .ok args :=
+    (Driver.getMany_congr (fun x hx => Driver.restrict_regs_of_mem (hargs x hx))).trans ha
+  obtain ⟨tracked, hs⟩ := nativeSetMany_exists (Driver.restrict fr A).regs (Driver.setMany_length hset)
+  refine ⟨{ fr with regs := tracked, body := target.body, term := target.term }, ?_, ?_⟩
+  · change (do
+      let b ← Clif.Res.ofOption s!"unknown block block{call.block}" (fr.func.block? call.block)
+      let vs ← (Driver.restrict fr A).getMany call.args
+      Clif.checkTys s!"arguments of block{call.block}" vs (b.params.map Prod.snd)
+      let regs ← Clif.Res.ofOption "block arity" ((Driver.restrict fr A).regs.setMany (b.params.map Prod.fst) vs)
+      pure { fr with regs, body := b.body, term := b.term }) = _
+    simp [ht, ha', htys, hs, Clif.checkTys, Clif.Res.ofOption, Clif.Res.ok_bind, Clif.Res.pure_eq]
+  · have hreg := nativeSetMany_restrict hset hs hnd hkeep
+    cases fr
+    simp only [Driver.restrict] at hreg ⊢
+    rw [hreg]
+
+/-- The selected original CLIF edge can be replayed on the available frame. -/
+theorem nativeEdge_replay {env : Clif.Env} {p : Clif.Program} {s t : Clif.State}
+    {call : Clif.BlockCall} {target : Clif.Block} {A B : List Clif.ValueId}
+    (hb : s.frame.body = []) (hs : Clif.step env p s = .next t)
+    (hsel : NativeSourceEdge s.frame call) (ht : s.frame.func.block? call.block = some target)
+    (hnd : (target.params.map Prod.fst).Nodup)
+    (hcond : ∀ cond yes no, s.frame.term = .brif cond yes no → cond ∈ A)
+    (hargs : ∀ x ∈ call.args, x ∈ A)
+    (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ target.params.map Prod.fst) :
+    ∃ next, Clif.step env p { s with frame := Driver.restrict s.frame A } =
+        .next { t with frame := next } ∧ Driver.restrict next B = Driver.restrict t.frame B := by
+  obtain ⟨he, hc, hm⟩ := nativeEdge_source hb hsel hs
+  obtain ⟨next, hn, hr⟩ := nativeEnterBlock_project he ht hnd hargs hkeep
+  refine ⟨next, ?_, hr⟩
+  let u : Clif.State := { s with frame := Driver.restrict s.frame A }
+  have hu : u.frame.body = [] := hb
+  have hselected : NativeSourceEdge u.frame call := hsel.restrict hcond
+  have heq : Clif.step env p u =
+      Clif.StepResult.ofRes (Clif.enterBlock u.frame call) (fun fr => .next {u with frame := fr}) := by
+    rcases hselected with hj | ⟨cond, yes, no, v, hterm, hv, rfl⟩
+    · simp only [Clif.step, hu, hj, Clif.stepTerm]
+    · simp only [Clif.step, hu, hterm, Clif.stepTerm, hv, Clif.StepResult.ofRes_ok]
+  change Clif.step env p u = _
+  rw [heq, show Clif.enterBlock u.frame call = .ok next from hn, Clif.StepResult.ofRes_ok]
+  simp only [u, hc, hm]
+
 /-- Simulate a successful source transfer using the static terminator receipt.
 The destination and the conditional operand come from the source step, not
 from an externally supplied machine trace. -/
@@ -1085,6 +1150,50 @@ theorem NativeCheckedBody.checked_term_next {F Rd : BitVec 64 → Prop}
       simpa only [Clif.step, hempty, ht, term] using hnext
     exact ((Driver.stepTerm_ret hcall).1 t hs).elim
   | _ => simp [nativeBlockTermB, hb, term] at hstatic
+
+/-- Simulate the checked terminator on CFG-available values and carry the
+relation to the original successor, not to a modified source program. -/
+theorem NativeCheckedBody.projected_term_next {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true)
+    {bi ti : Nat} {b target : Clif.Block} {vb : VBlock} {s t : Clif.State}
+    {call : Clif.BlockCall} {A B : List Clif.ValueId}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hstatic : nativeBlockTermB body bi = true)
+    (hf : s.frame.func = f) (hempty : s.frame.body = []) (ht : s.frame.term = b.term)
+    (hcall : s.callers = []) (hnext : Clif.step env p s = .next t)
+    (hsel : NativeSourceEdge s.frame call) (hidx : Driver.blockIdx? f call.block = some ti)
+    (htarget : f.blocks[ti]? = some target) (hnd : (target.params.map Prod.fst).Nodup)
+    (hcond : ∀ cond yes no, s.frame.term = .brif cond yes no → cond ∈ A)
+    (hargs : ∀ x ∈ call.args, x ∈ A)
+    (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ target.params.map Prod.fst)
+    (hdfg : DFGCons body.ctx (Driver.restrict s.frame A)) (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (Driver.restrict s.frame A)
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR s.frame.slots s.mem w) :
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base))
+        (.run ⟨bi, vb.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld (Driver.restrict t.frame B)
+        (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR t.frame.slots t.mem w' := by
+  have htgt := hf ▸ nativeBlock_lookup hidx htarget
+  obtain ⟨next, hstep, heq⟩ := nativeEdge_replay hempty hnext hsel htgt hnd hcond hargs hkeep
+  obtain ⟨dest, file, world, edge, _, _, hi, _, hselected, _, _, hstar, hfile, hmem⟩ :=
+    body.checked_term_next hbase hdsem hMR hctx (s := { s with frame := Driver.restrict s.frame A })
+      hb hv hstatic hf hempty ht hcall hstep hdfg ρ w hheld hm
+  have he := hselected.unique (hsel.restrict hcond)
+  have hd := Option.some.inj (hi.symm.trans (he.symm ▸ hidx))
+  subst dest
+  have hslots := congrArg Clif.Frame.slots heq
+  refine ⟨file, world, hstar, ?_, ?_⟩
+  · rw [← heq]
+    intro x v hx
+    have hmem : x ∈ B := Driver.restrict_regs_isSome (fr := next) (by rw [hx]; rfl)
+    rw [Driver.restrict_regs_of_mem hmem] at hx
+    exact hfile x v hx
+  · exact hslots ▸ hmem
 
 /-- Compose a checked prefix and terminator into one source-driven block
 transfer. The result is positioned at the original successor's entry. -/

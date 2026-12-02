@@ -816,7 +816,7 @@ theorem nativeSetMany_restrict {fr : Clif.Frame} {A B xs : List Clif.ValueId}
       exact Driver.restrict_regs_of_mem ((hkeep x hx).resolve_right hw)
   · simp [Driver.restrict, hx]
 
-private theorem nativeSetMany_exists (r : Clif.Regs) {xs : List Clif.ValueId}
+theorem nativeSetMany_exists (r : Clif.Regs) {xs : List Clif.ValueId}
     {vs : List Clif.Val} (h : xs.length = vs.length) :
     ∃ tracked, r.setMany xs vs = some tracked := by
   induction xs generalizing vs r with

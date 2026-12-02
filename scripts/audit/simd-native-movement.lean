@@ -112,3 +112,7 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeCheckedBody.projected_stmt_sequence
 #print axioms E2E.nativeEdge_projectHeld
 #print axioms E2E.nativeEdge_projectDFG
+#print axioms E2E.NativeSourceEdge.restrict
+#print axioms E2E.nativeEnterBlock_project
+#print axioms E2E.nativeEdge_replay
+#print axioms E2E.NativeCheckedBody.projected_term_next
