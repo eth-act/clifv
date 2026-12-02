@@ -610,54 +610,6 @@ theorem NativeCheckedBody.statement_at {f : Clif.Function} (body : NativeChecked
     (nativeSourceAt hb (List.getElem?_eq_getElem hj))
   exact ⟨r, hr, hblock⟩
 
-/-- Recover per-statement receipt witnesses from an actual successful CLIF
-trace. Only the semantic invariants at each source state are supplied. -/
-theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeCheckedBody f)
-    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
-    {bi : Nat} {b : Clif.Block} {s : Nat → Clif.State}
-    (hb : f.blocks[bi]? = some b) (hready : nativeBodyReadyB body = true)
-    (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = body.ctx.func)
-    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (hdfg : ∀ j < b.body.length, DFGCons body.ctx (s j).frame)
-    (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem) :
-    ∃ r : Nat → LowerStmtReceipt,
-      (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
-      ∀ j < b.body.length,
-        NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1)) := by
-  classical
-  let r := fun j => if hj : j < b.body.length then (body.statement_at hb hj).choose
-    else ⟨0, 0, 0, body.state.st, body.state.st, [], []⟩
-  have hr : ∀ j (hj : j < b.body.length),
-      body.state.receipts[nativeBlockStart f bi + j]? = some (r j) :=
-    fun j hj => by simpa [r, hj] using (body.statement_at hb hj).choose_spec.1
-  have mkStep : ∀ j (hj : j < b.body.length), (s j).frame.body = b.body.drop j →
-      (s j).frame.func = body.ctx.func → (s j).mem.allocs = (s 0).mem.allocs →
-      NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1)) := by
-    intro j hj hdrop hfunc halloc
-    exact ⟨⟨b.body[j], b.body.drop (j + 1),
-        nativeSourceAt hb (List.getElem?_eq_getElem hj),
-        hdrop.trans (List.drop_eq_getElem_cons hj)⟩,
-      hstep j hj, hfunc, hdfg j hj, hread j hj halloc⟩
-  have frames : ∀ j ≤ b.body.length,
-      (s j).frame.body = b.body.drop j ∧ (s j).frame.func = body.ctx.func ∧
-      (s j).mem.allocs = (s 0).mem.allocs := by
-    intro j
-    induction j with
-    | zero => exact fun _ => ⟨by simpa using hbody, hf, rfl⟩
-    | succ j ih =>
-      intro hn
-      have hj : j < b.body.length := by omega
-      obtain ⟨hdrop, hfunc, halloc⟩ := ih (by omega)
-      obtain ⟨_, rest, _, _, _, _, hremaining, _, hnext, hsame, _⟩ :=
-        (mkStep j hj hdrop hfunc halloc).transition hready (hr j hj)
-      have hrest : rest = b.body.drop (j + 1) := (List.cons.inj
-        (hremaining.symm.trans (hdrop.trans (List.drop_eq_getElem_cons hj)))).2
-      exact ⟨by rw [hnext]; exact hrest, by rw [hnext]; exact hfunc, hsame.trans halloc⟩
-  refine ⟨r, hr, ?_⟩
-  intro j hj
-  obtain ⟨hdrop, hfunc, halloc⟩ := frames j (by omega)
-  exact mkStep j hj hdrop hfunc halloc
-
 /-- A readable allocation footprint remains sufficient after stores
 initialize previously uninitialized bytes. -/
 theorem native_initIn_of_allocs {Rd : BitVec 64 → Prop} {cm cm' : Clif.Mem}
@@ -706,6 +658,15 @@ theorem NativeSourceStep.frameTyped {f : Clif.Function} {body : NativeCheckedBod
     exact Option.some.inj ((of_decide_eq_true hh).symm.trans ht)
   · exact h.dfg.2 x ty v ht ((Driver.setMany_other hset hx).symm.trans hv)
 
+/-- The write set may not invalidate an inherited pure definition. -/
+def NativeDFGStep (ctx : Ctx) (r : LowerStmtReceipt) (fr : Clif.Frame) (stmt : Clif.Stmt) : Prop :=
+  (∀ x ∈ stmt.results, ctx.defInst? x = some r.inst) ∧
+  (∀ y ∈ Driver.instArgs stmt.inst, y ∉ stmt.results) ∧
+  (∀ x d info cl v, x ∉ stmt.results → fr.regs x = some v →
+    ctx.defInst? x = some d → ctx.insts[d]? = some info →
+    info.clif = some cl → pureInst cl = true →
+    ∀ y ∈ Driver.instArgs cl, y ∉ stmt.results)
+
 /-- Preserve DFG consistency when the statement writes its own definitions
 without overwriting operands of inherited pure definitions. -/
 theorem NativeSourceStep.dfg_next {f : Clif.Function} {body : NativeCheckedBody f}
@@ -715,12 +676,7 @@ theorem NativeSourceStep.dfg_next {f : Clif.Function} {body : NativeCheckedBody 
     (hr : body.state.receipts[i]? = some r) (hctx : nativeQCtxCheck f body.ctx = true)
     (hresult : nativeResultTypesB body.ctx r = true)
     (hssa : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
-      (∀ x ∈ stmt.results, body.ctx.defInst? x = some r.inst) ∧
-      (∀ y ∈ Driver.instArgs stmt.inst, y ∉ stmt.results) ∧
-      (∀ x d info cl v, x ∉ stmt.results → s.frame.regs x = some v →
-        body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info →
-        info.clif = some cl → pureInst cl = true →
-        ∀ y ∈ Driver.instArgs cl, y ∉ stmt.results)) :
+      NativeDFGStep body.ctx r s.frame stmt) :
     DFGCons body.ctx t.frame := by
   refine ⟨?_, h.frameTyped hready hr hctx hresult⟩
   obtain ⟨stmt, rest, vals, regs, _, hs, _, hset, hnext, _, heval⟩ := h.transition hready hr
@@ -758,6 +714,74 @@ theorem NativeSourceStep.dfg_next {f : Clif.Function} {body : NativeCheckedBody 
     exact Driver.evalInst_congr (fr := s.frame) (fr' := { s.frame with regs, body := rest })
       rfl rfl cm _ (fun y hy =>
         Driver.setMany_other hset (hstable x d old cl v hx hxv hd hdi hcl hp y hy))
+
+def nativeBodyTypesB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  body.state.receipts.all (nativeResultTypesB body.ctx)
+
+theorem nativeBodyTypesB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeBodyTypesB body = true) {i : Nat} {r : LowerStmtReceipt}
+    (hr : body.state.receipts[i]? = some r) : nativeResultTypesB body.ctx r = true :=
+  Array.all_eq_true_iff_forall_mem.mp h r (Array.mem_of_getElem? hr)
+
+def NativeBlockDFG {f : Clif.Function} (body : NativeCheckedBody f) (bi n : Nat)
+    (s : Nat → Clif.State) : Prop :=
+  ∀ j < n, ∀ r stmt, body.state.receipts[nativeBlockStart f bi + j]? = some r →
+    (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+    NativeDFGStep body.ctx r (s j).frame stmt
+
+/-- Recover per-statement receipt witnesses from an actual successful CLIF
+trace, carrying DFG consistency forward from block entry. -/
+theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeCheckedBody f)
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {bi : Nat} {b : Clif.Block} {s : Nat → Clif.State}
+    (hb : f.blocks[bi]? = some b) (hready : nativeBodyReadyB body = true)
+    (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = body.ctx.func)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (hctx : nativeQCtxCheck f body.ctx = true) (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
+    (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem) :
+    ∃ r : Nat → LowerStmtReceipt,
+      (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
+      (∀ j < b.body.length,
+        NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1))) ∧
+      DFGCons body.ctx (s b.body.length).frame := by
+  classical
+  let r := fun j => if hj : j < b.body.length then (body.statement_at hb hj).choose
+    else ⟨0, 0, 0, body.state.st, body.state.st, [], []⟩
+  have hr : ∀ j (hj : j < b.body.length),
+      body.state.receipts[nativeBlockStart f bi + j]? = some (r j) :=
+    fun j hj => by simpa [r, hj] using (body.statement_at hb hj).choose_spec.1
+  have mkStep : ∀ j (hj : j < b.body.length), (s j).frame.body = b.body.drop j →
+      (s j).frame.func = body.ctx.func → (s j).mem.allocs = (s 0).mem.allocs →
+      DFGCons body.ctx (s j).frame →
+      NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1)) := by
+    intro j hj hdrop hfunc halloc hcons
+    exact ⟨⟨b.body[j], b.body.drop (j + 1),
+        nativeSourceAt hb (List.getElem?_eq_getElem hj),
+        hdrop.trans (List.drop_eq_getElem_cons hj)⟩,
+      hstep j hj, hfunc, hcons, hread j hj halloc⟩
+  have frames : ∀ j ≤ b.body.length,
+      (s j).frame.body = b.body.drop j ∧ (s j).frame.func = body.ctx.func ∧
+      (s j).mem.allocs = (s 0).mem.allocs ∧ DFGCons body.ctx (s j).frame := by
+    intro j
+    induction j with
+    | zero => exact fun _ => ⟨by simpa using hbody, hf, rfl, hdfg⟩
+    | succ j ih =>
+      intro hn
+      have hj : j < b.body.length := by omega
+      obtain ⟨hdrop, hfunc, halloc, hcons⟩ := ih (by omega)
+      have hcur := mkStep j hj hdrop hfunc halloc hcons
+      obtain ⟨_, rest, _, _, _, _, hremaining, _, hnext, hsame, _⟩ :=
+        hcur.transition hready (hr j hj)
+      have hrest : rest = b.body.drop (j + 1) := (List.cons.inj
+        (hremaining.symm.trans (hdrop.trans (List.drop_eq_getElem_cons hj)))).2
+      exact ⟨by rw [hnext]; exact hrest, by rw [hnext]; exact hfunc, hsame.trans halloc,
+        hcur.dfg_next hready (hr j hj) hctx (nativeBodyTypesB_sound htypes (hr j hj))
+          (fun stmt hs => hssa j hj (r j) stmt (hr j hj) hs)⟩
+  refine ⟨r, hr, ?_, (frames _ (Nat.le_refl _)).2.2.2⟩
+  intro j hj
+  obtain ⟨hdrop, hfunc, halloc, hcons⟩ := frames j (by omega)
+  exact mkStep j hj hdrop hfunc halloc hcons
 
 /-- Check that the next statement's fresh range cannot clobber any
 previous result. Only the current result destinations need inspection. -/
@@ -987,7 +1011,8 @@ theorem NativeCheckedBody.checked_prefix {F Rd : BitVec 64 → Prop}
     (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (hdfg : ∀ j < b.body.length, DFGCons body.ctx (s j).frame)
+    (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
     (hbound : 0 < b.body.length → ∀ r,
       body.state.receipts[nativeBlockStart f bi]? = some r →
@@ -1002,9 +1027,10 @@ theorem NativeCheckedBody.checked_prefix {F Rd : BitVec 64 → Prop}
       (.run ⟨bi, entry, ρ, w⟩) (.run ⟨bi, vb.insts.size - 1, ρ', w'⟩) ∧
       ValsHeld dst.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
       MR dst.frame.slots dst.mem w' ∧ dst.frame.body = [] ∧ dst.frame.func = f ∧
-      dst.frame.term = b.term := by
+      dst.frame.term = b.term ∧ DFGCons body.ctx dst.frame := by
   have hfctx := hf.trans (nativeQCtxCheck_sound hctx).func.symm
-  obtain ⟨r, hr, htrace⟩ := body.source_trace hb hready hbody hfctx hstep hdfg hread
+  obtain ⟨r, hr, htrace, hdfg'⟩ :=
+    body.source_trace hb hready hbody hfctx hstep hctx htypes hdfg hssa hread
   obtain ⟨hblock, hentry, hfinal⟩ := nativeBlockLayoutB_offsets hb hv hlayout hr
   have hinit : 0 < b.body.length →
       NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
@@ -1016,7 +1042,7 @@ theorem NativeCheckedBody.checked_prefix {F Rd : BitVec 64 → Prop}
       ρ w hheld hm
   rw [hfinal] at hp
   obtain ⟨hempty, hfunc, hterm⟩ := nativeTrace_term hready hr htrace (by rw [hbody])
-  exact ⟨ρ', w', hp, hh, hw, hempty, hfunc.trans hf, hterm.trans ht⟩
+  exact ⟨ρ', w', hp, hh, hw, hempty, hfunc.trans hf, hterm.trans ht, hdfg'⟩
 
 /-- Run a checked return block from the original source steps and expose the
 ABI results, including the hidden sret values when present. -/
@@ -1032,7 +1058,8 @@ theorem NativeCheckedBody.checked_return {F Rd : BitVec 64 → Prop}
     (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (hdfg : ∀ j < b.body.length, DFGCons body.ctx (s j).frame)
+    (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
     (hbound : 0 < b.body.length → ∀ r,
       body.state.receipts[nativeBlockStart f bi]? = some r →
@@ -1054,9 +1081,9 @@ theorem NativeCheckedBody.checked_return {F Rd : BitVec 64 → Prop}
       cm = ((s b.body.length).mem.free ((s b.body.length).frame.slots.map (·.2))).leave ∧
       outs.length = (vals ++ shadow).length ∧
       ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
-  obtain ⟨ρ', w', hp, hh, hm', hempty, _, hsourceTerm⟩ :=
+  obtain ⟨ρ', w', hp, hh, hm', hempty, _, hsourceTerm, _⟩ :=
     body.checked_prefix hbase hdsem hMR hctx hMRo hb hv hlayout hready hbounds
-      hbody hf ht hstep hdfg hread hbound ρ w hheld hm
+      hbody hf ht hstep htypes hdfg hssa hread hbound ρ w hheld hm
   have hdone' : Clif.stepTerm env p (s b.body.length) (.ret xs) = .done vals cm := by
     simpa only [Clif.step, hempty, hsourceTerm, hterm] using hdone
   obtain ⟨hvals, hmem⟩ := (Driver.stepTerm_ret hcallers).2.2 _ _ hdone'
