@@ -152,6 +152,13 @@ def Clobbered (clob : List Reg) (m m' : Loc → V) : Prop :=
   (∀ l, (∀ c ∈ clob, l ≠ .reg c) → m' l = m l) ∧
   (∀ c ∈ clob, c ∈ calleeSaved → keep c (m' (.reg c)) = keep c (m (.reg c)))
 
+/-- Register clobbers leave allocator spill slots intact, including full-width
+SIMD spills. This concerns the clobber phase, not subsequent definitions. -/
+theorem Clobbered.stack_eq {clob : List Reg} {m m' : Loc → V}
+    (h : Clobbered keep clob m m') (slot : Nat) (cls : RegClass) :
+    m' (.stack slot cls) = m (.stack slot cls) :=
+  h.1 _ (fun _ _ hEq => by cases hEq)
+
 variable (rf : RFunc)
 
 /-- Where control goes after the item `op k _` (instruction `k` of `n`) of block `b`. -/
