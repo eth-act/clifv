@@ -235,6 +235,25 @@ def finishVC (f : Clif.Function) (d : DState) (slotBytes : Nat) : VCode :=
     classes := d.st.classes, slotBytes, outgoing := d.st.outgoing, rulesFired := d.rules,
     cold := loweredCold f (d.blocks ++ d.edges), edgeFrom := if d.edges.isEmpty then none else some f.blocks.length }
 
+/-- Look up the exact block produced by the production finalizer. It applies
+the driver's alias map without changing the block index or instruction count. -/
+theorem finishLoweredVCode_block (f : Clif.Function) (d : DState)
+    {b : Nat} {raw : VBlock} (h : (d.blocks ++ d.edges)[b]? = some raw) :
+    let R := lowerFunction.resolve d.alias (d.alias.size + 1)
+    (finishLoweredVCode f d).blocks[b]? =
+      some { raw with insts := raw.insts.map (MInst.mapRegs R), branchArgs := raw.branchArgs.map R } := by
+  dsimp only [finishLoweredVCode]
+  rw [Array.getElem?_map, h]
+  rfl
+
+/-- Temporaries beyond the alias table are fixed by the production resolver. -/
+theorem resolve_outside_alias (a : Array (Option Nat)) (fuel n : Nat) (c : RegClass)
+    (h : a.size ≤ n) : lowerFunction.resolve a fuel (.vreg n c) = .vreg n c := by
+  cases fuel with
+  | zero => rfl
+  | succ fuel =>
+    simp [lowerFunction.resolve, Array.getElem?_eq_none h]
+
 /-- `lowerFunction`, restated. -/
 def lowerFunction' (f : Clif.Function) : Except String VCode :=
   if (!aapcsConv f.sig.callConv) = true then throw s!"calling convention {repr f.sig.callConv}"
