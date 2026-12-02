@@ -222,6 +222,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.NativeBinaryMatch.abiCall
 #print axioms E2E.NativeReceiptArtifact.linked_entry
 #print axioms E2E.nativeAtomicDirectCall_result
+#print axioms E2E.nativeAtomicCall_project
 #print axioms E2E.NativeReceiptArtifact.linked_return
 #print axioms E2E.NativeReceiptArtifact.linked_refines_runWith
 #print axioms Backend.MInst.call_vreg_def_or_clobber

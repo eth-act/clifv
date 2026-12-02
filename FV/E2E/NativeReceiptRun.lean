@@ -613,6 +613,38 @@ theorem nativeAtomicCall_tail {env : Clif.Env} {p : Clif.Program} {s : Clif.Stat
   | none => simp [hset] at hrun
   | some regs => exact ⟨regs, rfl, by simp [hs, Clif.continueWith, hset]⟩
 
+/-- Restrict the caller's register file without changing the arguments,
+environment result, or continuation memory of an atomic direct call. -/
+theorem nativeAtomicCall_project {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {fn : Clif.FnRef} {args results A B : List Clif.ValueId} {rest : List Clif.Stmt}
+    {ext : Clif.ExtFunc} {inputs outputs : List Clif.Val} {mem : Clif.Mem}
+    {fext : List Clif.Val → Clif.Mem → Clif.Outcome} {full : Clif.Regs}
+    (hbody : s.frame.body = { results, inst := .call fn args } :: rest)
+    (href : s.frame.func.extern? fn = some ext) (hargs : s.frame.getMany args = .ok inputs)
+    (hty : inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params)
+    (hlocal : p.func? ext.name = none) (henv : env.extern ext.name = some fext)
+    (hout : fext inputs s.mem = .returned outputs mem)
+    (hresult : outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns)
+    (hfull : s.frame.regs.setMany results outputs = some full)
+    (hlive : ∀ x ∈ args, x ∈ A) (hnd : results.Nodup)
+    (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ results) :
+    let u := { s with frame := Driver.restrict s.frame A }
+    ∃ tracked, Clif.step env p u =
+        .next { u with frame := { u.frame with regs := tracked, body := rest }, mem } ∧
+      (Driver.restrict { s.frame with regs := tracked } B).regs =
+        (Driver.restrict { s.frame with regs := full } B).regs := by
+  intro u
+  have hargs' : u.frame.getMany args = .ok inputs := by
+    exact (Driver.getMany_congr (fun x hx => Driver.restrict_regs_of_mem (hlive x hx))).trans hargs
+  obtain ⟨tracked, htracked⟩ := nativeSetMany_exists u.frame.regs (Driver.setMany_length hfull)
+  refine ⟨tracked, ?_, nativeSetMany_restrict hfull htracked hnd hkeep⟩
+  rw [Clif.step_call env p u rest results fn args hbody]
+  have href' : u.frame.func.extern? fn = some ext := href
+  have hout' : fext inputs u.mem = .returned outputs mem := hout
+  simp [Clif.stepCall, Clif.Res.ofOption, href', hargs', Clif.checkTys, hty, hlocal, henv,
+    hout', hresult, Clif.StepResult.ofRes_ok, Bind.bind, Pure.pure, Clif.Res.bind, Clif.Res.check,
+    Clif.continueWith, htracked]
+
 /-- Recover the source arguments, results and memory of a successful atomic
 direct call, together with the exact caller continuation. -/
 theorem nativeAtomicDirectCall_result {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
