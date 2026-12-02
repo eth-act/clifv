@@ -356,6 +356,18 @@ def MInst.clobbers : MInst → List Reg
       !(info.defs.any (·.1 == r))
   | _ => []
 
+/-- Each physical SIMD register is either explicitly defined or completely
+clobbered by a call. No old full-width SIMD value survives in that register
+merely because AAPCS64 preserves its low half. -/
+theorem MInst.call_vreg_def_or_clobber (info : CallInfo) {n : Nat} (hn : n < 32) :
+    info.defs.any (·.1 == Reg.v n) = true ∨ Reg.v n ∈ (MInst.call info).clobbers := by
+  cases h : info.defs.any (·.1 == Reg.v n) with
+  | true => exact .inl rfl
+  | false =>
+    right
+    simp only [MInst.clobbers, List.mem_filter, h, Bool.not_false, and_true]
+    exact List.mem_append_right _ (List.mem_map.mpr ⟨n, List.mem_range.mpr hn, rfl⟩)
+
 /-- `VCode::is_ret`: `Rets`, or a block-ending trap. -/
 def MInst.isRet : MInst → Bool
   | .rets _ | .udf _ => true
