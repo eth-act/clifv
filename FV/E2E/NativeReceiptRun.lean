@@ -745,6 +745,79 @@ theorem NativeCheckedBody.projected_direct_call_step {F Rd : BitVec 64 → Prop}
       rw [hregs]
       exact hv
 
+/-- Compose mixed statements at checked offsets, preserving projected DFG,
+value and memory relations at every boundary. -/
+theorem NativeCheckedBody.projected_mixed_sequence {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
+    {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F ctx.slotBase syms f MR)
+    (hdefs : nativeBodyDefsB body = true)
+    {bi start n entry : Nat} {r : Nat → LowerStmtReceipt} {s : Nat → Clif.State} {A : Nat → List Clif.ValueId}
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi) (hentry : 0 < n → (r 0).offset = entry)
+    (htrace : ∀ j < n, NativeTraceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hflow : ∀ j < n, ∀ stmt, (Driver.nativeSourceStmts f)[start + j]? = some (bi, stmt) →
+      (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧
+      (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results) ∧ (∀ x ∈ stmt.results, x ∉ A j))
+    (hclosed : ∀ j ≤ n, ∀ x ∈ A j, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A j)
+    (hcases : ∀ j < n,
+      (∀ stmt, (Driver.nativeSourceStmts f)[start + j]? = some (bi, stmt) →
+        nativeStatementReadyB body stmt (r j) = true) ∨
+      ∃ (fn : Clif.FnRef) (args results : List Clif.ValueId) (rest : List Clif.Stmt)
+        (ext : Clif.ExtFunc) (inputs outputs : List Clif.Val) (mem : Clif.Mem)
+        (callee : List Clif.Val → Clif.Mem → Clif.Outcome) (full : Clif.Regs),
+        (Driver.nativeSourceStmts f)[start + j]? = some (bi, { results, inst := .call fn args }) ∧
+        (s j).frame.body = { results, inst := .call fn args } :: rest ∧
+        (s j).frame.func.extern? fn = some ext ∧ (s j).frame.getMany args = .ok inputs ∧
+        inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
+        p.func? ext.name = none ∧ env.extern ext.name = some callee ∧
+        callee inputs (s j).mem = .returned outputs mem ∧
+        outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
+        (s j).frame.regs.setMany results outputs = some full ∧
+        s (j + 1) = { s j with frame := { (s j).frame with regs := full, body := rest }, mem } ∧
+        results.Nodup ∧ body.state.alias.size ≤ (r j).before.nextVreg ∧
+        LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p body.ctx (.call fn args) results
+          (r j).before (r j).results (r j).after (r j).after.emitted.toList)
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    (∀ j < n, ∀ x ∈ A j, ¬ ((r j).before.nextVreg ≤ gn x ∧ gn x < (r j).after.nextVreg)) →
+    ValsHeld (Driver.restrict (s 0).frame (A 0)) (ρ ∘ gn) →
+    MR (s 0).frame.slots (s 0).mem w → DFGCons body.ctx (Driver.restrict (s 0).frame (A 0)) →
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd ctx base)) (.run ⟨bi, entry, ρ, w⟩)
+      (.run ⟨bi, if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size, ρ', w'⟩) ∧
+      ValsHeld (Driver.restrict (s n).frame (A n)) (ρ' ∘ gn) ∧ MR (s n).frame.slots (s n).mem w' ∧
+      DFGCons body.ctx (Driver.restrict (s n).frame (A n)) := by
+  intro gn hno hheld hm hd
+  refine body.stmt_sequence bi start n entry
+    (fun j => { s j with frame := Driver.restrict (s j).frame (A j) }) r hr hblock hentry
+    (fun st file world => ValsHeld st.frame (file ∘ gn) ∧ MR st.frame.slots st.mem world ∧
+      DFGCons body.ctx st.frame) ?_ ρ w ⟨hheld, hm, hd⟩
+  intro j hj file world ⟨held, hmem, hdfg⟩
+  have hclose : ∀ S ∈ [A j, A (j + 1)], ∀ x ∈ S, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ S := by
+    intro S hS
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hS
+    rcases hS with rfl | rfl
+    · exact hclosed j (by omega)
+    · exact hclosed (j + 1) (by omega)
+  rcases hcases j hj with hready | ⟨fn, args, results, rest, ext, ins, outs, mem, callee, full,
+      hs, hbody, href, hargs, hty, hlocal, henv, hout, hresult, hfull, ht, hnd, hlo, hok⟩
+  · obtain ⟨file', world', hrun, hv, hm⟩ :=
+      body.projected_stmt_step hbase hdsem hMR hctx hMRo (htrace j hj) hready (hr j hj)
+        (fun stmt hs => ⟨(hflow j hj stmt hs).1, (hflow j hj stmt hs).2.1⟩)
+        hdfg hmem held (hno j hj)
+    exact ⟨file', world', hrun, hv, hm,
+      (htrace j hj).projectDFG hready hctx hdefs (hr j hj) hdfg hclose (hflow j hj)⟩
+  · obtain ⟨hlive, hkeep, hfresh⟩ := hflow j hj _ hs
+    rw [ht]
+    exact body.projected_direct_call_step hdsem hs (hr j hj) hok hlo hbody href hargs hty hlocal
+      henv hout hresult hfull hlive hnd hkeep hctx hdefs hfresh hclose
+      (htrace j hj).func hdfg (htrace j hj).readable hmem held (hno j hj)
+
 /-- Recover the source arguments, results and memory of a successful atomic
 direct call, together with the exact caller continuation. -/
 theorem nativeAtomicDirectCall_result {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
