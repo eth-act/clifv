@@ -204,3 +204,5 @@ import FV.E2E.NativeQDispatch
 #print axioms Backend.Proof.realizes_run_returnNativeQ
 #print axioms Backend.Proof.nativeReceipt_last_return
 #print axioms Backend.Proof.realizes_receipt_returnNativeQ
+#print axioms Backend.Proof.nativeReceipt_init_witness
+#print axioms Backend.Proof.realizes_entry_receipt_returnNativeQ

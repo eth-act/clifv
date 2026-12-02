@@ -533,4 +533,48 @@ theorem nativeReceipt_init_witness {R : RL} (hR : R.Wf) {ra : BitVec 64}
   obtain ⟨j, vb, items, pre, code, X, ps, psm, ps2, seg, hs⟩ := hs
   exact ⟨n, j, ps, ht, .inl ⟨.inl ⟨rfl, vb, items, pre, code, X, psm, ps2, seg, hs⟩, ha⟩⟩
 
+open E2E in
+/-- Realize a returning allocated receipt from actual ABI entry, including
+the prologue. The receipt can choose the initial location file only through
+the concrete prologue state. -/
+theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a) (hFrame : ∀ w, Ok w R.F)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc) (hPstep : ∀ s, P s → P (R.step s)) (hp : P R.s0)
+    {ra : BitVec 64} (hent : AbiCall R.fb R.base ra R.s0)
+    {w₀ : Arm.ArmState} {Post : List CV → Arm.ArmState → Prop}
+    (hbe : BodyEntryW R.F R.vc.EntryArg R.af R.s0 w₀) :
+    let step := MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem) ckeep R.rf
+    (∀ file, ∃ vals m w, Star step (MConf.init R.rf file w₀) (.ret vals m w) ∧ Post vals w) →
+    (∀ file c, Star step (MConf.init R.rf file w₀) c →
+      ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
+        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+        (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [] ∧ (IsQMemForm i → Ok w Y)) →
+    ∃ (n b k : Nat) (vb : VBlock) (pins : List (Reg × Reg)) (vals : List CV) (w : Arm.ArmState),
+      let t := iterN R.step n R.s0
+      R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      Post vals w ∧
+      (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
+      Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
+      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
+  intro step run hops
+  obtain ⟨n₀, j, ps, ht₀, hq⟩ := nativeReceipt_init_witness hR hent hbe
+  have hpN : ∀ n s, P s → P (iterN R.step n s) := by
+    intro n s hs
+    induction n generalizing s with
+    | zero => exact hs
+    | succ n ih => exact ih _ (hPstep _ hs)
+  obtain ⟨vals, _, w, hrun, hpost⟩ := run (locVal R.fr (iterN R.step n₀ R.s0))
+  obtain ⟨n, b, k, vb, pins, hb, hi, ht, hret⟩ :=
+    realizes_receipt_returnNativeQ hR Ok hYF hFrame hC hT hTls hcov hPstep hent
+      hrun (by intro he; cases he) (hops _) hq (hpN n₀ _ hp) (RL.leafRegs hR ht₀)
+  exact ⟨n₀ + n, b, k, vb, pins, vals, w, hb, hi, hpost, trace_add (T := R.GoodX) ht₀ ht,
+    by simpa only [iterN_add] using hret⟩
+
 end Backend.Proof
