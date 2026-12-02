@@ -76,3 +76,6 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.NativeCheckedBody.source_prefix
 #print axioms E2E.NativeCheckedBody.source_block_jump
 #print axioms E2E.NativeCheckedBody.source_block_brif
+#print axioms E2E.nativeBrifB_sound
+#print axioms E2E.nativeBrifB_frame
+#print axioms E2E.NativeCheckedBody.checked_block_brif

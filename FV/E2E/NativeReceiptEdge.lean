@@ -597,4 +597,140 @@ theorem NativeCheckedBody.source_block_brif {F Rd : BitVec 64 → Prop}
         hv he hvt hend hterm hc hstep hcheck hs htgt ha hreg hh
     exact ⟨file', w', hp.trans hnext, hheld', hMR _ _ _ _ hw.nf (hslots ▸ hmem ▸ hm')⟩
 
+/-- Check a finalized conditional instruction and both successors without
+running the source function. The value type comes from the lowering context. -/
+def nativeBrifB {f : Clif.Function} (body : NativeCheckedBody f) (bi : Nat) : Bool :=
+  match f.blocks[bi]?, body.vcode.blocks[bi]? with
+  | some b, some vb =>
+    match b.term with
+    | .brif cond yes no =>
+      let a := body.state.alias
+      let fuel := a.size + 1
+      let test := match body.ctx.valueType? cond with
+        | some (.int 32) => nativeBrifTestB (lowerFunction.resolve a fuel) cond .i32 vb
+        | some (.int 64) => nativeBrifTestB (lowerFunction.resolve a fuel) cond .i64 vb
+        | _ => false
+      let checkArm := fun (call : Clif.BlockCall) arm =>
+        match Driver.blockIdx? f call.block with
+        | some ti => (f.blocks[ti]?).any fun t =>
+          nativeBrifArmB body.ctx body.vcode a fuel call t bi arm ti
+        | none => false
+      test && checkArm yes 0 && checkArm no 1
+    | _ => false
+  | _, _ => false
+
+theorem nativeBrifB_sound {f : Clif.Function} {body : NativeCheckedBody f} {bi cond : Nat}
+    {b : Clif.Block} {vb : VBlock} {yes no : Clif.BlockCall} {v : Clif.Val}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (ht : b.term = .brif cond yes no) (h : nativeBrifB body bi = true)
+    (hty : body.ctx.valueType? cond = some (CTy.ofClif v.ty)) :
+    let a := body.state.alias
+    let fuel := a.size + 1
+    let truth := Clif.Sem.truthy v.bits
+    let call := if truth then yes else no
+    nativeBrifTestB (lowerFunction.resolve a fuel) cond v.ty vb = true ∧
+      ∃ ti t, Driver.blockIdx? f call.block = some ti ∧ f.blocks[ti]? = some t ∧
+        nativeBrifArmB body.ctx body.vcode a fuel call t bi (if truth then 0 else 1) ti = true := by
+  simp only [nativeBrifB, hb, hv, ht, Bool.and_eq_true] at h
+  obtain ⟨⟨htest, hy⟩, hn⟩ := h
+  refine ⟨?_, ?_⟩
+  · rw [hty] at htest
+    cases v with
+    | mk ty bits => cases ty <;> simp_all [CTy.ofClif]
+  · cases hr : Clif.Sem.truthy v.bits
+    · simp only [hr, Bool.false_eq_true, if_false]
+      split at hn
+      · rename_i ti hi
+        cases hs : f.blocks[ti]? with
+        | none => simp [hs] at hn
+        | some t => exact ⟨ti, t, hi, hs, by simpa [hs] using hn⟩
+      · contradiction
+    · simp only [hr, if_true]
+      split at hy
+      · rename_i ti hi
+        cases hs : f.blocks[ti]? with
+        | none => simp [hs] at hy
+        | some t => exact ⟨ti, t, hi, hs, by simpa [hs] using hy⟩
+      · contradiction
+
+/-- A statically checked conditional arm names an existing VCode destination. -/
+theorem nativeBrifArmB_target {ctx : Ctx} {vc : VCode} {a : Array (Option Nat)} {fuel : Nat}
+    {call : Clif.BlockCall} {t : Clif.Block} {bi arm ti : Nat}
+    (h : nativeBrifArmB ctx vc a fuel call t bi arm ti = true) :
+    ∃ vt, vc.blocks[ti]? = some vt := by
+  cases he : vc.blocks[ti]? with
+  | some vt => exact ⟨vt, rfl⟩
+  | none =>
+    rcases nativeBrifArmB_sound h with hd | ⟨ei, edge, hs, hc, ha⟩
+    · simp [nativeDirectArmB, he] at hd
+    · simp [nativeSplitEdgeB, he] at hc
+
+/-- A static conditional check supplies the exact final instruction and
+target for a source frame whose condition has the checked context type. -/
+theorem nativeBrifB_frame {f : Clif.Function} {body : NativeCheckedBody f} {bi cond : Nat}
+    {b : Clif.Block} {vb : VBlock} {yes no : Clif.BlockCall} {v : Clif.Val} {fr : Clif.Frame}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (ht : b.term = .brif cond yes no) (h : nativeBrifB body bi = true)
+    (hty : body.ctx.valueType? cond = some (CTy.ofClif v.ty)) (hf : fr.func = f) :
+    let a := body.state.alias
+    let fuel := a.size + 1
+    let truth := Clif.Sem.truthy v.bits
+    let call := if truth then yes else no
+    nativeBrifTestB (lowerFunction.resolve a fuel) cond v.ty vb = true ∧
+      ∃ ti t vt, Driver.blockIdx? f call.block = some ti ∧
+        fr.func.block? call.block = some t ∧ body.vcode.blocks[ti]? = some vt ∧
+        nativeBrifArmB body.ctx body.vcode a fuel call t bi (if truth then 0 else 1) ti = true := by
+  obtain ⟨hcheck, ti, t, hidx, htgt, harm⟩ := nativeBrifB_sound hb hv ht h hty
+  obtain ⟨vt, hvt⟩ := nativeBrifArmB_target harm
+  have hblock : f.block? (if Clif.Sem.truthy v.bits then yes else no).block = some t := by
+    obtain ⟨hl, hp, hlt⟩ := List.findIdx?_eq_some_iff_getElem.mp hidx
+    have heq : f.blocks[ti] = t := Option.some.inj ((List.getElem?_eq_getElem hl).symm.trans htgt)
+    unfold Clif.Function.block?
+    rw [List.find?_eq_some_iff_getElem]
+    exact ⟨heq ▸ hp, ti, hl, heq, fun j hj => by simpa using hlt j hj⟩
+  exact ⟨hcheck, ti, t, vt, hidx, hf ▸ hblock, hvt, harm⟩
+
+/-- From a static branch receipt and typed source trace, refine the complete
+block without a separate premise selecting the destination or edge shape. -/
+theorem NativeCheckedBody.checked_block_brif {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (bi start n entry : Nat) (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    (hready : nativeBodyReadyB body = true)
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hinitBound : 0 < n → NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      (r 0).before.nextVreg (s 0).frame.regs)
+    (hnextBound : ∀ j, j + 1 < n → nativeNextBoundB body (r j) (r (j + 1)) = true)
+    {b : Clif.Block} {vb : VBlock} {yes no : Clif.BlockCall} {cond : Nat}
+    {v : Clif.Val} {s' : Clif.State}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
+      vb.insts.size - 1)
+    (hstatic : nativeBrifB body bi = true) (ht : b.term = .brif cond yes no)
+    (hf : (s n).frame.func = f) (hend : (s n).frame.body = [])
+    (hterm : (s n).frame.term = b.term)
+    (hc : (s n).frame.get cond = .ok v) (hty : body.ctx.valueType? cond = some (CTy.ofClif v.ty))
+    (hstep : Clif.step env p (s n) = .next s')
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    ∃ ti ρ' w', Driver.blockIdx? f (if Clif.Sem.truthy v.bits then yes else no).block = some ti ∧
+      Star (VStep body.vcode (nativeQSem F Rd fn base))
+      (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR s'.frame.slots s'.mem w' := by
+  obtain ⟨hcheck, ti, t, vt, hidx, htgt, hvt, hroute⟩ := nativeBrifB_frame hb hv ht hstatic hty hf
+  obtain ⟨ρ', w', hs, hh, hw⟩ :=
+    body.source_block_brif hbase hdsem hMR hctx hMRo bi ti start n entry s r hr hblock hentry
+      hready htrace hinitBound hnextBound hv hvt hexit hend (hterm.trans ht) hc hstep
+      htgt hcheck hroute ρ w hheld hm
+  exact ⟨ti, ρ', w', hidx, hs, hh, hw⟩
+
 end E2E

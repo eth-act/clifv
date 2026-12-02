@@ -80,6 +80,8 @@ def main (args : List String) : IO Unit := do
     "block0(v0: i32, v1: i8x16, v2: i8x16):", "brif v0, block1(v1), block1(v2)",
     "block1(v3: i8x16):", "return v3", "}"]).mapError reprStr)
   let branched ← checked (E2E.lowerNativeCheckedBody cf)
+  unless E2E.nativeBrifB branched 0 do
+    throw (IO.userError "rejected static vector conditional block")
   let [branch, join] := cf.blocks | throw (IO.userError "missing source conditional blocks")
   let Clif.Terminator.brif _ yes no := branch.term | throw (IO.userError "missing source brif")
   let g := lowerFunction.resolve branched.state.alias (branched.state.alias.size + 1)
