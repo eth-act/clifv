@@ -790,6 +790,70 @@ theorem nativeBodyDefsB_sound {f : Clif.Function} {body : NativeCheckedBody f}
   have hc := Array.all_eq_true_iff_forall_mem.mp h r (Array.mem_of_getElem? hr)
   simpa only [Bool.and_eq_true] using hc
 
+/-- A returning direct call preserves typed DFG facts: its new definitions
+are not pure, and inherited pure definitions retain their operands. -/
+theorem NativeCheckedBody.direct_call_dfg_after {f : Clif.Function}
+    (body : NativeCheckedBody f)
+    {i bi : Nat} {r : LowerStmtReceipt} {fn : Clif.FnRef} {args results : List Clif.ValueId}
+    {fr : Clif.Frame} {regs : Clif.Regs} {outputs : List Clif.Val} {ext : Clif.ExtFunc}
+    (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, { results, inst := .call fn args }))
+    (hr : body.state.receipts[i]? = some r)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hdefs : nativeBodyDefsB body = true)
+    (hf : fr.func = body.ctx.func) (href : fr.func.extern? fn = some ext)
+    (hty : outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns)
+    (hd : DFGCons body.ctx fr) (hset : fr.regs.setMany results outputs = some regs)
+    (hnd : results.Nodup)
+    (hstable : ∀ x d info cl v, x ∉ results → fr.regs x = some v →
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info →
+      info.clif = some cl → pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∉ results) :
+    DFGCons body.ctx { fr with regs } := by
+  obtain ⟨r', info, _, hrow, _, hi, hcall, hresults, _, _, _⟩ := body.statement hs
+  rw [hr] at hrow
+  cases hrow
+  obtain ⟨hc, hw⟩ := nativeBodyDefsB_sound hdefs hr
+  have howner := (body.writeOrigin hs hr hw).1
+  have hctx' := nativeQCtxCheck_sound hctx
+  have href' : f.extern? fn = some ext := by
+    simpa only [hf, hctx'.func] using href
+  obtain ⟨tys, htys, hmeta, _⟩ := hctx'.resTys _ _ _ hi hcall
+  have htypes : outputs.map (·.ty) = tys := by
+    rw [hty]
+    simpa [Clif.Inst.resultTypes, href', Clif.AbiParam.tys] using htys
+  simp only [nativeResultTypesB, hi, Option.any] at hc
+  refine ⟨?_, ?_⟩
+  · intro x d old cl v hxdef hi' hcl hp hv
+    change regs x = some v at hv
+    by_cases hx : x ∈ results
+    · have he := howner x hx
+      rw [hxdef] at he
+      cases he
+      rw [hi] at hi'
+      cases hi'
+      rw [hcall] at hcl
+      cases hcl
+      simp [pureInst] at hp
+    · have hv' := (Driver.setMany_other hset hx).symm.trans hv
+      obtain ⟨vs, he, hval⟩ := hd.1 x d old cl v hxdef hi' hcl hp hv'
+      refine ⟨vs, fun cm => ?_, hval⟩
+      rw [← he cm]
+      exact Driver.evalInst_congr (fr := fr) (fr' := {fr with regs}) rfl rfl cm _
+        (fun y hy => Driver.setMany_other hset (hstable x d old cl v hx hv' hxdef hi' hcl hp y hy))
+  · intro x ty v ht hv
+    change regs x = some v at hv
+    by_cases hx : x ∈ results
+    · obtain ⟨j, value, hj, hm, hv'⟩ := Driver.setMany_mem hset hnd x hx
+      rw [hv] at hv'
+      cases hv'
+      have hm' : info.resTys[j]? = some (CTy.ofClif v.ty) := by
+        rw [hmeta, ← htypes]
+        simp [List.getElem?_map, hm]
+      have hzip : (info.results.zip info.resTys)[j]? = some (x, CTy.ofClif v.ty) :=
+        List.getElem?_zip_eq_some.mpr ⟨by simpa only [hresults] using hj, hm'⟩
+      have hh := List.all_eq_true.mp hc _ (List.mem_of_getElem? hzip)
+      change decide (body.ctx.valueType? x = some (CTy.ofClif v.ty)) = true at hh
+      exact Option.some.inj ((of_decide_eq_true hh).symm.trans ht)
+    · exact hd.2 x ty v ht ((Driver.setMany_other hset hx).symm.trans hv)
+
 def NativeBlockDFG {f : Clif.Function} (body : NativeCheckedBody f) (bi n : Nat)
     (s : Nat → Clif.State) : Prop :=
   ∀ j < n, ∀ stmt, (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →

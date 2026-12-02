@@ -262,6 +262,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeDirectCallReceipt_lowerInstOk
 #print axioms E2E.NativeCheckedBody.stmt_step_of_contract
 #print axioms E2E.NativeCheckedBody.projected_direct_call_step
+#print axioms E2E.NativeCheckedBody.direct_call_dfg_after
 #print axioms Backend.Proof.nativeArgStores_q_slot
 #print axioms E2E.qStackArg_emitted_suffix_keeps
 #print axioms E2E.seqRun_nativeQArgStore_cons
