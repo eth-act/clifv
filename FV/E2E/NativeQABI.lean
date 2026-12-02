@@ -38,14 +38,14 @@ theorem probeHit_above_entry {af : AFunc} {sp a : BitVec 64}
   have hlt := of_decide_eq_true h
   omega
 
-/-- A Q stack argument's bytes are unchanged at actual register-level body entry,
-including functions that use inline stack probes. -/
-theorem qStackArg_bodyBytes {af : AFunc} {entry body : Arm.ArmState}
+/-- Incoming stack argument bytes are unchanged at body entry, including when
+the prologue uses inline stack probes. -/
+theorem stackArg_bodyBytes {af : AFunc} {entry body : Arm.ArmState}
     (h : BodyEntry af entry body)
     (hroom : 16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat)
-    {off : Nat} (hfit : (spv entry).toNat + off + 16 ≤ 2 ^ 64) :
-    Arm.read_mem_bytes 16 (spv entry + BitVec.ofNat 64 off) body =
-      Arm.read_mem_bytes 16 (spv entry + BitVec.ofNat 64 off) entry := by
+    {off bytes : Nat} (hfit : (spv entry).toNat + off + bytes ≤ 2 ^ 64) :
+    Arm.read_mem_bytes bytes (spv entry + BitVec.ofNat 64 off) body =
+      Arm.read_mem_bytes bytes (spv entry + BitVec.ofNat 64 off) entry := by
   apply read_mem_bytes_congr
   intro k hk
   rw [h.mem]
@@ -76,7 +76,7 @@ theorem qStackArg_load_entry {af : AFunc} {entry body : Arm.ArmState}
     (.fpOffset (16 + (off : Int))) (16 + (off : Int)) hd trustedFlags body halign rfl
   have hfit := harg.fits
   rw [hb] at hfit
-  rw [haddr, qStackArg_bodyBytes h hroom hfit] at hload
+  rw [haddr, stackArg_bodyBytes h hroom hfit] at hload
   refine ⟨_, hload, ?_⟩
   simp only [VHolds, regVal, Arm.write_sfp, Arm.r_of_w_different (by simp : .SFP (rnum d) ≠ .PC),
     Arm.r_of_w_same, BitVec.setWidth_eq]
@@ -215,5 +215,39 @@ theorem nativeQArgsIn_call {sig : Clif.Signature} {args : List Clif.Val} {s : Ar
       simpa [regVal, Arm.r_of_w_different, hne] using hv
     case v n =>
       simpa [regVal, Arm.r_of_w_different] using hv
+
+/-- The actual prologue preserves each argument of the native signature: register
+arguments stay in their pins and stack arguments are read relative to entry SP. -/
+theorem nativeQArgsIn_body {sig : Clif.Signature} {args : List Clif.Val}
+    {af : AFunc} {entry body : Arm.ArmState} (hsig : nativeQStackLayoutB sig = true)
+    (h : NativeQArgsIn sig args entry) (hbody : BodyEntry af entry body)
+    (hroom : 16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat) :
+    ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+      locs.length = args.length ∧ ∀ loc v, (loc, v) ∈ locs.zip args →
+        match loc with
+        | .reg r => VHolds v (regVal body r)
+        | .stack off =>
+          (Arm.read_mem_bytes v.ty.bytes (spv entry + BitVec.ofNat 64 off) body).setWidth v.ty.width = v.bits := by
+  obtain ⟨locs, area, hl, _, hlen, ha⟩ := h
+  obtain ⟨_, ls, bs, _, hl', _, _, _, _, hp⟩ := nativeQStackLayoutB_sound hsig
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  refine ⟨locs, area, hl, hlen, fun loc v hm => ?_⟩
+  have hv := ha loc v hm
+  cases loc with
+  | reg r =>
+    have hr := List.all_eq_true.mp hp _ (List.of_mem_zip hm).1
+    cases r <;> simp [nativeQArgLocB] at hr
+    case x n =>
+      change VHolds v ((xreg n body).setWidth 128)
+      rw [hbody.args n hr]
+      exact hv
+    case v n =>
+      simpa [regVal, rnum, hbody.argsV n hr] using hv
+  | stack off =>
+    change (Arm.read_mem_bytes v.ty.bytes (spv entry + BitVec.ofNat 64 off) body).setWidth
+      v.ty.width = v.bits
+    rw [stackArg_bodyBytes hbody hroom hv.fits]
+    exact hv.bytes
 
 end E2E
