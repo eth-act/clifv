@@ -92,4 +92,60 @@ theorem nativeQSem_scalarMem {F Rd Rdf : BitVec 64 → Prop} {ctx : FnCtx} {base
   have hf' : MemRefinesFP Rdf F ctx.slotBase (withQSelect base) := hf
   exact ⟨withQMem_memRefines hm', withQMem_memRefinesFP hf'⟩
 
+private theorem assignedQLoad_notSelect {d : Nat} {am : AMode} {fl : Clif.MemFlags}
+    {regs : Array Reg} {rd rn rm : Reg} {cond : Cond}
+    (h : (MInst.load .fpuLoad128 (.vreg d .float) am fl).assign regs =
+      .ok (.vecCSel rd rn rm cond)) : False := by
+  simp only [MInst.assign, MInst.visitOperands, StateT.run_bind, StateT.run_pure] at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h <;> try contradiction
+  rename_i he _
+  repeat' split at he <;> try contradiction
+  cases he
+  cases h
+
+private theorem assignedQStore_notSelect {d : Nat} {am : AMode} {fl : Clif.MemFlags}
+    {regs : Array Reg} {rd rn rm : Reg} {cond : Cond}
+    (h : (MInst.store .fpuStore128 (.vreg d .float) am fl).assign regs =
+      .ok (.vecCSel rd rn rm cond)) : False := by
+  simp only [MInst.assign, MInst.visitOperands, StateT.run_bind, StateT.run_pure] at h
+  simp only [bind, Except.bind, pure, Except.pure] at h
+  repeat' split at h <;> try contradiction
+  rename_i he _
+  repeat' split at he <;> try contradiction
+  cases he
+  cases h
+
+/-- The same allocated executor handles both native Q loads/stores and Q
+select diamonds without treating any allocated memory instruction as select. -/
+theorem os_nativeQSem_load {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} {base : Sem}
+    (d : Nat) (am : AMode) (fl : Clif.MemFlags) :
+    OperandsSound F (execWithQSelect ctx env) (nativeQSem F Rd ctx base)
+      (.load .fpuLoad128 (.vreg d .float) am fl) := by
+  intro check wh ops regs i' s w outs w' hops hst hasg hw ha herr hsem
+  obtain ⟨t, he, hW, hF, hD, hO, hC⟩ := os_withQMem_load
+    (base := withQSelect base) d am fl check wh ops regs i' s w outs w'
+      hops hst hasg hw ha herr hsem
+  refine ⟨t, ?_, hW, hF, hD, hO, hC⟩
+  cases i'
+  all_goals first | exact he | exact False.elim (assignedQLoad_notSelect hasg)
+
+theorem os_nativeQSem_store {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} {base : Sem}
+    (d : Nat) (am : AMode) (fl : Clif.MemFlags) :
+    OperandsSound F (execWithQSelect ctx env) (nativeQSem F Rd ctx base)
+      (.store .fpuStore128 (.vreg d .float) am fl) := by
+  intro check wh ops regs i' s w outs w' hops hst hasg hw ha herr hsem
+  obtain ⟨t, he, hW, hF, hD, hO, hC⟩ := os_withQMem_store
+    (base := withQSelect base) d am fl check wh ops regs i' s w outs w'
+      hops hst hasg hw ha herr hsem
+  refine ⟨t, ?_, hW, hF, hD, hO, hC⟩
+  cases i'
+  all_goals first | exact he | exact False.elim (assignedQStore_notSelect hasg)
+
+theorem os_nativeQSem_select {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env} {base : Sem}
+    (d n m : Nat) (c : Cond) :
+    OperandsSound F (execWithQSelect ctx env) (nativeQSem F Rd ctx base)
+      (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) c) :=
+  os_withQSelect F ctx env base d n m c
+
 end E2E
