@@ -148,6 +148,67 @@ theorem nativeLinkedReturn_direct_sem {F Rd : BitVec 64 → Prop} {ctx : FnCtx} 
     exact ((nativeLinkedReturn_prefixHold hlen hout).take (Nat.le_refl _)).allHold
       (by simp [hlen])
 
+/-- Canonical native caller: overlay only register-passed arguments, leaving
+the outgoing stack image in the world supplied by the caller. -/
+noncomputable def nativeCanon (L : LinkSys) (locs : List ArgLoc)
+    (uses : List CV) (w : Arm.ArmState) : Arm.ArmState :=
+  Arm.w .PC (L.raStar - 4)
+    (placeArgs (locs.filterMap fun | .reg r => some r | .stack _ => none) uses (L.withImg w))
+
+/-- Interpret direct program calls with the existing linked machine runner
+but with the mixed GPR/SIMD signature layout. The activation's call premises
+are supplied by `ready`; this does not discharge them. -/
+noncomputable def nativeDirectExt (L : LinkSys) (M : Nat) (base : ExtSem)
+    (ready : Clif.Function → List CV → Arm.ArmState → Prop) : ExtSem := by
+  classical
+  exact { base with call := fun dest uses w => match dest with
+    | none => base.call none uses w
+    | some name => match L.P.func? name with
+      | none => base.call (some name) uses w
+      | some g => match sigArgLocsWithQMem true g.sig with
+        | .error _ => none
+        | .ok (locs, _) =>
+          let t := L.pcall M g (nativeCanon L locs uses w)
+          if ready g uses w ∧ Arm.r .ERR t = .None then
+            (retRegsK g.sig.returns.length ((sigRets g.sig).map retClass)).map
+              (fun regs => (regs.map (regVal t), t))
+          else none }
+
+theorem nativeDirectExt_call {L : LinkSys} {M : Nat} {base : ExtSem}
+    {ready : Clif.Function → List CV → Arm.ArmState → Prop}
+    {name : String} {g : Clif.Function} {uses : List CV} {w t : Arm.ArmState}
+    {locs : List ArgLoc} {area : Nat}
+    (hf : L.P.func? name = some g)
+    (hl : sigArgLocsWithQMem true g.sig = .ok (locs, area))
+    (ht : L.pcall M g (nativeCanon L locs uses w) = t)
+    (hr : ready g uses w) (he : Arm.r .ERR t = .None) :
+    (nativeDirectExt L M base ready).call (some name) uses w =
+      (retRegsK g.sig.returns.length ((sigRets g.sig).map retClass)).map
+        (fun regs => (regs.map (regVal t), t)) := by
+  classical
+  simp [nativeDirectExt, hf, hl, ht, hr, he]
+
+/-- Connect the linked machine result to the VCode direct-call result
+without treating the return pin values as an independent oracle. -/
+theorem nativeDirectExt_refines_return {F Rd : BitVec 64 → Prop} {ctx : FnCtx}
+    {L : LinkSys} {M : Nat} {base : ExtSem}
+    {ready : Clif.Function → List CV → Arm.ArmState → Prop}
+    {s t : Arm.ArmState} {name : String} {g : Clif.Function} {uses : List CV}
+    {locs : List ArgLoc} {area : Nat} {us ds pins : List (Reg × Reg)}
+    {vals shadow : List Clif.Val} {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hf : L.P.func? name = some g) (hl : sigArgLocsWithQMem true g.sig = .ok (locs, area))
+    (ht : L.pcall M g (nativeCanon L locs uses s) = t)
+    (hr : ready g uses s) (he : Arm.r .ERR t = .None)
+    (hcheck : nativeReturnPinsB g.sig vc = true)
+    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
+    (hdefs : ds.length = vals.length) :
+    ∃ outs, nativeQSem F Rd ctx (csem F ctx (nativeDirectExt L M base ready))
+        (.call ⟨.sym name, us, ds⟩) uses s = some (outs, t, .next) ∧ AllHold vals outs :=
+  nativeLinkedReturn_direct_sem hcheck hb hi (nativeDirectExt_call hf hl ht hr he) hlen hout hdefs
+
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
 def NativeReceiptArtifact.linkArt {f : Clif.Function} {k : Nat} {rf : RFunc}
