@@ -237,7 +237,7 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
   obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, _, h⟩ :=
     r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbody
       rfl hsym hMR r.ctxOk hMRo r.bodyReady r.bodyDefs r.prepOk (allocChecked_of_checkAlloc r.allocOk)
-      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargsBody) r.noEntry
+      hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargsBody) r.noEntry
       hread hhidden hsource hargsBody hstack hm
   exact ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, h⟩
 

@@ -516,7 +516,7 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
     fun field hf h29 h31 => (hfield field hf h29 h31).trans (hw.1 field hf),
     fun addr ha => by rw [hmem]; exact (q_stRel hq'').gkeep addr ha, hvals⟩
 
-private theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
+theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
     (h : Star r a c) (hne : a ≠ c) : ∃ b, Star r a b ∧ r b c := by
   induction h with
   | refl => exact (hne rfl).elim
