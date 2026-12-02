@@ -55,13 +55,14 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
       (world : Arm.ArmState) (shadow : List Clif.Val) (final : Clif.State),
       let t := iterN R.step n R.s0
       R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets retPins) ∧
+      retPins.length = (vals ++ shadow).length ∧
       (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
-      ∀ (i : Nat) r pin v, retPins[i]? = some (r, pin) → (vals ++ shadow)[i]? = some v →
-        VHolds v (regVal t pin) := by
+      ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+        ∃ r pin, retPins[i]? = some (r, pin) ∧ VHolds v (regVal t pin) := by
   let post := fun (outs : List CV) (world : Arm.ArmState) =>
     ∃ (shadow : List Clif.Val) (final : Clif.State),
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
@@ -69,7 +70,7 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v → ∃ a, outs[i]? = some a ∧ VHolds v a
   have hr : ∀ pins us w, nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem (.rets pins) us w = some ([], w, .ret) :=
     fun _ _ _ => rfl
-  obtain ⟨n, b, k, vb, retPins, outs, world, hb, hi, hpost, ht, hpc, herr, hsp, hfp, hsave, hmem, hprog, hval⟩ :=
+  obtain ⟨n, b, k, vb, retPins, outs, world, hb, hi, hplen, hpost, ht, hpc, herr, hsp, hfp, hsave, hmem, hprog, hval⟩ :=
     realizes_entry_receipt_returnNativeQ hR (fun _ _ => True) hYF (fun _ => trivial)
       hC hT hTls hcov hPstep hP hent (Post := post) hbe
       (fun file => by
@@ -80,12 +81,18 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
       (fun file c hrun b k a its m w vb i he hb hi => by
         obtain ⟨hno, hcl⟩ := hops file c hrun b k a its m w vb i he hb hi
         exact ⟨hno, hcl, fun _ => trivial⟩)
-  obtain ⟨shadow, final, hw, hf, _, hv⟩ := hpost
-  refine ⟨n, b, k, vb, retPins, world, shadow, final, hb, hi, ht, hpc, herr, hsp, hfp,
+  obtain ⟨shadow, final, hw, hf, hlen, hv⟩ := hpost
+  refine ⟨n, b, k, vb, retPins, world, shadow, final, hb, hi, hplen.trans hlen, ht, hpc, herr, hsp, hfp,
     hsave, hmem, hprog, hw, hf, ?_⟩
-  intro i r pin v hpin hsrc
-  obtain ⟨a, ha, hva⟩ := hv i v hsrc
-  rw [hval i r pin a hpin ha]
-  exact hva
+  intro i v hsrc
+  have hi' : i < retPins.length := by
+    rw [hplen, hlen]
+    exact (List.getElem?_eq_some_iff.mp hsrc).choose
+  cases hpair : retPins[i] with
+  | mk r pin =>
+    have hpin : retPins[i]? = some (r, pin) := by
+      rw [List.getElem?_eq_getElem hi', hpair]
+    obtain ⟨a, ha, hva⟩ := hv i v hsrc
+    exact ⟨r, pin, hpin, (hval i r pin a hpin ha).symm ▸ hva⟩
 
 end E2E
