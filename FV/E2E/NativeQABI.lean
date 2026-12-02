@@ -744,6 +744,36 @@ theorem nativeStackSchedule_code (dests : List Nat) (locs : List ArgLoc) (args :
         cases loc <;>
           simp [nativeStackSchedule, nativeStackCode] at h ⊢ <;> rw [h]
 
+deriving instance DecidableEq for ArgLoc
+
+/-- The static entry obligations consumed by `nativeEntrySchedule_steps`.
+All checks use the actual signature and emitted VCode, not argument values. -/
+def nativeEntryStaticB (f : Clif.Function) (ctx : Ctx) (rename : Reg → Reg) (vc : VCode)
+    (locs : List ArgLoc) (area : Nat) (dests : List Nat) (pins : List (Reg × Reg)) : Bool :=
+  let tys := f.sig.params.map Clif.AbiParam.ty
+  let loads := nativeStackCode dests locs tys
+  decide (sigArgLocsWithQMem true f.sig = .ok (locs, area)) &&
+    (dests.length == tys.length) && decide dests.Nodup &&
+    tys.all nativeQValTyOk && nativeArgsSeedB pins &&
+    nativeQEntryCheck f ctx rename vc &&
+    decide (nativeQEntryPrefix f ctx rename = .ok (.args pins :: loads)) &&
+    decide (1 + loads.length < (vc.blocks[0]?.map (·.insts.size)).getD 0)
+
+theorem nativeEntryStaticB_sound {f : Clif.Function} {ctx : Ctx} {rename : Reg → Reg}
+    {vc : VCode} {locs : List ArgLoc} {area : Nat} {dests : List Nat} {pins : List (Reg × Reg)}
+    (h : nativeEntryStaticB f ctx rename vc locs area dests pins = true) :
+    sigArgLocsWithQMem true f.sig = .ok (locs, area) ∧
+      dests.length = f.sig.params.length ∧ dests.Nodup ∧
+      (f.sig.params.map Clif.AbiParam.ty).all nativeQValTyOk = true ∧
+      nativeArgsSeedB pins = true ∧ nativeQEntryCheck f ctx rename vc = true ∧
+      nativeQEntryPrefix f ctx rename =
+        .ok (.args pins :: nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)) ∧
+      1 + (nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)).length <
+        (vc.blocks[0]?.map (·.insts.size)).getD 0 := by
+  simp only [nativeEntryStaticB, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.length_map] at h
+  obtain ⟨⟨⟨⟨⟨⟨⟨hl, hn⟩, hd⟩, ht⟩, hs⟩, hc⟩, hp⟩, hb⟩ := h
+  exact ⟨hl, hn, hd, ht, hs, hc, hp, hb⟩
+
 /-- Combine ABI register seeding and mixed stack loads on the actual checked
 VCode entry prefix, not on a separate instruction list. -/
 theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
@@ -753,23 +783,23 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
     {args : List Clif.Val} {locs : List ArgLoc} {area : Nat}
     (dests : List Nat) (pins : List (Reg × Reg)) (ρ : Nat → CV) (w : Arm.ArmState)
     (h : NativeQArgsAtEntry F f.sig args w)
-    (hl : sigArgLocsWithQMem true f.sig = .ok (locs, area))
-    (ht : ∀ v ∈ args, nativeQValTyOk v.ty = true)
     (hr : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
       q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
-    (hd : Driver.DriverSem base) (hseed : nativeArgsSeedB pins = true)
-    (hcheck : nativeQEntryCheck f lctx rename vc = true)
-    (hp : nativeQEntryPrefix f lctx rename =
-      .ok (.args pins :: nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)))
-    (hbody : 1 + (nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)).length <
-      (vc.blocks[0]?.map (·.insts.size)).getD 0) :
+    (hd : Driver.DriverSem base)
+    (hcheck : nativeEntryStaticB f lctx rename vc locs area dests pins = true) :
     let rows := nativeStackSchedule dests locs args
     ∃ ops w', (MInst.args pins).operands = .ok ops ∧ SameWorld F w' w ∧
       Star (VStep vc (withQMem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
         (.run ⟨0, 1 + rows.length, rows.foldl (fun file (q, _) => upd file q.dst (q.payload w))
           (vdefUpd ops (pins.map fun p => regVal w p.2) ρ), w'⟩) := by
+  obtain ⟨hl, _, _, htys, hseed, hprefix, hp, hbody⟩ := nativeEntryStaticB_sound hcheck
   have h' := h
   obtain ⟨_, _, _, hty, _, _⟩ := h'
+  have ht : ∀ v ∈ args, nativeQValTyOk v.ty = true := by
+    intro v hv
+    apply List.all_eq_true.mp htys
+    rw [← hty]
+    exact List.mem_map.mpr ⟨v, hv, rfl⟩
   have hcode : (nativeStackSchedule dests locs args).map (·.1.inst) =
       nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty) := by
     rw [nativeStackSchedule_code, hty]
@@ -780,7 +810,7 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
   have hrun := seqRun_append_fall' _ hreg hstack
   exact ⟨ops, w', hop, hw, by
     simpa [Nat.add_comm] using
-      nativeQEntryCheck_steps hcheck hp (by simpa [Nat.add_comm] using hbody) hrun⟩
+      nativeQEntryCheck_steps hprefix hp (by simpa [Nat.add_comm] using hbody) hrun⟩
 
 /-- Later stack loads cannot overwrite an earlier argument when the scheduled
 virtual destinations are distinct. -/
