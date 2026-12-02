@@ -9,6 +9,7 @@ export OMP_NUM_THREADS=2 OMP_THREAD_LIMIT=2 LEAN_NUM_THREADS=2 FV_MEMCAP=12G
 cat > "$d/witness.lean" <<'LEAN'
 import FV.Backend.Asm
 import FV.Backend.Regalloc
+import FV.Backend.Proof.NativeQContext
 import FV.Front.Raw
 
 open Backend
@@ -21,6 +22,9 @@ def checked {α : Type} (r : Except String α) : IO α :=
 def prepared (src : List String) : Except String VCode := do
   let f ← (Front.Raw.parseFunction src).mapError reprStr
   let vc ← lowerFunctionWithQMem true f
+  let (ctx, _, _) ← buildCtx f true
+  unless Backend.Proof.nativeQEntryCheck f ctx id vc do
+    throw "native entry prefix disagrees with emitted VCode"
   prepareChecked vc
 
 def main (args : List String) : IO Unit := do
