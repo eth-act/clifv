@@ -493,6 +493,7 @@ theorem nativeQFragment_rename_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {
     (hs : instOutcome env p fr cm inst = .ok (vals, cm')) :
     ∃ ρ' w', Star (VStep vc (nativeQSem F Rd ctx base)) (.run ⟨b, k, ρ, w⟩)
         (.run ⟨b, k + ms.length, ρ', w'⟩) ∧
+      ValsHeld fr (ρ' ∘ gn) ∧
       (results = [] ∨ ResultsHeld st.nextVreg fr rss vals (ρ' ∘ gn)) ∧ MR fr.slots cm' w' := by
   let D := fun n => st.nextVreg ≤ n ∧ n < st'.nextVreg
   have hclass (u : Nat) (hu : st.nextVreg ≤ u ∨ (fr.regs u).isSome) : D u ∨ ¬ D (gn u) := by
@@ -509,14 +510,52 @@ theorem nativeQFragment_rename_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {
     hok.defs (fun i hi u huu => hclass u (hu i hi u huu)) (fun _ _ => rfl)).1 hseq
   obtain ⟨hseg, hlt⟩ := qMemFragmentB_sound hfrag
   have hstar := Driver.seqRun_fall_star hblock (by simpa using hseg) (by simpa using hlt) hseq'
-  refine ⟨ρ', w', by simpa using hstar, ?_, hmem⟩
-  rcases hres with hr | ⟨hlen, hvals⟩
-  · exact Or.inl hr
-  · refine Or.inr ⟨hlen, fun j rs v h1 h2 => ?_⟩
-    obtain ⟨d, cls, hrs, hh, hv⟩ := hvals j rs v h1 h2
-    refine ⟨d, cls, hrs, hh, ?_⟩
-    change VHolds v (ρ' (gn d))
-    rw [← hag d (hclass d hh)]
-    exact hv
+  refine ⟨ρ', w', by simpa using hstar, ?_, ?_, hmem⟩
+  · intro x v hx
+    have hsx : (fr.regs x).isSome := by simp [hx]
+    have hxD : ¬ D x := by
+      intro hh
+      exact hno x hsx (by rw [htemp x hh.1]; exact hh)
+    have he := Driver.seqRun_fall_frame (n := x)
+      (fun i hi hdef => hxD (hok.defs i hi x hdef)) hseq
+    change VHolds v (ρ' (gn x))
+    rw [← hag x (.inr (hno x hsx)), he]
+    exact hv x v hx
+  · rcases hres with hr | ⟨hlen, hvals⟩
+    · exact Or.inl hr
+    · refine Or.inr ⟨hlen, fun j rs v h1 h2 => ?_⟩
+      obtain ⟨d, cls, hrs, hh, hv⟩ := hvals j rs v h1 h2
+      refine ⟨d, cls, hrs, hh, ?_⟩
+      change VHolds v (ρ' (gn d))
+      rw [← hag d (hclass d hh)]
+      exact hv
+
+/-- Publish statement results through the driver's post-statement alias map. -/
+theorem nativeResultFrame_held {fr fr' : Clif.Frame} {ρ : Nat → CV} {gn gn' : Nat → Nat}
+    {st : LState} {results : List Nat} {rss : List (List Reg)} {vals : List Clif.Val}
+    (hold : ValsHeld fr (ρ ∘ gn)) (hres : results = [] ∨ ResultsHeld st.nextVreg fr rss vals (ρ ∘ gn))
+    (hset : fr.regs.setMany results vals = some fr'.regs) (hnd : results.Nodup)
+    (hkeep : ∀ d, d ∉ results → gn' d = gn d)
+    (halias : ∀ (i d n : Nat) (c : RegClass),
+      results[i]? = some d → rss[i]? = some [Reg.vreg n c] → gn' d = gn n) :
+    ValsHeld fr' (ρ ∘ gn') := by
+  intro d v hv
+  by_cases hd : d ∈ results
+  · obtain ⟨i, a, hi, ha, he⟩ := Driver.setMany_mem hset hnd d hd
+    rw [hv] at he
+    cases he
+    rcases hres with hn | ⟨hlen, hh⟩
+    · simp [hn] at hd
+    have hlt : i < rss.length := hlen.symm ▸ (List.getElem?_eq_some_iff.mp ha).1
+    have hr := List.getElem?_eq_getElem hlt
+    obtain ⟨n, c, hr', _, hn⟩ := hh i _ _ hr ha
+    change VHolds v (ρ (gn' d))
+    rw [halias i d n c hi (hr.trans (congrArg some hr'))]
+    exact hn
+  · have he := Driver.setMany_other hset hd
+    rw [hv] at he
+    change VHolds v (ρ (gn' d))
+    rw [hkeep d hd]
+    exact hold d v he.symm
 
 end E2E
