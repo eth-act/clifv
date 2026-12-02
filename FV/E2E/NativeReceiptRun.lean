@@ -55,7 +55,7 @@ theorem NativeRunTrace.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : 
     {syms : String → Option Nat} {body : NativeCheckedBody f}
     (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
-    (hready : nativeBodyReadyB body = true) (htypes : nativeBodyTypesB body = true)
+    (hready : nativeBodyReadyB body = true) (htypes : nativeBodyDefsB body = true)
     (hbounds : nativeBodyBoundsB body = true)
     (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
     {bi entry : Nat} {s final : Clif.State} {vals shadow : List Clif.Val} {cm : Clif.Mem}
@@ -142,7 +142,7 @@ theorem NativeRunTrace.refines_entry {F Rd : BitVec 64 → Prop} {fn : FnCtx} {b
     (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
     (hM : MemRefines F fn.slotBase syms base) (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
-    (hready : nativeBodyReadyB body = true) (htypes : nativeBodyTypesB body = true)
+    (hready : nativeBodyReadyB body = true) (htypes : nativeBodyDefsB body = true)
     (hbounds : nativeBodyBoundsB body = true)
     (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
     {name : String} {args vals shadow : List Clif.Val} {cm cm' resultMem : Clif.Mem}

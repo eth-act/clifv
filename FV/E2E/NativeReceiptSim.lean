@@ -661,6 +661,26 @@ theorem NativeSourceStep.frameTyped {f : Clif.Function} {body : NativeCheckedBod
     exact Option.some.inj ((of_decide_eq_true hh).symm.trans ht)
   · exact h.dfg.2 x ty v ht ((Driver.setMany_other hset hx).symm.trans hv)
 
+/-- Validate a receipt's definition ownership and reject self-referential
+result writes using the original instruction operands. -/
+def nativeWriteOriginB (ctx : Ctx) (r : LowerStmtReceipt) : Bool :=
+  (ctx.insts[r.inst]?).any fun info =>
+    (info.clif).any fun inst =>
+      info.results.all (fun x => decide (ctx.defInst? x = some r.inst)) &&
+      (Driver.instArgs inst).all (fun x => !info.results.contains x)
+
+theorem NativeCheckedBody.writeOrigin {f : Clif.Function} (body : NativeCheckedBody f)
+    {i bi : Nat} {stmt : Clif.Stmt} {r : LowerStmtReceipt}
+    (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, stmt))
+    (hr : body.state.receipts[i]? = some r)
+    (h : nativeWriteOriginB body.ctx r = true) :
+    (∀ x ∈ stmt.results, body.ctx.defInst? x = some r.inst) ∧
+    (∀ y ∈ Driver.instArgs stmt.inst, y ∉ stmt.results) := by
+  obtain ⟨row, info, _, hrow, _, hi, hinst, hres, _, _, _⟩ := body.statement hs
+  rw [hr] at hrow
+  cases hrow
+  simpa [nativeWriteOriginB, hi, hinst, hres, List.contains_iff_mem] using h
+
 /-- The write set may not invalidate an inherited pure definition. -/
 def NativeDFGStep (ctx : Ctx) (r : LowerStmtReceipt) (fr : Clif.Frame) (stmt : Clif.Stmt) : Prop :=
   (∀ x ∈ stmt.results, ctx.defInst? x = some r.inst) ∧
@@ -718,19 +738,23 @@ theorem NativeSourceStep.dfg_next {f : Clif.Function} {body : NativeCheckedBody 
       rfl rfl cm _ (fun y hy =>
         Driver.setMany_other hset (hstable x d old cl v hx hxv hd hdi hcl hp y hy))
 
-def nativeBodyTypesB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
-  body.state.receipts.all (nativeResultTypesB body.ctx)
+def nativeBodyDefsB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  body.state.receipts.all fun r => nativeResultTypesB body.ctx r && nativeWriteOriginB body.ctx r
 
-theorem nativeBodyTypesB_sound {f : Clif.Function} {body : NativeCheckedBody f}
-    (h : nativeBodyTypesB body = true) {i : Nat} {r : LowerStmtReceipt}
-    (hr : body.state.receipts[i]? = some r) : nativeResultTypesB body.ctx r = true :=
-  Array.all_eq_true_iff_forall_mem.mp h r (Array.mem_of_getElem? hr)
+theorem nativeBodyDefsB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeBodyDefsB body = true) {i : Nat} {r : LowerStmtReceipt}
+    (hr : body.state.receipts[i]? = some r) :
+    nativeResultTypesB body.ctx r = true ∧ nativeWriteOriginB body.ctx r = true := by
+  have hc := Array.all_eq_true_iff_forall_mem.mp h r (Array.mem_of_getElem? hr)
+  simpa only [Bool.and_eq_true] using hc
 
 def NativeBlockDFG {f : Clif.Function} (body : NativeCheckedBody f) (bi n : Nat)
     (s : Nat → Clif.State) : Prop :=
-  ∀ j < n, ∀ r stmt, body.state.receipts[nativeBlockStart f bi + j]? = some r →
-    (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
-    NativeDFGStep body.ctx r (s j).frame stmt
+  ∀ j < n, ∀ stmt, (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+    ∀ x d info cl v, x ∉ stmt.results → (s j).frame.regs x = some v →
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info →
+      info.clif = some cl → pureInst cl = true →
+      ∀ y ∈ Driver.instArgs cl, y ∉ stmt.results
 
 /-- Recover per-statement receipt witnesses from an actual successful CLIF
 trace, carrying DFG consistency forward from block entry. -/
@@ -740,7 +764,7 @@ theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeChecked
     (hb : f.blocks[bi]? = some b) (hready : nativeBodyReadyB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = body.ctx.func)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (hctx : nativeQCtxCheck f body.ctx = true) (htypes : nativeBodyTypesB body = true)
+    (hctx : nativeQCtxCheck f body.ctx = true) (htypes : nativeBodyDefsB body = true)
     (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem) :
     ∃ r : Nat → LowerStmtReceipt,
@@ -778,9 +802,11 @@ theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeChecked
         hcur.transition hready (hr j hj)
       have hrest : rest = b.body.drop (j + 1) := (List.cons.inj
         (hremaining.symm.trans (hdrop.trans (List.drop_eq_getElem_cons hj)))).2
+      obtain ⟨hty, hwrites⟩ := nativeBodyDefsB_sound htypes (hr j hj)
       exact ⟨by rw [hnext]; exact hrest, by rw [hnext]; exact hfunc, hsame.trans halloc,
-        hcur.dfg_next hready (hr j hj) hctx (nativeBodyTypesB_sound htypes (hr j hj))
-          (fun stmt hs => hssa j hj (r j) stmt (hr j hj) hs)⟩
+        hcur.dfg_next hready (hr j hj) hctx hty (fun stmt hs =>
+          ⟨(body.writeOrigin hs (hr j hj) hwrites).1,
+            (body.writeOrigin hs (hr j hj) hwrites).2, hssa j hj stmt hs⟩)⟩
   refine ⟨r, hr, ?_, (frames _ (Nat.le_refl _)).2.2.2⟩
   intro j hj
   obtain ⟨hdrop, hfunc, halloc, hcons⟩ := frames j (by omega)
@@ -1014,7 +1040,7 @@ theorem NativeCheckedBody.checked_prefix {F Rd : BitVec 64 → Prop}
     (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (htypes : nativeBodyTypesB body = true)
+    (htypes : nativeBodyDefsB body = true)
     (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
     (hbound : 0 < b.body.length → ∀ r,
@@ -1061,7 +1087,7 @@ theorem NativeCheckedBody.checked_return {F Rd : BitVec 64 → Prop}
     (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (htypes : nativeBodyTypesB body = true)
+    (htypes : nativeBodyDefsB body = true)
     (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
     (hbound : 0 < b.body.length → ∀ r,

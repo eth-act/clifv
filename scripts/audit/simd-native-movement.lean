@@ -103,3 +103,4 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeRunTrace.refines
 #print axioms E2E.NativeRunTrace.source_returns
 #print axioms E2E.NativeRunTrace.refines_entry
+#print axioms E2E.NativeCheckedBody.writeOrigin

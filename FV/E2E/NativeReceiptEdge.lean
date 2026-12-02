@@ -1013,7 +1013,7 @@ theorem NativeCheckedBody.checked_next {F Rd : BitVec 64 → Prop}
     (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
     (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
     (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
-    (htypes : nativeBodyTypesB body = true)
+    (htypes : nativeBodyDefsB body = true)
     (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
     (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
     (hbound : 0 < b.body.length → ∀ r, body.state.receipts[nativeBlockStart f bi]? = some r →
