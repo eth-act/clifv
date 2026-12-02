@@ -75,6 +75,23 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "rejected actual vector jump aliases")
   if E2E.nativeEdgeAliasesB #[some 1, some 2, none] 4 target then
     throw (IO.userError "accepted an alias chain capturing a destination parameter")
+  let cf ← checked ((Front.Raw.parseFunction [
+    "function %qbranch(i32, i8x16, i8x16) -> i8x16 {",
+    "block0(v0: i32, v1: i8x16, v2: i8x16):", "brif v0, block1(v1), block1(v2)",
+    "block1(v3: i8x16):", "return v3", "}"]).mapError reprStr)
+  let branched ← checked (E2E.lowerNativeCheckedBody cf)
+  let [branch, join] := cf.blocks | throw (IO.userError "missing source conditional blocks")
+  let Clif.Terminator.brif _ yes no := branch.term | throw (IO.userError "missing source brif")
+  let some ei := Backend.Proof.succOf branched.vcode 0 0
+    | throw (IO.userError "missing true edge")
+  let some ej := Backend.Proof.succOf branched.vcode 0 1
+    | throw (IO.userError "missing false edge")
+  let g := lowerFunction.resolve branched.state.alias (branched.state.alias.size + 1)
+  let checkEdge := E2E.nativeSplitEdgeB branched.ctx branched.vcode g
+  unless checkEdge yes join 0 0 ei 1 && checkEdge no join 0 1 ej 1 do
+    throw (IO.userError "rejected actual vector conditional edges")
+  if checkEdge no join 0 0 ei 1 || checkEdge yes join 0 1 ej 1 then
+    throw (IO.userError "accepted swapped vector conditional arguments")
   let f ← checked ((Front.Raw.parseFunction [
     "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",
     "block0(v0: i64, v1: i8x16, v2: i8x16, v3: i64):", "v4 = select v0, v1, v2", "return v4", "}"]).mapError reprStr)

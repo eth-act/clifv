@@ -66,3 +66,5 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.nativeJump_step
 #print axioms E2E.nativeEdge_enterHeld
 #print axioms E2E.nativeJump_enter
+#print axioms E2E.nativeSplitEdge_sound
+#print axioms E2E.nativeBrif_split_step

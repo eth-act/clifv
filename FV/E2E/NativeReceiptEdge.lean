@@ -233,4 +233,85 @@ theorem nativeJump_enter {W : Type} {sem : ISem CV W} {f : Clif.Function} {ctx :
     exact ⟨_, nativeJump_step hb ht hs hv hvt h hreg ρ w hsem,
       nativeEdge_enterHeld he htgt hnd halias hp hh, rfl, by simp [hframe]⟩
 
+/-- A conditional branch's split edge must be a parameterless jump block.
+The first hop carries no values; the second performs the source parallel copy. -/
+def nativeSplitEdgeB (ctx : Ctx) (vc : VCode) (g : Reg → Reg) (call : Clif.BlockCall)
+    (target : Clif.Block) (bi arm ei ti : Nat) : Bool :=
+  match vc.blocks[bi]?, vc.blocks[ei]?, vc.blocks[ti]? with
+  | some src, some edge, some dest =>
+    match edge.insts[0]? with
+    | some (MInst.jump _) =>
+      decide (succOf vc bi arm = some ei) && decide (succOf vc ei 0 = some ti) &&
+        decide (src.branchArgs = #[]) && decide (edge.params = #[]) &&
+        decide (edge.insts.size = 1) && nativeEdgePinsB ctx g call target edge dest
+    | _ => false
+  | _, _, _ => false
+
+theorem nativeSplitEdge_sound {V W : Type} {sem : ISem V W} {ctx : Ctx} {vc : VCode}
+    {a : Array (Option Nat)} {fuel : Nat} {call : Clif.BlockCall} {target : Clif.Block}
+    {bi arm ei ti : Nat} {src edge dest : VBlock}
+    (hb : vc.blocks[bi]? = some src) (he : vc.blocks[ei]? = some edge)
+    (hd : vc.blocks[ti]? = some dest)
+    (hc : nativeSplitEdgeB ctx vc (lowerFunction.resolve a fuel) call target bi arm ei ti = true)
+    (hreg : ∀ x r, ctx.valueReg? x = some r → ∃ c, r = .vreg x c)
+    (ρ : Nat → V) (w : W)
+    (hsem : ∀ label, sem (.jump label) [] w = some ([], w, .goto 0)) :
+    succOf vc bi arm = some ei ∧ edgeEnv vc bi ei ρ = some ρ ∧
+      VStep vc sem (.run ⟨ei, 0, ρ, w⟩)
+        (.run ⟨ti, 0, parCopyEnv ρ (target.params.map Prod.fst)
+          (call.args.map (nativeResolvedNum a fuel)), w⟩) := by
+  simp only [nativeSplitEdgeB, hb, he, hd] at hc
+  split at hc
+  · rename_i label hj
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    obtain ⟨⟨⟨⟨⟨hs, ht⟩, hargs⟩, hparams⟩, hlen⟩, hp⟩ := hc
+    refine ⟨hs, ?_, nativeEdge_step he hd hp hreg hj (by simpa using hlen.symm)
+      ht ρ w (hsem label)⟩
+    simp [edgeEnv, hb, he, hargs, hparams, parCopyEnv, Except.toOption]
+    rfl
+  · contradiction
+
+/-- Once the branch operation selects the CLIF arm, the two checked VCode
+hops reproduce that source block entry. -/
+theorem nativeBrif_split_step {W : Type} {sem : ISem CV W} {ctx : Ctx} {vc : VCode}
+    {a : Array (Option Nat)} {fuel : Nat} {target : Clif.Block}
+    {bi ei ti k : Nat} {src edge dest : VBlock}
+    {yes no : Clif.BlockCall} {cond : Nat} {v : Clif.Val}
+    {env : Clif.Env} {p : Clif.Program} {s s' : Clif.State}
+    {mi : MInst} {ops : Array Operand} {uses : List CV} {ρ : Nat → CV} {w : W}
+    (hb : vc.blocks[bi]? = some src) (he : vc.blocks[ei]? = some edge)
+    (hd : vc.blocks[ti]? = some dest)
+    (hbody : s.frame.body = []) (hterm : s.frame.term = .brif cond yes no)
+    (hcond : s.frame.get cond = .ok v) (hstep : Clif.step env p s = .next s')
+    (hi : src.insts[k]? = some mi) (hl : k + 1 = src.insts.size)
+    (hops : mi.operands = .ok ops) (hu : (ops.toList.filter Operand.isUse).map (ρ ·.vreg) = uses)
+    (hm : sem mi uses w = some ([], w, .goto (if Clif.Sem.truthy v.bits then 0 else 1)))
+    (hdefs : ops.toList.filter Operand.isDef = [])
+    (hjump : ∀ label, sem (.jump label) [] w = some ([], w, .goto 0))
+    (hc : nativeSplitEdgeB ctx vc (lowerFunction.resolve a fuel)
+      (if Clif.Sem.truthy v.bits then yes else no) target bi
+      (if Clif.Sem.truthy v.bits then 0 else 1) ei ti = true)
+    (htgt : s.frame.func.block? (if Clif.Sem.truthy v.bits then yes else no).block = some target)
+    (ha : nativeEdgeAliasesB a fuel target = true)
+    (hreg : ∀ x r, ctx.valueReg? x = some r → ∃ c, r = .vreg x c)
+    (hh : ValsHeld s.frame (ρ ∘ nativeResolvedNum a fuel)) :
+    ∃ ρ', Star (VStep vc sem) (.run ⟨bi, k, ρ, w⟩) (.run ⟨ti, 0, ρ', w⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ nativeResolvedNum a fuel) ∧
+      s'.mem = s.mem ∧ s'.frame.slots = s.frame.slots := by
+  obtain ⟨hnd, halias, hp⟩ := nativeEdgeAliasesB_sound ha
+  obtain ⟨hs, henv, htail⟩ := nativeSplitEdge_sound hb he hd hc hreg ρ w hjump
+  have hhead : VStep vc sem (.run ⟨bi, k, ρ, w⟩) (.run ⟨ei, 0, ρ, w⟩) :=
+    VStep.step hb hi hops (hu.symm ▸ hm) (by simp [hdefs])
+      (.goto hl hs (by simpa [hdefs, writeV] using henv))
+  simp only [Clif.step, hbody, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes_ok] at hstep
+  cases hent : Clif.enterBlock s.frame (if Clif.Sem.truthy v.bits then yes else no) with
+  | trap code => simp [hent, Clif.StepResult.ofRes] at hstep
+  | stuck msg => simp [hent, Clif.StepResult.ofRes] at hstep
+  | ok fr' =>
+    simp only [hent, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hstep
+    subst s'
+    obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
+    exact ⟨_, (Star.single hhead).trans (Star.single htail),
+      nativeEdge_enterHeld hent htgt hnd halias hp hh, rfl, by simp [hframe]⟩
+
 end E2E
