@@ -136,6 +136,7 @@ theorem buildCtx_model {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × N
     rename_i vt hvt
     obtain ⟨evt, hpar⟩ := forIn_foldC _ parStepM (fun q _ => valTyOk q.2 = true) (by
       intro q a r h
+      simp only [Bool.false_eq_true, ite_false] at h
       split at h
       · split at h
         · cases h
@@ -173,6 +174,7 @@ theorem buildCtx_model {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × N
           rename_i w hw
           obtain ⟨ew, hw⟩ := hres _ _ _ _ _ (by
             intro p a r h
+            simp only [Bool.false_eq_true, ite_false] at h
             split at h
             · split at h
               · cases h
