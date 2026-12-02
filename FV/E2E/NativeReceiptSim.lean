@@ -531,18 +531,18 @@ structure NativeSourceStep {f : Clif.Function} (body : NativeCheckedBody f)
 
 /-- A checked non-call statement changes only the register file, remaining
 body, and memory. This exposes the source transition without re-running it. -/
-theorem NativeTraceStep.transition {f : Clif.Function} {body : NativeCheckedBody f}
+theorem NativeTraceStep.transition_of_noncall {f : Clif.Function} {body : NativeCheckedBody f}
     {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
     {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
-    (h : NativeTraceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
-    (hr : body.state.receipts[i]? = some r) :
+    (h : NativeTraceStep body Rd env p i bi r s t)
+    (hnoncall : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      nativeNonCallB stmt.inst = true) :
     ∃ stmt rest vals regs mem, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) ∧
       s.frame.body = stmt :: rest ∧ s.frame.regs.setMany stmt.results vals = some regs ∧
       t = { s with frame := { s.frame with regs, body := rest }, mem } ∧
       t.mem.allocs = s.mem.allocs ∧ Clif.evalInst s.frame s.mem stmt.inst = .ok (vals, mem) := by
   obtain ⟨stmt, rest, hs, hb⟩ := h.source
-  obtain ⟨_, _, _, hnc, _, _, _⟩ :=
-    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+  have hnc := hnoncall stmt hs
   have hcall : ∀ fn args, stmt.inst ≠ .call fn args := by
     intro fn args he
     simp [he, nativeNonCallB] at hnc
@@ -562,6 +562,18 @@ theorem NativeTraceStep.transition {f : Clif.Function} {body : NativeCheckedBody
       cases hstep
       exact ⟨stmt, rest, vals, regs, cm, hs, hb, hset, rfl, evalInst_allocs he, he⟩
     · cases hstep
+
+theorem NativeTraceStep.transition {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
+    (h : NativeTraceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (hr : body.state.receipts[i]? = some r) :
+    ∃ stmt rest vals regs mem, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) ∧
+      s.frame.body = stmt :: rest ∧ s.frame.regs.setMany stmt.results vals = some regs ∧
+      t = { s with frame := { s.frame with regs, body := rest }, mem } ∧
+      t.mem.allocs = s.mem.allocs ∧ Clif.evalInst s.frame s.mem stmt.inst = .ok (vals, mem) :=
+  h.transition_of_noncall fun _ hs =>
+    (nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)).2.2.2.1
 
 abbrev NativeSourceStep.transition {f : Clif.Function} {body : NativeCheckedBody f}
     {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
@@ -1015,7 +1027,9 @@ theorem NativeCheckedBody.projected_stmt_step {F Rd : BitVec 64 → Prop} {fn : 
     (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
     {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State} {A B : List Clif.ValueId}
-    (h : NativeTraceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (h : NativeTraceStep body Rd env p i bi r s t)
+    (hready : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      nativeStatementReadyB body stmt r = true)
     (hr : body.state.receipts[i]? = some r)
     (hflow : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
       (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A) ∧ (∀ x ∈ B, x ∈ A ∨ x ∈ stmt.results))
@@ -1028,9 +1042,10 @@ theorem NativeCheckedBody.projected_stmt_step {F Rd : BitVec 64 → Prop} {fn : 
       (.run ⟨bi, r.offset + r.after.emitted.size, ρ', w'⟩) ∧
       ValsHeld (Driver.restrict t.frame B) (ρ' ∘ gn) ∧ MR t.frame.slots t.mem w' := by
   intro gn hheld hno
-  obtain ⟨stmt, rest, vals, full, cm', hs, _, hset, ht, _, he⟩ := h.transition hready hr
+  obtain ⟨stmt, rest, vals, full, cm', hs, _, hset, ht, _, he⟩ :=
+    h.transition_of_noncall fun stmt hs => (nativeStatementReadyB_sound (hready stmt hs)).2.2.2.1
   obtain ⟨hbelow, htemp, hempty, hnc, hnd, hscope, hrun⟩ :=
-    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+    nativeStatementReadyB_sound (hready stmt hs)
   obtain ⟨he', tracked, hset', hregs⟩ :=
     nativeEval_project he hset (hflow stmt hs).1 hnd (hflow stmt hs).2
   have hio : instOutcome env p (Driver.restrict s.frame A) s.mem stmt.inst =
@@ -1081,7 +1096,8 @@ theorem NativeCheckedBody.projected_stmt_sequence {F Rd : BitVec 64 → Prop} {f
     (fun st file world => ValsHeld st.frame (file ∘ gn) ∧ MR st.frame.slots st.mem world)
     ?_ ρ w ⟨hheld, hm⟩
   intro j hj file world ⟨held, mem⟩
-  exact body.projected_stmt_step hbase hdsem hMR hctx hMRo (htrace j hj) hready (hr j hj)
+  exact body.projected_stmt_step hbase hdsem hMR hctx hMRo (htrace j hj)
+    (fun _ hs => nativeBodyReadyB_sound hready hs (hr j hj)) (hr j hj)
     (hflow j hj) (hdfg j hj) mem held (hno j hj)
 
 /-- Recover receipt positions and the final frame shape from original
