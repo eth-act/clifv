@@ -525,6 +525,39 @@ def nativeArgStores (rows : List ((ArgLoc × Reg) × Nat)) : List MInst :=
       if bytes = 16 then some (.store .fpuStore128 r (.spOffset off) trustedFlags)
       else some (stackArgStore r bytes (.spOffset off))
 
+/-- A generated outgoing Q store writes a 16-byte slot in the same layout
+that is checked by `slotsOk`. Register operands do not contribute slots. -/
+theorem nativeArgStores_q_slot {locs : List ArgLoc} {regs : List Reg} {bytes : List Nat}
+    {r : Reg} {off : Nat}
+    (h : .store .fpuStore128 r (.spOffset off) trustedFlags ∈ nativeArgStores ((locs.zip regs).zip bytes)) :
+    (off, 16) ∈ stackSlots locs bytes := by
+  obtain ⟨⟨⟨loc, src⟩, width⟩, hm, hstore⟩ := List.mem_filterMap.mp h
+  cases loc with
+  | reg p => cases hstore
+  | stack dst =>
+    change (if width = 16 then some (.store .fpuStore128 src (.spOffset dst) trustedFlags)
+      else some (stackArgStore src width (.spOffset dst))) = _ at hstore
+    by_cases he : width = 16
+    · subst width
+      have hoff : dst = off := by
+        simp only [ite_true, Option.some.injEq, MInst.store.injEq, AMode.spOffset.injEq,
+          and_true, true_and] at hstore
+        omega
+      subst dst
+      obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
+      obtain ⟨hlr, hw⟩ := List.getElem?_zip_eq_some.mp hi
+      have hl := (List.getElem?_zip_eq_some.mp hlr).1
+      exact List.mem_filterMap.mpr ⟨(.stack off, 16),
+        List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨hl, hw⟩⟩, rfl⟩
+    · simp only [he, ite_false, Option.some.injEq] at hstore
+      unfold stackArgStore at hstore
+      split at hstore
+      · cases hstore
+      · simp only [MInst.store.injEq] at hstore
+        have hb := hstore.1
+        unfold storeOpOfBytes at hb
+        split at hb <;> cases hb
+
 private theorem foldl_nativeArgStores : ∀ (rows : List ((ArgLoc × Reg) × Nat))
     (acc : Array (Reg × Reg)) (st : LState),
     rows.foldl (fun (a, s) ((loc, r), bytes) => match loc with
