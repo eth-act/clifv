@@ -6,6 +6,7 @@ import FV.Backend.Proof.NativeQContext
 import FV.Backend.Proof.IselCmpRun
 import FV.Backend.Proof.LowerContract
 import FV.Backend.Proof.PairsC
+import FV.Backend.Proof.IselCtlCallF
 
 namespace E2E
 
@@ -444,6 +445,37 @@ theorem nativeArgStores_run_layout {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {ba
   refine ⟨w', ?_, hm', hs, hbytes⟩
   rw [zip3_map, nativeArgStores_map]
   exact hr
+
+/-- Execute the checked outgoing store prefix and the mixed-class direct
+call as one fragment. The call contract sees the actual post-store world
+and its exact outgoing stack image, not an independently chosen world. -/
+theorem nativeDirectCall_seqRun {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR)
+    (cls : Nat → RegClass) (ρ : Nat → CV) (locs : List ArgLoc) (args bytes : List Nat)
+    (hlen : locs.length = args.length) (hl : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hform : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    {name : String} {L : List (Nat × RegClass × Reg)} {D : List (Reg × Nat × RegClass)}
+    {sl : List (Clif.SlotId × Nat)} {cm cm' : Clif.Mem} {w : Arm.ArmState} {vals : List Clif.Val}
+    (hm : MR sl cm w) (hvals : vals.length = D.length)
+    (hcall : ∀ mid, MR sl cm mid → spOf mid = spOf w →
+      (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+        Arm.read_mem_bytes e.2.2 (spOf w + BitVec.ofNat 64 e.1) mid =
+          (ρ e.2.1).setWidth (e.2.2 * 8)) →
+      ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym name, argPairsC L, callDefsC D⟩)
+        (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR sl cm' t) :
+    ∃ outs t, seqRun (withQMem F Rd ctx base)
+      (nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes) ++
+        [MInst.call ⟨.sym name, argPairsC L, callDefsC D⟩]) ρ w =
+        some (.fall (writeV ρ ((callDefOpsC D).zip outs)) t) ∧ AllHold vals outs ∧ MR sl cm' t := by
+  obtain ⟨mid, hstores, hmid, hsp, hreads⟩ :=
+    nativeArgStores_run_layout hM hFP hMR hOut cls ρ locs args bytes hlen hl hform hm
+  obtain ⟨outs, t, hs, hhold, ht⟩ := hcall mid hmid hsp hreads
+  exact ⟨outs, t, seqRun_append_fall' _ hstores (seqRun_call_symC hs (hhold.1.symm.trans hvals)),
+    hhold, ht⟩
 
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
