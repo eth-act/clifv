@@ -43,3 +43,4 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.qMemFragment_trap
 #print axioms E2E.nativeQSem_refines
 #print axioms E2E.nativeQSem_driver
+#print axioms E2E.nativeSelectDirect_steps
