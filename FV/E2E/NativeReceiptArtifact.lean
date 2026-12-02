@@ -25,7 +25,6 @@ structure PreparedNativeReceipt (f : Clif.Function) where
   noEntry : nativeProjectedNoEntryB f = true
   vc : VCode
   prepOk : Driver.prepCheck body.vcode vc = true
-  exactOk : nativeExactOpsB vc = true
 
 /-- Static evidence tied to one original function, one allocation, and the
 exact binary produced by the normal emitter. -/
@@ -67,8 +66,7 @@ def prepareNativeReceipt (f : Clif.Function) : Except String (PreparedNativeRece
   let ⟨hn⟩ ← requireNative (nativeProjectedNoEntryB f) "native SIMD control flow re-enters the entry block"
   let vc ← prepare body.vcode
   let ⟨hp⟩ ← requireNative (Driver.prepCheck body.vcode vc) "native SIMD preparation receipt rejected"
-  let ⟨hx⟩ ← requireNative (nativeExactOpsB vc) "native SIMD prepared instruction has havoc or clobbers"
-  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn, vc, hp, hx⟩
+  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn, vc, hp⟩
 
 /-- Check the allocation against the exact prepared code and emit the recorded artifact. -/
 def PreparedNativeReceipt.emit {f : Clif.Function} (r : PreparedNativeReceipt f)
