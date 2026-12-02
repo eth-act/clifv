@@ -120,3 +120,5 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeCheckedBody.trace_shape
 #print axioms E2E.NativeCheckedBody.projected_prefix
 #print axioms E2E.NativeProjectedRun.refines
+#print axioms E2E.NativeProjectedRun.source_returns
+#print axioms E2E.NativeProjectedRun.refines_entry
