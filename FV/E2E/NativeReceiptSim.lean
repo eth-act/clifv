@@ -502,6 +502,59 @@ theorem nativeBodyBoundsB_sequence {f : Clif.Function} {body : NativeCheckedBody
   exact nativeBodyBoundsB_sound h (hr j hj') (by simpa only [Nat.add_assoc] using hr (j + 1) hj)
     ((hb j hj').trans (hb (j + 1) hj).symm)
 
+/-- Check that the indicated receipt slice starts after ABI setup and ends
+at the last VCode instruction, including blocks with no statements. -/
+def nativeBlockLayoutB {f : Clif.Function} (body : NativeCheckedBody f)
+    (bi start entry : Nat) : Bool :=
+  match f.blocks[bi]?, body.vcode.blocks[bi]? with
+  | some b, some vb =>
+    let rs := body.state.receipts
+    let n := b.body.length
+    let final := vb.insts.size - 1
+    (List.range n).all (fun j => (rs[start + j]?).any (fun r => r.block == bi)) &&
+      if n = 0 then entry == final
+      else
+        (rs[start]?).any (fun r => r.offset == entry) &&
+        (rs[start + (n - 1)]?).any (fun r => r.offset + r.after.emitted.size == final)
+  | _, _ => false
+
+theorem nativeBlockLayoutB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    {bi start entry : Nat} {b : Clif.Block} {vb : VBlock}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (h : nativeBlockLayoutB body bi start entry = true) :
+    let n := b.body.length
+    ∃ r : Nat → LowerStmtReceipt,
+      (∀ j < n, body.state.receipts[start + j]? = some (r j)) ∧
+      (∀ j < n, (r j).block = bi) ∧
+      (0 < n → (r 0).offset = entry) ∧
+      (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
+        vb.insts.size - 1 := by
+  simp only [nativeBlockLayoutB, hb, hv, Bool.and_eq_true] at h
+  have hr : ∀ j < b.body.length, ∃ r, body.state.receipts[start + j]? = some r ∧ r.block = bi := by
+    intro j hj
+    have hp := List.all_eq_true.mp h.1 j (List.mem_range.mpr hj)
+    cases he : body.state.receipts[start + j]? with
+    | none => simp [he] at hp
+    | some r => exact ⟨r, rfl, by simpa [he] using hp⟩
+  classical
+  let r := fun j => if hj : j < b.body.length then (hr j hj).choose
+    else ⟨0, 0, 0, body.state.st, body.state.st, [], []⟩
+  have hrow : ∀ j (hj : j < b.body.length), body.state.receipts[start + j]? = some (r j) ∧
+      (r j).block = bi := fun j hj => by simpa [r, hj] using (hr j hj).choose_spec
+  refine ⟨r, fun j hj => (hrow j hj).1, fun j hj => (hrow j hj).2, ?_, ?_⟩
+  · intro hn
+    have hz : body.state.receipts[start]? = some (r 0) := by simpa using (hrow 0 hn).1
+    have hend := h.2
+    simp only [ite_eq_right (Nat.ne_of_gt hn), Bool.and_eq_true, hz, Option.any, beq_iff_eq] at hend
+    exact hend.1
+  · by_cases hn : b.body.length = 0
+    · simpa [hn] using h.2
+    · have hl := (hrow (b.body.length - 1) (by omega)).1
+      have hend := h.2
+      simp only [ite_eq_right hn, Bool.and_eq_true, hl, Option.any, beq_iff_eq]
+        at hend ⊢
+      exact hend.2
+
 /-- Follow a successful CLIF statement prefix to the final receipt boundary,
 without imposing any condition on the block terminator. -/
 theorem NativeCheckedBody.source_prefix {F Rd : BitVec 64 → Prop}

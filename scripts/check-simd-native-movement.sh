@@ -49,6 +49,10 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "missing native statement receipts")
   unless E2E.nativeBodyReadyB body && E2E.nativeBodyBoundsB body do
     throw (IO.userError "rejected actual load/select/bitcast receipts")
+  unless E2E.nativeBlockLayoutB body 0 0 load.offset do
+    throw (IO.userError "rejected actual native receipt layout")
+  if E2E.nativeBlockLayoutB body 0 0 (load.offset + 1) then
+    throw (IO.userError "accepted a statement entry shifted past the first receipt")
   let some (_, loadStmt) := (Backend.Proof.Driver.nativeSourceStmts rf).head?
     | throw (IO.userError "missing source load")
   if E2E.nativeStatementReadyB body loadStmt { load with trace := 0 :: load.trace } then
