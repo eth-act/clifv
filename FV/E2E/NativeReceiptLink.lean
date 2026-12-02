@@ -72,6 +72,68 @@ theorem nativeDirectCallReceipt_results {ctx : Ctx} {fn : Clif.FnRef}
   rw [hres]
   exact resultsHeld_callC (retRegsC_pins hp).1 (by simpa using hlen) hhold
 
+private theorem nativeCall_valueRegs {f : Clif.Function} {ctx : Ctx}
+    (hctx : CtxInvT f ctx true) :
+    ∀ {args : List Nat} {regs : List Reg}, args.mapM ctx.valueReg? = some regs →
+      regs = args.map fun x => .vreg x (valClassOf ctx x)
+  | [], _, h => by simpa using h.symm
+  | x :: xs, _, h => by
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨r, hr, rs, hrs, rfl⟩ := h
+    rw [hctx.valueReg x r hr, nativeCall_valueRegs hctx hrs]
+    rfl
+
+/-- Apply the native direct-call fragment proof to the exact instructions
+in the pinned selector's checked statement receipt. -/
+theorem nativeDirectCallReceipt_lowerInstOk {F Rd : BitVec 64 → Prop}
+    {ctx : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {syms : String → Option Nat} {f : Clif.Function} {lctx : Ctx}
+    {fn : Clif.FnRef} {args results : List Nat} {r : LowerStmtReceipt}
+    {ext : Clif.ExtFunc} {locs : List ArgLoc} {bytes : List Nat} {area : Nat}
+    (hcheck : nativeDirectCallReceiptB lctx fn args r = true) (hctx : nativeQCtxCheck f lctx = true)
+    (he : lctx.func.extern? fn = some ext)
+    (hl : sigArgLocsWithQMem true ext.sig = .ok (locs, area))
+    (hb : ext.sig.params.mapM nativeQArgBytes = .ok bytes)
+    (hempty : r.before.emitted = #[])
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR)
+    (letcls : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (valClassOf lctx e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (valClassOf lctx e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    (hcall : ∀ pins, retRegsC (ext.sig.returns.map retClass) 0 0 = some pins →
+      let L := liftC (valClassOf lctx) (regPairsOf ((locs.zip args).zip bytes))
+      let D := outDefsC r.before.nextVreg pins (ext.sig.returns.map retClass)
+      ∀ fr cm ρ vals cm', fr.func = lctx.func → ValsHeld fr ρ → DFGCons lctx fr →
+        instOutcome env p fr cm (.call fn args) = .ok (vals, cm') →
+        vals.length = ext.sig.returns.length ∧ ∀ mid, MR fr.slots cm mid →
+          (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+            Arm.read_mem_bytes e.2.2 (spOf mid + BitVec.ofNat 64 e.1) mid =
+              (ρ e.2.1).setWidth (e.2.2 * 8)) →
+          ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym ext.name, argPairsC L, callDefsC D⟩)
+            (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR fr.slots cm' t) :
+    LowerInstOkR Rd (withQMem F Rd ctx base) MR env p lctx (.call fn args) results
+      r.before r.results r.after r.after.emitted.toList := by
+  obtain ⟨e, ls, a, bs, rs, pins, he', hl', hb', hrs, hp, hlen, hres, hfresh, _, hem, _⟩ :=
+    nativeDirectCallReceiptB_sound hcheck
+  rw [he] at he'
+  cases he'
+  obtain ⟨hls, ha⟩ := Prod.mk.inj (Except.ok.inj (hl'.symm.trans hl))
+  have hbs := Except.ok.inj (hb'.symm.trans hb)
+  subst ls a bs
+  dsimp only at hem
+  rw [nativeCall_valueRegs (nativeQCtxCheck_sound hctx) hrs, hempty, Array.empty_append,
+    zip3_map, argRegPairs_mapC,
+    ← zip3_map (fun x => Reg.vreg x (valClassOf lctx x)) locs args bytes] at hem
+  obtain ⟨bs, ls, a, hbs, hls, _, _, _, hslots, _⟩ :=
+    nativeQStackLayoutB_sound (nativeQStackLayoutB_complete hl)
+  obtain ⟨hls', ha'⟩ := Prod.mk.inj (Except.ok.inj (hls.symm.trans hl))
+  have hbs' := Except.ok.inj (hbs.symm.trans hb)
+  subst ls a bs
+  rw [hres, hem, List.toList_toArray]
+  exact nativeDirectCall_lowerInstOk hM hFP hMR hOut (valClassOf lctx) locs args bytes hlen.symm
+    hslots letcls (retRegsC_pins hp).1 (by simpa using hfresh) (by simpa only [List.length_map] using hcall pins hp)
+
 /-- Check that all returns in the prepared code use the same ABI pins.
 Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
 def nativeReturnPinsB (sig : Clif.Signature) (vc : VCode) : Bool :=
