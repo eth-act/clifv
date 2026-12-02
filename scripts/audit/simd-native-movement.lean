@@ -239,3 +239,10 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeQArgsIn_of_call_rows
 #print axioms E2E.stackArgAt_of_slot_bytes
 #print axioms E2E.qStackArg_store_keeps_disjoint
+#print axioms E2E.outgoingSlots_mem_separate
+#print axioms E2E.outgoingSlots_head_separate
+#print axioms E2E.qStackArg_store_suffix_keeps
+#print axioms E2E.qStackArg_checked_suffix_keeps
+#print axioms Backend.Proof.externCtor_native_gen_call_args
+#print axioms Backend.Proof.nativeArgStores_q_slot
+#print axioms E2E.qStackArg_emitted_suffix_keeps
