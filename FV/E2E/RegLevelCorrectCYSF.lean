@@ -65,8 +65,12 @@ theorem realizes_stepCWSFQSelect {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop
     (hT : R.vc.hasTryCall = true →
       CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
     (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
-    (hcov : FormsCoveredQSelect R.ctx R.vc) {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
-    {c c' : MConf CV Arm.ArmState} (hq : QW R s j ps1 T c) (hA : AInv R c) (hP : P s)
+    {s : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    {c c' : MConf CV Arm.ArmState}
+    (hcov : ∀ b k allocs its m w vb i, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+      i.isCtl = true ∨ FormOk R.ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i)
+    (hq : QW R s j ps1 T c) (hA : AInv R c) (hP : P s)
     (hG : MStep R.vc (R.semGS Ok) ckeep R.rf c c')
     (hns : ∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) :
     ∃ n c'', MStep R.vc (R.semGS Ok) ckeep R.rf c c'' ∧ MConf.ShapeEq c'' c' ∧ AInv R c'' ∧
@@ -133,7 +137,7 @@ theorem realizes_stepCWSFQSelect {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop
     obtain ⟨Y, hYF, hOk, hwr⟩ := hguard
     have hYO : (∀ a, Y a) ∨ ∃ w, Ok w Y := .inr ⟨w, hOk⟩
     cases hct : i.isCtl
-    · rcases (hcov b vb k i hvb hi).resolve_left (by simp [hct]) with hfo | hpl | hqsel
+    · rcases (hcov b k allocs its m w vb i rfl hvb hi).resolve_left (by simp [hct]) with hfo | hpl | hqsel
       rotate_right
       · obtain ⟨d, n, m', cond, rfl⟩ := hqsel
         obtain rfl := csem_ctl hct (R.sem_csem hsem)
@@ -337,7 +341,7 @@ theorem realizes_stepCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
       countIn R.CallSt R.step s n = opCalls R.vc c ∧ R.SegLenA j ps1 T c c'' s n ∧
       R.FRFree s n :=
   realizes_stepCWSFQSelect hR Ok hC hT hTls
-    (fun b vb k i hb hi => (hcov b vb k i hb hi).imp_right (Or.imp_right Or.inl))
+    (fun b k _ _ _ _ vb i _ hb hi => (hcov b vb k i hb hi).imp_right (Or.imp_right Or.inl))
     hq hA hP hG hns
 
 /-- **`realizes_allCWS` with the segment's lines** (`RL.FRFree`; `realizesQWA` on
@@ -364,7 +368,8 @@ theorem realizes_allCWSFQSelect {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
       let ⟨n, h1, h2, h3, h4⟩ := realizes_moveNAF (Y := fun _ => True) hR hq hs
       ⟨n, h1, fun i hi => ⟨(h2 i hi).1.1, fun _ => True, fun _ _ => trivial,
         .inl fun _ => trivial, (h2 i hi).2⟩, countIn_zero_of fun i hi => (h2 i hi).1.2, h3, h4⟩)
-    (fun hq hA hns => realizes_stepCWSFQSelect hR Ok hC hT hTls hcov hq hA hP hG hns) hq hG
+    (fun hq hA hns => realizes_stepCWSFQSelect hR Ok hC hT hTls
+      (fun b k _ _ _ _ vb i _ hb hi => hcov b vb k i hb hi) hq hA hP hG hns) hq hG
 
 theorem realizes_allCWSF {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop)
