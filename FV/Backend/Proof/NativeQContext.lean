@@ -153,4 +153,42 @@ theorem nativeQCtxCheck_sound {f : Clif.Function} {ctx : Ctx} (h : nativeQCtxChe
   · exact fun _ _ _ x hi hc ha => (hfields hi hc).2.2.1 x ha
   · exact fun _ _ _ hi hc => (hfields hi hc).2.2.2
 
+/-- A native entry prefix is checked against the function's actual ABI layout.
+Exact block and signature parameter types prevent `zip` from hiding arguments. -/
+def nativeQEntryPrefix (f : Clif.Function) (ctx : Ctx) (rename : Reg → Reg) :
+    Except String (List MInst) := do
+  let some b := f.blocks.head? | throw "native entry block missing"
+  if b.params.map Prod.snd != f.sig.params.map Clif.AbiParam.ty then
+    throw "native entry parameter types disagree with signature"
+  let bytes ← f.sig.params.mapM nativeQArgBytes
+  let (locs, _) ← nativeQParamLocs f.sig bytes
+  let mut pins := #[]
+  let mut loads := #[]
+  for (((v, _), loc), n) in (b.params.zip locs).zip bytes do
+    let some r := ctx.valueReg? v | throw "native entry parameter register missing"
+    match loc with
+    | .reg p => pins := pins.push (rename r, p)
+    | .stack off =>
+      let am := AMode.fpOffset (16 + off)
+      let load := if n == 16 then .load .fpuLoad128 r am trustedFlags else stackArgLoad r n am
+      loads := loads.push (load.mapRegs rename)
+  return .args pins.toList :: loads.toList
+
+/-- Reject a missing or shortened prefix, even when it is an initial segment
+of the ABI-derived sequence. -/
+def nativeQEntryCheck (f : Clif.Function) (ctx : Ctx) (rename : Reg → Reg) (vc : VCode) : Bool :=
+  match nativeQEntryPrefix f ctx rename, vc.blocks[0]? with
+  | .ok p, some b => decide (b.insts.toList.take p.length = p)
+  | _, _ => false
+
+theorem nativeQEntryCheck_sound {f : Clif.Function} {ctx : Ctx} {rename : Reg → Reg} {vc : VCode}
+    (h : nativeQEntryCheck f ctx rename vc = true) :
+    ∃ p b, nativeQEntryPrefix f ctx rename = .ok p ∧
+      vc.blocks[0]? = some b ∧ b.insts.toList.take p.length = p := by
+  unfold nativeQEntryCheck at h
+  split at h
+  · rename_i p b hp hb
+    exact ⟨p, b, hp, hb, of_decide_eq_true h⟩
+  · cases h
+
 end Backend.Proof
