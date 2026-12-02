@@ -364,17 +364,34 @@ theorem execQSelect_emitted_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap
     ha hb hc he oa
     (by omega) (by omega) (by omega)
 
+/-- Branch relaxation cannot rewrite the local displacement or skip in an
+allocated Q select. The emitted slice is unchanged for every far-label map. -/
+theorem qSelect_emission_stable {d n m : Nat} {cond : Cond} {ctx : FnCtx}
+    {ps ps' : PState} {lines : List Line}
+    (he : (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines ctx ps = .ok (lines, ps')) :
+    (∀ far, relaxLines far lines = lines) ∧
+    (∀ ps0, (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines ctx ps0 = .ok (lines, ps0)) := by
+  have heq : (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines ctx ps =
+      .ok ([.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v d) (.v m)), .ins (.b .skip),
+        .ins (.fpuMove128 (.v d) (.v n))], ps) := rfl
+  rw [heq] at he
+  obtain ⟨he, _⟩ := Prod.mk.inj (Except.ok.inj he.symm)
+  subst lines
+  exact ⟨fun _ => rfl, fun _ => rfl⟩
+
 /-- The laid-out slice realizes a checked allocation of the virtual select,
 including word-for-word output, world, and frame preservation. -/
 theorem os_qSelect_emitted {F : BitVec 64 → Prop} {fa : FnAsm} {bin : FnBin}
     {labels : Std.HashMap Lbl Nat} {base : BitVec 64} {j d n m : Nat} {cond : Cond}
     {c : CheckCtx} {wh : String} {ops : Array Operand} {regs : Array Reg} {i' : MInst}
-    {s w w' : Arm.ArmState} {outs : List CV} {ctx : FnCtx} {ps ps' : PState} {lines suffix : List Line}
+    {s w w' : Arm.ArmState} {outs : List CV} {ctx : FnCtx} {ps ps' : PState}
+    {lines suffix : List Line} {far : Lbl → Bool}
     (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
     (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
     (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
     (herr : Arm.r .ERR s = .None) (halign : Arm.CheckSPAlignment s)
-    (hemit : i'.lines ctx ps = .ok (lines, ps')) (hslice : fa.lines.toList.drop j = lines ++ suffix)
+    (hemit : i'.lines ctx ps = .ok (lines, ps'))
+    (hslice : fa.lines.toList.drop j = relaxLines far lines ++ suffix)
     (hops : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).operands = .ok ops)
     (hst : c.checkStatic wh ops (regs.map .reg) [] = .ok ())
     (hasg : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).assign regs = .ok i')
@@ -400,7 +417,8 @@ theorem os_qSelect_emitted {F : BitVec 64 → Prop} {fa : FnAsm} {bin : FnBin}
   have hassign : i' = .vecCSel (.v D) (.v N) (.v M) cond := (Except.ok.inj hasg).symm
   subst i'
   have he := execQSelect_emitted_run h hl hsz hprog hpc herr (by omega : D ≤ 31)
-    (by omega : N ≤ 31) (by omega : M ≤ 31) hemit hslice
+    (by omega : N ≤ 31) (by omega : M ≤ 31) hemit
+    (by simpa only [(qSelect_emission_stable hemit).1 far] using hslice)
   change execQSelect ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩ D N M cond s = some t at ht
   rw [he] at ht
   cases Option.some.inj ht
