@@ -723,6 +723,37 @@ theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
   · simpa using hseg
   · simpa using hbody
 
+/-- Compose a checked selector run with execution at its certified block offset. -/
+theorem qMemRun_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
+    {syms : String → Option Nat} {exts : List Clif.ExtFunc} {sigs : List Clif.Signature}
+    {sp0 : BitVec 64} {Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop}
+    {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {lctx : Ctx}
+    (hMR : MRStable F MR) (hctx : nativeQCtxCheck f lctx = true)
+    (hMRo : MemRelOk F ctx.slotBase syms f MR)
+    {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    {st st' : LState} {tr : List Isle.RuleId} {out : V}
+    (hvb : ValsBelow lctx st) (hc : qMemTraceB lctx inst tr = true)
+    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
+    (hempty : st.emitted = #[]) {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hblock : vc.blocks[b]? = some vb) (hcheck : qMemFragmentB vb k st'.emitted = true)
+    {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hf : fr.func = lctx.func) (hv : ValsHeld fr ρ) (hd : DFGCons lctx fr)
+    (hm : MR fr.slots cm w) (hr : InitIn Rd cm)
+    {vals : List Clif.Val} {cm' : Clif.Mem}
+    (hs : instOutcome env cp fr cm inst = .ok (vals, cm')) :
+    let isem := withQMem F Rd ctx (csemGF F ctx X Rd syms exts sigs sp0 Pc)
+    ∃ rss ρ' w', out = .regsVec rss ∧
+      Star (VStep vc isem) (.run ⟨b, k, ρ, w⟩)
+        (.run ⟨b, k + st'.emitted.size, ρ', w'⟩) ∧
+      (info.results = [] ∨ ResultsHeld st.nextVreg fr rss vals ρ') ∧ MR fr.slots cm' w' := by
+  obtain ⟨ms, rss, hemit, hout, hinst⟩ := qMemRun_guarded
+    (Rd := Rd) (X := X) (exts := exts) (sigs := sigs) (sp0 := sp0) (Pc := Pc)
+    hMR hctx hMRo hi hic hvb hc hrun
+  obtain ⟨ρ', w', hsteps, hres, hmem⟩ :=
+    qMemFragment_steps hinst hemit hempty hblock hcheck hf hv hd hm hr hs
+  exact ⟨rss, ρ', w', hout, by simpa [hemit, hempty] using hsteps, hres, hmem⟩
+
 /-- Preserve the trap code when a selected statement has an explicit source
 trap and its emitted fragment occupies the checked block offset. -/
 theorem qMemFragment_trap {Rd : BitVec 64 → Prop} {isem : Sem}
