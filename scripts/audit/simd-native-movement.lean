@@ -246,3 +246,11 @@ import FV.E2E.NativeReceiptLink
 #print axioms Backend.Proof.externCtor_native_gen_call_args
 #print axioms Backend.Proof.nativeArgStores_q_slot
 #print axioms E2E.qStackArg_emitted_suffix_keeps
+#print axioms E2E.seqRun_nativeQArgStore_cons
+#print axioms E2E.nativeArgStore_step
+#print axioms E2E.seqRun_nativeArgStore_cons
+#print axioms E2E.nativeArgStores_run
+#print axioms Backend.Proof.nativeArgStores_map
+#print axioms Backend.Proof.stackEnts_slots_of_length
+#print axioms E2E.nativeArgStores_run_layout
+#print axioms E2E.nativeQArgsIn_of_outgoing_reads
