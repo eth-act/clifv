@@ -4,6 +4,9 @@ import FV.E2E.NativeQABI
 import FV.Backend.Proof.NativeQContext
 import FV.E2E.NativeReceiptSim
 import FV.E2E.NativeReceiptRun
+import FV.E2E.NativeQSelectMachine
+import FV.E2E.RegLevelOp
+import FV.E2E.RegLevelOpNA
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -147,3 +150,19 @@ import FV.E2E.NativeReceiptRun
 #print axioms Backend.Proof.execQSelect_layout_run
 #print axioms Backend.Proof.execQSelect_emitted_run
 #print axioms Backend.Proof.os_qSelect_emitted
+#print axioms Backend.Proof.qSelect_emission_stable
+#print axioms Backend.Proof.execQSelect_fetch_step
+#print axioms Backend.Proof.execQSelect_layout_step
+#print axioms Backend.Proof.execQSelect_layout_hooked
+#print axioms Backend.Proof.execQSelect_emitted_hooked
+#print axioms Backend.Proof.os_qSelect_emitted_hooked
+#print axioms Backend.Proof.realizes_op_core_relaxX
+#print axioms Backend.Proof.RL.goodX_qSelect_line
+#print axioms Backend.Proof.qSelect_line_sem
+#print axioms Backend.Proof.armStepX_of_line_sem
+#print axioms Backend.Proof.RL.goodX_qSelect_trace
+#print axioms Backend.Proof.runsAs_qSelect
+#print axioms Backend.Proof.realizes_qSelect
+#print axioms Backend.Proof.realizes_op_core_relaxXNAF
+#print axioms Backend.Proof.runsAsNA_qSelect
+#print axioms Backend.Proof.realizes_qSelectNAF
