@@ -506,4 +506,31 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
     realizes_run_returnNativeQ hR Ok hYF hC hT hTls hcov hPstep hent hprefix hops hq hp hLeaf hb hi hret
   exact ⟨n, b, k, vb, pins, hb, hi, h⟩
 
+open E2E in
+/-- The checked prologue supplies the first concrete emission witness.
+The entry block cannot be a forwarding alias, even in a frameless leaf. -/
+theorem nativeReceipt_init_witness {R : RL} (hR : R.Wf) {ra : BitVec 64}
+    (hent : AbiCall R.fb R.base ra R.s0) {w : Arm.ArmState}
+    (hbe : BodyEntryW R.F R.vc.EntryArg R.af R.s0 w) :
+    ∃ n j ps, (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
+      QWA R (iterN R.step n R.s0) j ps []
+        (MConf.init R.rf (locVal R.fr (iterN R.step n R.s0)) w) := by
+  obtain ⟨n, ht, hq, ha, _⟩ := q_init hR hent hbe
+  have hs : Qs R (iterN R.step n R.s0) 0 R.rf.blocks[0]!.toList
+      (locVal R.fr (iterN R.step n R.s0)) w := by
+    change _ ∨ ∃ items, R.rf.blocks[0]? = some items ∧ _ ∧
+      QE R (iterN R.step n R.s0) (locVal R.fr (iterN R.step n R.s0)) w 0 at hq
+    rcases hq with h | ⟨items, hit, rfl', hqe⟩
+    · exact h
+    · cases hqe with
+      | std hit' hs =>
+        rw [hit] at hit'; cases hit'
+        rw [rfl']
+        exact hs
+      | fwd hvb hf _ _ _ _ _ _ _ _ _ =>
+        obtain ⟨b, vb, _, _, _, _, _, _, _, hb, hl, hitb, hb0, _⟩ := RL.fwd_block hR hf
+        exact (hb0 (RL.label_inj hR hb hitb hvb hit hl)).elim
+  obtain ⟨j, vb, items, pre, code, X, ps, psm, ps2, seg, hs⟩ := hs
+  exact ⟨n, j, ps, ht, .inl ⟨.inl ⟨rfl, vb, items, pre, code, X, psm, ps2, seg, hs⟩, ha⟩⟩
+
 end Backend.Proof
