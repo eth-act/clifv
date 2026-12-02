@@ -555,19 +555,11 @@ theorem nativeRunLoop_block_of_tail {env : Clif.Env} {p : Clif.Program} {s : Cli
       | zero => simpa only [all, hstart] using he
       | succ j => exact hsteps j (by simpa using hj)
 
-/-- Segment a successful interpreter run at the end of its non-call block
-body. The resulting trace retains the original frames and memory. -/
-theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
-    {stmts : List Clif.Stmt} {fuel : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
-    (hbody : s.frame.body = stmts) (hnc : ∀ stmt ∈ stmts, nativeNonCallB stmt.inst = true)
-    (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
-    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
-      fuel = stmts.length + remaining ∧
-      (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
-      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
-  refine nativeRunLoop_block_of_tail hbody ?_ hrun
-  intro stmt hm u rest n hb hret
-  have hnon := hnc stmt hm
+private theorem nativeNonCall_step_tail {env : Clif.Env} {p : Clif.Program} {u : Clif.State}
+    {stmt : Clif.Stmt} {rest : List Clif.Stmt} {n : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
+    (hb : u.frame.body = stmt :: rest) (hnon : nativeNonCallB stmt.inst = true)
+    (hret : Clif.runLoop env p (n + 1) u = .returned vals cm) :
+    ∃ t, Clif.step env p u = .next t ∧ t.frame.body = rest := by
   have heq := Clif.step_inst env p u stmt rest hb
     (fun fn args he => by simp [he, nativeNonCallB] at hnon)
     (fun sig callee args he => by simp [he, nativeNonCallB] at hnon)
@@ -582,6 +574,19 @@ theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
     cases hset : u.frame.regs.setMany stmt.results vs with
     | some regs => exact ⟨_, rfl, rfl⟩
     | none => simp [hset] at hret
+
+/-- Segment a successful interpreter run at the end of its non-call block
+body. The resulting trace retains the original frames and memory. -/
+theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {stmts : List Clif.Stmt} {fuel : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
+    (hbody : s.frame.body = stmts) (hnc : ∀ stmt ∈ stmts, nativeNonCallB stmt.inst = true)
+    (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
+    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
+      fuel = stmts.length + remaining ∧
+      (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
+      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm :=
+  nativeRunLoop_block_of_tail hbody
+    (fun stmt hm _ _ _ hb hret => nativeNonCall_step_tail hb (hnc stmt hm) hret) hrun
 
 /-- A direct call resolved by the per-function environment resumes at the
 statement tail with exactly the environment's returned values and memory.
@@ -655,6 +660,28 @@ theorem nativeAtomicDirectCall_step {env : Clif.Env} {p : Clif.Program} {s : Cli
             · simp [hout, hresult] at hrun
       · simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Clif.checkTys, hty,
           Clif.Res.check, Clif.Res.bind, Bind.bind, Clif.StepResult.ofRes] at hrun
+
+/-- Segment the body of a returning atomic activation, including ordinary
+direct calls resolved through the environment. The block terminator is
+left unexecuted, as in the non-call trace. -/
+theorem nativeRunLoop_block_atomicDirect {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {stmts : List Clif.Stmt} {fuel : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
+    (hbody : s.frame.body = stmts)
+    (hforms : ∀ stmt ∈ stmts, nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args)
+    (hlocal : ∀ name, p.func? name = none)
+    (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
+    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
+      fuel = stmts.length + remaining ∧
+      (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
+      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
+  refine nativeRunLoop_block_of_tail hbody ?_ hrun
+  rintro ⟨results, inst⟩ hm u rest n hb hr
+  rcases hforms ⟨results, inst⟩ hm with hnc | ⟨fn, args, he⟩
+  · exact nativeNonCall_step_tail hb hnc hr
+  · change inst = .call fn args at he
+    subst inst
+    obtain ⟨t, ht, hb', _, _⟩ := nativeAtomicDirectCall_step hb (fun ext _ => hlocal ext.name) hr
+    exact ⟨t, ht, hb'⟩
 
 /-- Every original statement in a checked block takes the interpreter's
 non-call path. This is obtained from the actual indexed receipt. -/
