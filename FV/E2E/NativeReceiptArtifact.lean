@@ -210,6 +210,9 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
       (∀ reg ∈ r.af.saves, slotVal t reg = slotVal entry reg) ∧
       (∀ addr, ¬ r.frameMask entry K G addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
       world.program = r.bin.program base ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field world) ∧
+      (∀ addr, G addr → t.mem addr = entry.mem addr) ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
         ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by

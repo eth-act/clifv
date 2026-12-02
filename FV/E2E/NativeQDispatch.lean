@@ -374,15 +374,17 @@ theorem realizes_returnNativeQ {R : RL} (hR : R.Wf) {Ok : Arm.ArmState → (BitV
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧
       xreg 29 t = xreg 29 R.s0 ∧ t.mem = s.mem ∧ t.program = s.program ∧
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field s) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   cases hret with
   | op hb' hi' hop hsz hs hl hho hcl hn =>
     rw [hb] at hb'; cases hb'
     rw [hi] at hi'; cases hi'
     cases hn
-    obtain ⟨n, ht, hpc, herr, hsp, hfp, _, hsave, hmem, _, hprog, hvals⟩ :=
+    obtain ⟨n, ht, hpc, herr, hsp, hfp, _, hsave, hmem, hfield, hprog, hvals⟩ :=
       ret_machine hR hent hq.qa hb hi hLeaf
-    exact ⟨n, ht, hpc, herr, hsp, hfp, hmem, hprog, hsave, hvals _ hop⟩
+    exact ⟨n, ht, hpc, herr, hsp, hfp, hmem, hprog, hsave, hfield, hvals _ hop⟩
 
 open E2E in
 /-- Run a guarded allocated prefix and its final return to the concrete ABI
@@ -418,6 +420,9 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       w.program = R.fb.program R.base ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field w) ∧
+      (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   obtain ⟨n, j', ps', T', hq', ht⟩ :=
     realizes_runNativeQ hR Ok hYF hC hT hTls hcov hPstep run hops hq hp
@@ -426,14 +431,16 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
       xreg 29 (iterN R.step n s) = xreg 29 R.s0 ∧ xreg 30 (iterN R.step n s) = xreg 30 R.s0 := fun hf =>
     let h := RL.leafRegs hR hg hf
     ⟨h.1.trans (hLeaf hf).1, h.2.trans (hLeaf hf).2⟩
-  obtain ⟨nr, htr, hpc, herr, hsp, hfp, hmem, hprog, hsave, hvals⟩ :=
+  obtain ⟨nr, htr, hpc, herr, hsp, hfp, hmem, hprog, hsave, hfield, hvals⟩ :=
     realizes_returnNativeQ hR hent hq' hb hi hret hleaf
   obtain ⟨_, hq''⟩ := qa_q hq'.qa
   have hw := (q_stRel hq'').world
   refine ⟨n + nr, trace_add (T := R.GoodX) hg htr, ?_⟩
   rw [iterN_add]
   exact ⟨hpc, herr, hsp, hfp, hsave, fun addr ha => by rw [hmem]; exact hw.2.1 addr ha,
-    hprog.trans hw.2.2, hw.2.2.symm.trans (q_stRel hq'').prog, hvals⟩
+    hprog.trans hw.2.2, hw.2.2.symm.trans (q_stRel hq'').prog,
+    fun field hf h29 h31 => (hfield field hf h29 h31).trans (hw.1 field hf),
+    fun addr ha => by rw [hmem]; exact (q_stRel hq'').gkeep addr ha, hvals⟩
 
 private theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
     (h : Star r a c) (hne : a ≠ c) : ∃ b, Star r a b ∧ r b c := by
@@ -519,6 +526,9 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       w.program = R.fb.program R.base ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field w) ∧
+      (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, hret⟩ :=
     nativeReceipt_last_return hR run hne
@@ -585,6 +595,9 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       w.program = R.fb.program R.base ∧
+      (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
+        Arm.r field t = Arm.r field w) ∧
+      (∀ addr, R.G addr → t.mem addr = R.s0.mem addr) ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   intro step run hops
   obtain ⟨n₀, j, ps, ht₀, hq⟩ := nativeReceipt_init_witness hR hent hbe
