@@ -1676,8 +1676,20 @@ def lowerFunction.resolve (alias : Array (Option Nat)) (fuel : Nat) (r : Reg) : 
     | none => r
   | _, _ => r
 
-/-- Lower one function to VCode. The native Q mode is not an executable admission check. -/
-def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String VCode := do
+/-- Finalize the exact blocks and alias table built by the lowering loop. -/
+def finishLoweredVCode (f : Clif.Function) (d : DState) : VCode :=
+  let resolve := lowerFunction.resolve d.alias (d.alias.size + 1)
+  let fixBlock (vb : VBlock) : VBlock :=
+    { vb with insts := vb.insts.map (MInst.mapRegs resolve), branchArgs := vb.branchArgs.map resolve }
+  let (_, slotBytes) := slotLayout f.slots
+  { name := f.name, blocks := (d.blocks ++ d.edges).map fixBlock, classes := d.st.classes,
+    slotBytes, outgoing := d.st.outgoing, rulesFired := d.rules,
+    cold := loweredCold f (d.blocks ++ d.edges), edgeFrom := if d.edges.isEmpty then none else some f.blocks.length }
+
+/-- Run the shared lowering loop before resolving aliases. A verifier can
+inspect this exact driver state without a second lowering pass. -/
+@[inline] def lowerFunctionWithState {α : Type} (allowQMem : Bool) (f : Clif.Function)
+    (finish : Ctx → DState → α) : Except String α := do
   if !aapcsConv f.sig.callConv then
     throw s!"calling convention {repr f.sig.callConv}"
   let paramBytes ← if allowQMem then f.sig.params.mapM nativeQArgBytes else sigParamBytes f.sig
@@ -1833,18 +1845,11 @@ def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String
         | none => throw s!"unknown value v{v}"
     d := { d with st := { st with emitted := #[] }, rules := d.rules ++ n.toArray,
                   blocks := d.blocks.push { label := bi, insts := code, params, branchArgs := jumpArgs } }
-  -- resolve aliases (chains are acyclic: an alias target is defined by the instruction that
-  -- defines the aliased value, which only reads earlier values)
-  let alias := d.alias
-  let resolve := lowerFunction.resolve alias
-  let fuel := alias.size + 1
-  let fixBlock (vb : VBlock) : VBlock :=
-    { vb with insts := vb.insts.map (MInst.mapRegs (resolve fuel)),
-              branchArgs := vb.branchArgs.map (resolve fuel) }
-  let (_, slotBytes) := slotLayout f.slots
-  pure { name := f.name, blocks := (d.blocks ++ d.edges).map fixBlock, classes := d.st.classes,
-         slotBytes, outgoing := d.st.outgoing, rulesFired := d.rules,
-         cold := loweredCold f (d.blocks ++ d.edges), edgeFrom := if d.edges.isEmpty then none else some f.blocks.length }
+  pure (finish ctx d)
+
+/-- Lower one function to VCode. The native Q mode is not an executable admission check. -/
+def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String VCode :=
+  lowerFunctionWithState allowQMem f fun _ d => finishLoweredVCode f d
 
 /-- Lower one function using the scalar driver. -/
 def lowerFunction (f : Clif.Function) : Except String VCode := lowerFunctionWithQMem false f
