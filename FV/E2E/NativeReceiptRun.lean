@@ -583,6 +583,31 @@ theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
     | some regs => exact ⟨_, rfl, rfl⟩
     | none => simp [hset] at hret
 
+/-- A direct call resolved by the per-function environment resumes at the
+statement tail with exactly the environment's returned values and memory.
+The returning-run premise rules out a mismatched result arity. -/
+theorem nativeAtomicCall_tail {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {fn : Clif.FnRef} {args results : List Clif.ValueId} {rest : List Clif.Stmt}
+    {ext : Clif.ExtFunc} {inputs outputs vals : List Clif.Val} {mem cm : Clif.Mem}
+    {fext : List Clif.Val → Clif.Mem → Clif.Outcome} {fuel : Nat}
+    (hbody : s.frame.body = { results, inst := .call fn args } :: rest)
+    (href : s.frame.func.extern? fn = some ext) (hargs : s.frame.getMany args = .ok inputs)
+    (hty : inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params)
+    (hlocal : p.func? ext.name = none) (henv : env.extern ext.name = some fext)
+    (hout : fext inputs s.mem = .returned outputs mem)
+    (hresult : outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns)
+    (hrun : Clif.runLoop env p (fuel + 1) s = .returned vals cm) :
+    ∃ regs, s.frame.regs.setMany results outputs = some regs ∧
+      Clif.step env p s = .next { s with frame := { s.frame with regs, body := rest }, mem } := by
+  have hs : Clif.step env p s = Clif.continueWith s rest results outputs mem := by
+    rw [Clif.step_call env p s rest results fn args hbody]
+    simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Clif.checkTys, hty, hlocal, henv,
+      hout, hresult, Clif.StepResult.ofRes_ok, Bind.bind, Pure.pure, Clif.Res.bind, Clif.Res.check]
+  rw [Clif.runLoop_succ, hs, Clif.continueWith] at hrun
+  cases hset : s.frame.regs.setMany results outputs with
+  | none => simp [hset] at hrun
+  | some regs => exact ⟨regs, rfl, by simp [hs, Clif.continueWith, hset]⟩
+
 /-- Every original statement in a checked block takes the interpreter's
 non-call path. This is obtained from the actual indexed receipt. -/
 theorem NativeCheckedBody.block_noncall {f : Clif.Function} (body : NativeCheckedBody f)
