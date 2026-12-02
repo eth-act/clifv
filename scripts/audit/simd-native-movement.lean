@@ -14,6 +14,7 @@ import FV.E2E.NativeQMemMachine
 import FV.E2E.NativeQCover
 import FV.E2E.NativeQDispatch
 import FV.E2E.NativeReceiptMachine
+import FV.E2E.NativeReceiptArtifact
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -209,3 +210,6 @@ import FV.E2E.NativeReceiptMachine
 #print axioms Backend.Proof.realizes_entry_receipt_returnNativeQ
 #print axioms E2E.NativeCheckedBody.machine_refines_runWith
 #print axioms Backend.Proof.nativeExactOpsB_sound
+#print axioms E2E.NativeReceiptArtifact.projectedLayout
+#print axioms E2E.NativeReceiptArtifact.activation_wf
+#print axioms E2E.NativeReceiptArtifact.refines_runWith
