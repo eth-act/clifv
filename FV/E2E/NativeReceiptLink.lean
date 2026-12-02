@@ -142,6 +142,8 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       r.vc.blocks[b]? = some vb ∧ vb.insts[k']? = some (.rets pins) ∧
       pins.length = (vals ++ shadow).length ∧
       Arm.r .PC t = Arm.r .PC caller + 4 ∧ Arm.r .ERR t = .None ∧ spv t = spv caller ∧
+      xreg 29 t = xreg 29 caller ∧
+      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal s reg) ∧
       t.program = caller.program ∧ (∀ addr, ¬ F addr → t.mem addr = world.mem addr) ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
@@ -151,7 +153,7 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
   have havoid : ∀ off v, (.stack off, v) ∈ r.locs.zip args →
       Avoids Y v.ty.bytes (spv s + BitVec.ofNat 64 off) := by
     simpa only [s, spv_enterAt] using hstackAvoid
-  obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, hpc, he, hsp, _, _, hmem,
+  obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, hpc, he, hsp, hfp, hsave, hmem,
       hprog, hwprog, hw, hfree, hout⟩ :=
     r.refines_runWith hmatch hentry hroom hG hYF hbe hC hT hTls hsym hMR hMRo
       hfun henter hread hhidden hsource hlocal havoid hm
@@ -165,10 +167,16 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
     r.linked_return hmatch hra hret
   refine ⟨b, k', vb, pins, world, shadow, final, hb, hi, hlen, ?_⟩
   rw [hcall, runX_eq]
-  refine ⟨?_, ?_, ?_, rfl, hmem, hw, hfree, ?_⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, rfl, hmem, hw, hfree, ?_⟩
   · simpa only [r_set_program] using hpc
   · simpa only [r_set_program] using he
   · simpa only [spv, r_set_program] using hsp.trans (spv_enterAt a caller)
+  · have hfpEntry : xreg 29 s = xreg 29 caller :=
+      r_enterAt a caller (by decide) (by decide)
+    simpa only [xreg, r_set_program] using hfp.trans hfpEntry
+  · intro reg hreg
+    have h := hsave reg hreg
+    cases reg <;> simpa only [slotVal, r_set_program] using h
   · intro i v hv
     simpa only [regVal_set_program] using hout i v hv
 
