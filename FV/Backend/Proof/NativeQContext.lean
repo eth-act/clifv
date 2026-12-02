@@ -1,4 +1,5 @@
 import FV.Backend.Proof.IselContract
+import FV.Backend.Proof.LowerSeq
 
 namespace Backend.Proof
 
@@ -190,5 +191,24 @@ theorem nativeQEntryCheck_sound {f : Clif.Function} {ctx : Ctx} {rename : Reg �
   · rename_i p b hp hb
     exact ⟨p, b, hp, hb, of_decide_eq_true h⟩
   · cases h
+
+/-- A successful run of the checked entry prefix takes the actual VCode from
+its entry to the first instruction after argument setup. -/
+theorem nativeQEntryCheck_steps {f : Clif.Function} {ctx : Ctx} {rename : Reg → Reg} {vc : VCode}
+    {V W : Type} {sem : ISem V W} {ρ ρ' : Nat → V} {w w' : W} {ms : List MInst}
+    (h : nativeQEntryCheck f ctx rename vc = true)
+    (hp : nativeQEntryPrefix f ctx rename = .ok ms)
+    (hbody : ms.length < (vc.blocks[0]?.map (·.insts.size)).getD 0)
+    (hrun : seqRun sem ms ρ w = some (.fall ρ' w')) :
+    Star (VStep vc sem) (.run ⟨0, 0, ρ, w⟩) (.run ⟨0, ms.length, ρ', w'⟩) := by
+  obtain ⟨p, b, hp', hb, he⟩ := nativeQEntryCheck_sound h
+  rw [hp] at hp'
+  have hpm := Except.ok.inj hp'
+  subst p
+  have hs : Driver.SegAt b 0 ms := by
+    intro k hk
+    have hget := congrArg (fun xs : List MInst => xs[k]?) he
+    simpa [List.getElem?_take, hk, List.getElem?_eq_getElem] using hget
+  simpa using Driver.seqRun_fall_star hb hs (by simpa [hb] using hbody) hrun
 
 end Backend.Proof
