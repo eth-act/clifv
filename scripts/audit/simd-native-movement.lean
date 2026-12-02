@@ -10,6 +10,7 @@ import FV.E2E.RegLevelOpNA
 import FV.E2E.RegLevelCorrect
 import FV.E2E.RegLevelCorrectCYSF
 import FV.E2E.RegLevelValueGS
+import FV.E2E.NativeQMemMachine
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -174,3 +175,5 @@ import FV.E2E.RegLevelValueGS
 #print axioms Backend.Proof.formsCoveredQSelectB_iff
 #print axioms Backend.Proof.realizes_allCWSFQSelect
 #print axioms Backend.Proof.realizes_value_allCWSFQSelect
+#print axioms Backend.Proof.linesOk_assignedQLoad
+#print axioms Backend.Proof.linesOk_assignedQStore
