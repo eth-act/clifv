@@ -280,4 +280,34 @@ theorem nativeSelectDirect_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base
       hblock hfrag hf hv hd hm (fun _ _ _ => trivial) hs
   exact ⟨rss, ρ', w', hout, by simpa [hemit, hempty] using hsteps, hres, hmem⟩
 
+/-- Check the indexed instruction against the actual selector output. -/
+def nativeSelectRunB (lctx : Ctx) (ii : Nat) (st st' : LState) (out : V) : Bool :=
+  match lctx.insts[ii]?.bind (·.clif) with
+  | some (.select (.vec _) c x y) =>
+    nativeSelectDirectB .size32 lctx st st' c x y out ||
+      nativeSelectDirectB .size64 lctx st st' c x y out
+  | _ => false
+
+theorem nativeSelectRunB_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {lctx : Ctx}
+    {st st' : LState} {ii : Nat} {out : V} {info : IInfo}
+    (hb : Refines F base) (hMR : MRStable F MR)
+    (hi : lctx.insts[ii]? = some info)
+    (hc : nativeSelectRunB lctx ii st st' out = true) :
+    ∃ inst ms rss, info.clif = some inst ∧
+      st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOk (nativeQSem F Rd ctx base) MR env p lctx inst info.results st rss st' ms := by
+  unfold nativeSelectRunB at hc
+  rw [hi] at hc
+  simp only [Option.bind_some] at hc
+  split at hc
+  · rename_i sh c x y h
+    have go (sz : OperandSize) (hs : nativeSelectDirectB sz lctx st st' c x y out = true) :=
+      nativeSelectDirectB_sound (Rd := Rd) (ctx := ctx) (env := env) (p := p)
+        (sh := sh) (results := info.results) hb hMR hs
+    simp only [Bool.or_eq_true] at hc
+    obtain ⟨ms, rss, he, ho, hs⟩ := hc.elim (go .size32) (go .size64)
+    exact ⟨_, ms, rss, h, he, ho, hs⟩
+  · cases hc
+
 end E2E
