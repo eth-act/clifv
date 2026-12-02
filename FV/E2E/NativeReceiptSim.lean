@@ -442,6 +442,15 @@ def nativeEntryDFGB (ctx : Ctx) (b : Clif.Block) : Bool :=
   b.params.all fun (x, ty) =>
     decide (ctx.valueType? x = some (CTy.ofClif ty)) && (ctx.defInst? x).isNone
 
+theorem nativeEntryDFGB_param {ctx : Ctx} {b : Clif.Block} {q : Nat × Clif.Ty}
+    (h : nativeEntryDFGB ctx b = true) (hq : q ∈ b.params) :
+    ctx.valueType? q.1 = some (CTy.ofClif q.2) ∧ ctx.defInst? q.1 = none := by
+  have hc := List.all_eq_true.mp h q hq
+  change (decide (ctx.valueType? q.1 = some (CTy.ofClif q.2)) &&
+    (ctx.defInst? q.1).isNone) = true at hc
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+  exact ⟨hc.1, by cases hd : ctx.defInst? q.1 <;> simp_all⟩
+
 theorem nativeEntryDFGB_sound {f : Clif.Function} {ctx : Ctx} {b : Clif.Block}
     {args : List Clif.Val} {fr : Clif.Frame} {cm cm' : Clif.Mem}
     (hb : f.entry? = some b) (he : Clif.enterFunc f args cm = .ok (fr, cm'))
@@ -462,22 +471,16 @@ theorem nativeEntryDFGB_sound {f : Clif.Function} {ctx : Ctx} {b : Clif.Block}
   refine ⟨?_, ?_⟩
   · intro x j info cl v hdef _ _ _ hx
     obtain ⟨q, hq, hqx⟩ := List.mem_map.mp (hparam x v hx)
-    have hc := List.all_eq_true.mp h q hq
-    change (decide (ctx.valueType? q.1 = some (CTy.ofClif q.2)) &&
-      (ctx.defInst? q.1).isNone) = true at hc
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    have hc := (nativeEntryDFGB_param h hq).2
     rw [hqx, hdef] at hc
-    cases hc.2
+    cases hc
   · intro x ty v hty hx
     have hm := hparam x v hx
     rw [hfr] at hx
     obtain ⟨q, hq, hqx, hv⟩ := Driver.setMany_param_ty hset hnd htypes hm hx
-    have hc := List.all_eq_true.mp h q hq
-    change (decide (ctx.valueType? q.1 = some (CTy.ofClif q.2)) &&
-      (ctx.defInst? q.1).isNone) = true at hc
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+    have hc := (nativeEntryDFGB_param h hq).1
     rw [hqx, hty] at hc
-    exact (congrArg CTy.ofClif hv).trans (Option.some.inj hc.1).symm
+    exact (congrArg CTy.ofClif hv).trans (Option.some.inj hc).symm
 
 /-- Dynamic source invariants for one successful statement of a checked native block. -/
 structure NativeSourceStep {f : Clif.Function} (body : NativeCheckedBody f)

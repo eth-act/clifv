@@ -203,6 +203,29 @@ theorem nativeEdgeAliasesB_sound {a : Array (Option Nat)} {fuel : Nat} {t : Clif
       cases fuel <;> simp [nativeResolvedNum, lowerFunction.resolve, hn]
     exact hi.symm.trans he
 
+/-- Recover the block entry represented by a successful source jump or
+conditional step. Both forms preserve memory and the caller stack. -/
+theorem nativeEdge_source {env : Clif.Env} {p : Clif.Program} {s t : Clif.State}
+    {call : Clif.BlockCall} (hb : s.frame.body = [])
+    (ht : s.frame.term = .jump call ∨
+      ∃ cond yes no v, s.frame.term = .brif cond yes no ∧ s.frame.get cond = .ok v ∧
+        call = (if Clif.Sem.truthy v.bits then yes else no))
+    (hs : Clif.step env p s = .next t) :
+    Clif.enterBlock s.frame call = .ok t.frame ∧ t.callers = s.callers ∧ t.mem = s.mem := by
+  have heq : Clif.step env p s =
+      Clif.StepResult.ofRes (Clif.enterBlock s.frame call) (fun fr => .next {s with frame := fr}) := by
+    rcases ht with hj | ⟨cond, yes, no, v, hc, hv, rfl⟩
+    · simp only [Clif.step, hb, hj, Clif.stepTerm]
+    · simp only [Clif.step, hb, hc, Clif.stepTerm, hv, Clif.StepResult.ofRes_ok]
+  rw [heq] at hs
+  cases he : Clif.enterBlock s.frame call with
+  | stuck msg => simp [he, Clif.StepResult.ofRes] at hs
+  | trap code => simp [he, Clif.StepResult.ofRes] at hs
+  | ok fr =>
+    simp only [he, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hs
+    subst t
+    exact ⟨rfl, rfl, rfl⟩
+
 /-- A checked direct jump reproduces a successful source block entry. -/
 theorem nativeJump_enter {W : Type} {sem : ISem CV W} {f : Clif.Function} {ctx : Ctx}
     {vc : VCode} {a : Array (Option Nat)} {fuel : Nat} {bi ti : Nat}
@@ -223,16 +246,10 @@ theorem nativeJump_enter {W : Type} {sem : ISem CV W} {f : Clif.Function} {ctx :
       ValsHeld s'.frame (ρ' ∘ gn) ∧ s'.mem = s.mem ∧ s'.frame.slots = s.frame.slots := by
   intro gn hh
   obtain ⟨hnd, halias, hp⟩ := nativeEdgeAliasesB_sound ha
-  simp only [Clif.step, hbody, hterm, Clif.stepTerm] at hstep
-  cases he : Clif.enterBlock s.frame call with
-  | trap code => simp [he, Clif.StepResult.ofRes] at hstep
-  | stuck msg => simp [he, Clif.StepResult.ofRes] at hstep
-  | ok fr' =>
-    simp only [he, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hstep
-    subst s'
-    obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec he
-    exact ⟨_, nativeJump_step hb ht hs hv hvt h hreg ρ w hsem,
-      nativeEdge_enterHeld he htgt hnd halias hp hh, rfl, by simp [hframe]⟩
+  obtain ⟨he, _, hm⟩ := nativeEdge_source hbody (Or.inl hterm) hstep
+  obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec he
+  exact ⟨_, nativeJump_step hb ht hs hv hvt h hreg ρ w hsem,
+    nativeEdge_enterHeld he htgt hnd halias hp hh, hm, by simp [hframe]⟩
 
 /-- A conditional branch's split edge must be a parameterless jump block.
 The first hop carries no values; the second performs the source parallel copy. -/
@@ -304,16 +321,11 @@ theorem nativeBrif_split_step {W : Type} {sem : ISem CV W} {ctx : Ctx} {vc : VCo
   have hhead : VStep vc sem (.run ⟨bi, k, ρ, w⟩) (.run ⟨ei, 0, ρ, w'⟩) :=
     VStep.step hb hi hops (hu.symm ▸ hm) (by simp [hdefs])
       (.goto hl hs (by simpa [hdefs, writeV] using henv))
-  simp only [Clif.step, hbody, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes_ok] at hstep
-  cases hent : Clif.enterBlock s.frame (if Clif.Sem.truthy v.bits then yes else no) with
-  | trap code => simp [hent, Clif.StepResult.ofRes] at hstep
-  | stuck msg => simp [hent, Clif.StepResult.ofRes] at hstep
-  | ok fr' =>
-    simp only [hent, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hstep
-    subst s'
-    obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
-    exact ⟨_, (Star.single hhead).trans (Star.single htail),
-      nativeEdge_enterHeld hent htgt hnd halias hp hh, rfl, by simp [hframe]⟩
+  obtain ⟨hent, _, hmem⟩ := nativeEdge_source hbody
+    (Or.inr ⟨cond, yes, no, v, hterm, hcond, rfl⟩) hstep
+  obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
+  exact ⟨_, (Star.single hhead).trans (Star.single htail),
+    nativeEdge_enterHeld hent htgt hnd halias hp hh, hmem, by simp [hframe]⟩
 
 /-- CBNZ tests the width of the source i32 or i64 condition. -/
 theorem nativeBrif_notZero {v : Clif.Val} {a : CV} {sz : OperandSize}
@@ -456,18 +468,13 @@ theorem nativeBrif_checked_direct {F : BitVec 64 → Prop} {sem : Sem} {ctx : Ct
   have hv : VStep vc sem (.run ⟨bi, src.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ, w'⟩) :=
     VStep.step (ops := #[⟨x, .int, .use, .early, .reg⟩]) hb hi rfl hm rfl
       (.goto (by omega) hsucc henv)
-  simp only [Clif.step, hbody, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes_ok] at hstep
-  cases hent : Clif.enterBlock s.frame (if Clif.Sem.truthy v.bits then yes else no) with
-  | trap code => simp [hent, Clif.StepResult.ofRes] at hstep
-  | stuck msg => simp [hent, Clif.StepResult.ofRes] at hstep
-  | ok fr' =>
-    simp only [hent, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hstep
-    subst s'
-    have held := nativeEdge_enterHeld (gn := nativeResolvedNum a fuel) hent htgt
-      (by simp [hps]) (by simp [hps]) (by simp [hps]) hh
-    obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
-    have hcopy : parCopyEnv ρ [] [] = ρ := rfl
-    exact ⟨w', hv, by simpa [hps, hargs, hcopy] using held, rfl, by simp [hframe], hw⟩
+  obtain ⟨hent, _, hmem⟩ := nativeEdge_source hbody
+    (Or.inr ⟨cond, yes, no, v, hterm, hcond, rfl⟩) hstep
+  have held := nativeEdge_enterHeld (gn := nativeResolvedNum a fuel) hent htgt
+    (by simp [hps]) (by simp [hps]) (by simp [hps]) hh
+  obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
+  have hcopy : parCopyEnv ρ [] [] = ρ := rfl
+  exact ⟨w', hv, by simpa [hps, hargs, hcopy] using held, hmem, by simp [hframe], hw⟩
 
 /-- Follow a checked block's statements and its direct terminating jump. -/
 theorem NativeCheckedBody.source_block_jump {F Rd : BitVec 64 → Prop}
@@ -861,5 +868,43 @@ theorem nativeEdge_regsBelow {a : Array (Option Nat)} {fuel lo : Nat}
   rw [ht] at hblock
   cases hblock
   exact hin.setMany (Nat.le_refl _) hset (by simpa [nativeEdgeBoundB, List.all_map] using h)
+
+/-- Entering a checked successor establishes parameter types and keeps
+inherited pure definitions valid if the edge does not replace their operands. -/
+theorem nativeEdge_dfg {ctx : Ctx} {fr fr' : Clif.Frame} {call : Clif.BlockCall}
+    {target : Clif.Block}
+    (he : Clif.enterBlock fr call = .ok fr') (ht : fr.func.block? call.block = some target)
+    (hnd : (target.params.map Prod.fst).Nodup) (hparams : nativeEntryDFGB ctx target = true)
+    (hdfg : DFGCons ctx fr)
+    (hstable : ∀ x d info cl v, x ∉ target.params.map Prod.fst → fr.regs x = some v →
+      ctx.defInst? x = some d → ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∉ target.params.map Prod.fst) :
+    DFGCons ctx fr' := by
+  obtain ⟨b, args, regs, hblock, _, htypes, hset, rfl⟩ := Driver.enterBlock_spec he
+  rw [ht] at hblock
+  cases hblock
+  refine ⟨?_, ?_⟩
+  · intro x d info cl v hd hi hcl hp hv
+    change regs x = some v at hv
+    by_cases hx : x ∈ target.params.map Prod.fst
+    · obtain ⟨q, hq, hqx⟩ := List.mem_map.mp hx
+      have hn := (nativeEntryDFGB_param hparams hq).2
+      rw [hqx, hd] at hn
+      cases hn
+    · have hbefore := (Driver.setMany_other hset hx).symm.trans hv
+      obtain ⟨vs, hval, hh⟩ := hdfg.1 x d info cl v hd hi hcl hp hbefore
+      refine ⟨vs, fun cm => ?_, hh⟩
+      rw [← hval cm]
+      exact Driver.evalInst_congr (fr := fr)
+        (fr' := { fr with regs, body := target.body, term := target.term }) rfl rfl cm cl
+        (fun y hy => Driver.setMany_other hset (hstable x d info cl v hx hbefore hd hi hcl hp y hy))
+  · intro x ty v hty hv
+    change regs x = some v at hv
+    by_cases hx : x ∈ target.params.map Prod.fst
+    · obtain ⟨q, hq, hqx, hvty⟩ := Driver.setMany_param_ty hset hnd htypes hx hv
+      have hc := (nativeEntryDFGB_param hparams hq).1
+      rw [hqx, hty] at hc
+      exact (congrArg CTy.ofClif hvty).trans (Option.some.inj hc).symm
+    · exact hdfg.2 x ty v hty ((Driver.setMany_other hset hx).symm.trans hv)
 
 end E2E
