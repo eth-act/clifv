@@ -211,3 +211,4 @@ import FV.E2E.NativeReceiptArtifact
 #print axioms E2E.NativeCheckedBody.machine_refines_runWith
 #print axioms Backend.Proof.nativeExactOpsB_sound
 #print axioms E2E.NativeReceiptArtifact.projectedLayout
+#print axioms E2E.NativeReceiptArtifact.activation_wf

@@ -95,4 +95,35 @@ theorem NativeReceiptArtifact.projectedLayout {f : Clif.Function} {k : Nat} {rf 
   rw [he]
   exact r.layoutOk
 
+/-- The machine activation for the exact binary retained by the receipt. -/
+def NativeReceiptArtifact.activation {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) (lm : Std.HashMap Lbl Nat) (ps : PState)
+    (base : BitVec 64) (entry : Arm.ArmState) (X : ExtSem) (H : ArmHooks)
+    (K : Nat) (G : BitVec 64 → Prop) : RL :=
+  ⟨r.vc, rf, r.af, r.asm, r.bin, lm, base, entry, X, H, ps, K, G, fun _ _ => False⟩
+
+/-- Checked allocation, emission, and encoding supply all static
+activation premises. Entry installation and stack separation remain
+runtime obligations. -/
+theorem NativeReceiptArtifact.activation_wf {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) {base ra : BitVec 64} {entry : Arm.ArmState}
+    (X : ExtSem) (H : ArmHooks) {K : Nat} {G : BitVec 64 → Prop}
+    (hent : AbiCall r.bin base ra entry) (hstack : StackAvail K r.af entry)
+    (hG : ∀ a, G a → ¬ StackBelow (frameDrop r.af + K) (spv entry) a) :
+    ∃ lm ps, (r.activation lm ps base entry X H K G).Wf := by
+  obtain ⟨lm, hlm⟩ := FnAsm.layout_labelOffsets r.encoded
+  obtain ⟨plan, hplan, _, hk⟩ := emitFunc_ok r.emitted
+  refine ⟨lm, plan.ps, allocChecked_of_checkAlloc r.allocOk, AllocAF.of_lowerRFunc r.lowered,
+    ?_, r.encoded, hlm, ?_, hstack, ?_, hent.program, hG, noLeaf_of_lowerRFunc r.lowered⟩
+  · change emitFunc r.asm.k r.af = .ok r.asm
+    rw [hk]
+    exact r.emitted
+  · change 4 * r.bin.words.size ≤ _
+    have := hent.fits
+    omega
+  · refine ⟨plan, ?_, rfl⟩
+    change emitPlan r.asm.k r.af = .ok plan
+    rw [hk]
+    exact hplan
+
 end E2E
