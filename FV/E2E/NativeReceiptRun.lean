@@ -524,6 +524,37 @@ inductive NativeProjectedRun {f : Clif.Function} (body : NativeCheckedBody f)
       (rest : NativeProjectedRun body Rd env p A ti 0 t vals shadow cm final) :
       NativeProjectedRun body Rd env p A bi entry s vals shadow cm final
 
+/-- Segment a returning activation when every successful statement step
+consumes exactly that statement. This does not require the step to be an
+`evalInst`: an atomic environment call can also resume at the body tail. -/
+theorem nativeRunLoop_block_of_tail {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {stmts : List Clif.Stmt} {fuel : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
+    (hbody : s.frame.body = stmts)
+    (htail : ∀ stmt ∈ stmts, ∀ {u : Clif.State} {rest : List Clif.Stmt} {n : Nat},
+      u.frame.body = stmt :: rest → Clif.runLoop env p (n + 1) u = .returned vals cm →
+      ∃ t, Clif.step env p u = .next t ∧ t.frame.body = rest)
+    (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
+    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
+      fuel = stmts.length + remaining ∧
+      (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
+      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
+  induction stmts generalizing s fuel with
+  | nil => exact ⟨fun _ => s, fuel, rfl, by simp, by simp, hrun⟩
+  | cons stmt rest ih =>
+    cases fuel with
+    | zero => simp at hrun
+    | succ fuel =>
+      obtain ⟨t, he, hb⟩ := htail stmt List.mem_cons_self hbody hrun
+      rw [Clif.runLoop_succ, he] at hrun
+      obtain ⟨trace, remaining, hstart, hfuel, hsteps, hrest⟩ :=
+        ih (s := t) hb (fun st hm => htail st (List.mem_cons_of_mem _ hm)) hrun
+      let all : Nat → Clif.State := fun | 0 => s | j + 1 => trace j
+      refine ⟨all, remaining, rfl, by simp only [List.length_cons]; omega, ?_, hrest⟩
+      intro j hj
+      cases j with
+      | zero => simpa only [all, hstart] using he
+      | succ j => exact hsteps j (by simpa using hj)
+
 /-- Segment a successful interpreter run at the end of its non-call block
 body. The resulting trace retains the original frames and memory. -/
 theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
@@ -534,36 +565,23 @@ theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
       fuel = stmts.length + remaining ∧
       (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
       Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
-  induction stmts generalizing s fuel with
-  | nil => exact ⟨fun _ => s, fuel, rfl, by simp, by simp, hrun⟩
-  | cons stmt rest ih =>
-    have hnon := hnc stmt List.mem_cons_self
-    have heq := Clif.step_inst env p s stmt rest hbody
-      (fun fn args he => by simp [he, nativeNonCallB] at hnon)
-      (fun sig callee args he => by simp [he, nativeNonCallB] at hnon)
-    cases fuel with
-    | zero => simp at hrun
-    | succ fuel =>
-      rw [Clif.runLoop_succ, heq] at hrun
-      cases he : Clif.evalInst s.frame s.mem stmt.inst with
-      | stuck msg => simp [he, Clif.StepResult.ofRes] at hrun
-      | trap c => simp [he, Clif.StepResult.ofRes] at hrun
-      | ok pair =>
-        obtain ⟨vs, cm'⟩ := pair
-        simp only [he, Clif.StepResult.ofRes_ok, Clif.continueWith] at hrun
-        cases hset : s.frame.regs.setMany stmt.results vs with
-        | some regs =>
-          simp only [hset] at hrun
-          let t : Clif.State := { s with frame := { s.frame with regs, body := rest }, mem := cm' }
-          obtain ⟨trace, remaining, hstart, hfuel, hsteps, htail⟩ :=
-            ih (s := t) rfl (fun st hm => hnc st (List.mem_cons_of_mem _ hm)) hrun
-          let all : Nat → Clif.State := fun | 0 => s | j + 1 => trace j
-          refine ⟨all, remaining, rfl, by simp only [List.length_cons]; omega, ?_, htail⟩
-          intro j hj
-          cases j with
-          | zero => simp only [all, hstart, heq, he, Clif.StepResult.ofRes_ok, Clif.continueWith, hset, t]
-          | succ j => exact hsteps j (by simpa using hj)
-        | none => simp [hset] at hrun
+  refine nativeRunLoop_block_of_tail hbody ?_ hrun
+  intro stmt hm u rest n hb hret
+  have hnon := hnc stmt hm
+  have heq := Clif.step_inst env p u stmt rest hb
+    (fun fn args he => by simp [he, nativeNonCallB] at hnon)
+    (fun sig callee args he => by simp [he, nativeNonCallB] at hnon)
+  rw [Clif.runLoop_succ, heq] at hret
+  rw [heq]
+  cases he : Clif.evalInst u.frame u.mem stmt.inst with
+  | stuck msg => simp [he, Clif.StepResult.ofRes] at hret
+  | trap c => simp [he, Clif.StepResult.ofRes] at hret
+  | ok pair =>
+    obtain ⟨vs, cm'⟩ := pair
+    simp only [he, Clif.StepResult.ofRes_ok, Clif.continueWith] at hret ⊢
+    cases hset : u.frame.regs.setMany stmt.results vs with
+    | some regs => exact ⟨_, rfl, rfl⟩
+    | none => simp [hset] at hret
 
 /-- Every original statement in a checked block takes the interpreter's
 non-call path. This is obtained from the actual indexed receipt. -/
