@@ -669,6 +669,30 @@ theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
   exact qMemRun_ok (withQMem_refines_base hb) hMR hL hS (nativeQCtxCheck_sound hctx)
     hMRo hi hic hvb hc hrun
 
+/-- Execute a selected native memory statement at its actual block offset.
+The fragment premise ties the selector's output to the VCode being run. -/
+theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {lctx : Ctx}
+    {inst : Clif.Inst} {results : List Nat} {st st' : LState} {rss : List (List Reg)}
+    {ms : List MInst} (hinst : LowerInstOkR Rd isem MR env p lctx inst results st rss st' ms)
+    (hemit : st'.emitted = st.emitted ++ ms.toArray) (hempty : st.emitted = #[])
+    {vc : VCode} {b k : Nat} {vb : VBlock} (hvb : vc.blocks[b]? = some vb)
+    (hseg : Driver.SegAt vb k st'.emitted.toList) (hbody : k + st'.emitted.size < vb.insts.size)
+    {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hf : fr.func = lctx.func) (hv : ValsHeld fr ρ) (hd : DFGCons lctx fr)
+    (hm : MR fr.slots cm w) (hr : InitIn Rd cm)
+    {vals : List Clif.Val} {cm' : Clif.Mem}
+    (hs : instOutcome env p fr cm inst = .ok (vals, cm')) :
+    ∃ ρ' w', Star (VStep vc isem) (.run ⟨b, k, ρ, w⟩) (.run ⟨b, k + ms.length, ρ', w'⟩) ∧
+      (results = [] ∨ ResultsHeld st.nextVreg fr rss vals ρ') ∧ MR fr.slots cm' w' := by
+  have hrun := hinst.run fr cm ρ w hf hv hd hm hr
+  rw [hs] at hrun
+  obtain ⟨_, ρ', w', hseq, hval, hmem⟩ := hrun
+  rw [hemit, hempty] at hseg hbody
+  refine ⟨ρ', w', Driver.seqRun_fall_star hvb ?_ ?_ hseq, hval, hmem⟩
+  · simpa using hseg
+  · simpa using hbody
+
 /-- Accepted operands for a guarded Q load execute under arbitrary checked allocation. -/
 theorem os_withQMem_load {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env}
     {base : Sem} (d : Nat) (am : AMode) (fl : Clif.MemFlags) :
