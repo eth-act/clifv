@@ -179,6 +179,25 @@ theorem qStackArg_store_keeps_disjoint (ctx : FnCtx) (env : Env)
       Arm.read_mem_bytes_of_write_mem_bytes_different (n2 := 16) hwidth (by decide) hsep]
     cases tmp <;> simpa only [x16w, Arm.read_mem_bytes_of_w] using harg.bytes
 
+/-- Preserve a prepared argument through a suffix of emitted, disjoint
+outgoing Q stores. Each edge is an execution of the existing machine form. -/
+theorem qStackArg_store_suffix_keeps (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off : Nat}
+    (harg : StackArgAt v off s)
+    (hrun : Star (fun u w : Arm.ArmState =>
+      ∃ dst d : Nat, d < 32 ∧ Arm.CheckSPAlignment u ∧
+        Arm.mem_separate (spv u + BitVec.ofNat 64 off)
+          (spv u + BitVec.ofNat 64 off + BitVec.ofNat 64 (v.ty.bytes - 1))
+          (spv u + BitVec.ofNat 64 dst) (spv u + BitVec.ofNat 64 dst + 15#64) ∧
+        execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags) u = some w) s t) :
+    StackArgAt v off t := by
+  induction hrun with
+  | refl => exact harg
+  | step hstep _ ih =>
+    obtain ⟨dst, d, hd, halign, hsep, hexec⟩ := hstep
+    have hfit := harg.fits
+    exact ih (qStackArg_store_keeps_disjoint ctx env halign hd harg (by omega) hsep hexec)
+
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
 theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
