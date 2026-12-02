@@ -219,7 +219,8 @@ theorem mspec_other (sb : Nat) {i : MInst} (h : ∀ op rd am fl, i ≠ .load op 
     (h4 : ∀ ty rt rn fl, i ≠ .loadAcquire ty rt rn fl)
     (h5 : ∀ ty rt rn fl, i ≠ .storeRelease ty rt rn fl)
     (h6 : ∀ sz rd am fl, i ≠ .fpuLoad sz rd am fl)
-    (h7 : ∀ sz rd am fl, i ≠ .fpuStore sz rd am fl) (us : List CV)
+    (h7 : ∀ sz rd am fl, i ≠ .fpuStore sz rd am fl)
+    (h8 : ∀ rd rn rm cond, i ≠ .vecCSel rd rn rm cond) (us : List CV)
     (w : Arm.ArmState) : mspec sb i us w = ispec i us w := by
   unfold mspec
   split
@@ -231,6 +232,7 @@ theorem mspec_other (sb : Nat) {i : MInst} (h : ∀ op rd am fl, i ≠ .load op 
   · exact absurd rfl (h6 _ _ _ _)
   · exact absurd rfl (h6 _ _ _ _)
   · exact absurd rfl (h7 _ _ _ _)
+  · exact absurd rfl (h8 _ _ _ _)
   · rfl
 
 /-- `mspec` of a float load not of the literal pool (#565): the addressed load. -/
@@ -278,6 +280,8 @@ theorem mspec_mapRegs (hg : VRenaming g gn) (sb : Nat) (i : MInst) (us : List CV
     | _ => exact mspec_fpuLoad_mapRegs_ne hg sb (fun _ h => by cases h) us w
   | fpuStore sz rd am fl =>
     simp only [MInst.mapRegs]; rgc rd <;> us_cases <;> first | rfl | simp only [mspec, amodeAddr_mapRegs hg]
+  | vecCSel rd rn rm cond =>
+    rcases us with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩ <;> rfl
   | _ =>
     rw [mspec_other, mspec_other, ispec_mapRegs hg] <;>
       (try simp only [MInst.mapRegs]) <;> (intros; exact fun h => by cases h)

@@ -468,6 +468,9 @@ theorem mspec_lockstep {Z : BitVec 64 → Prop} {sb : Nat} {i : MInst} (hm : i.i
   · simp [MInst.isMemAcc] at hm
   · simp [MInst.isMemAcc] at hm
   · simp [MInst.isMemAcc] at hm
+  · simp only [Option.some.injEq, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl, rfl⟩ := h
+    exact ⟨w', by simp only [ConditionHolds_sameWorld hw], hw⟩
   · obtain ⟨w₁', h1, h2⟩ := ispec_lockstep hw h
     exact ⟨w₁', h1, h2⟩
 
