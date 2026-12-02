@@ -110,4 +110,150 @@ theorem NativeCheckedBody.stmt_source_step {F Rd : BitVec 64 → Prop} {fn : FnC
         ((Driver.instOutcome_of_pure hpure).trans he) hset hnd rfl hvals hno
     · cases hstep
 
+/-- Compose successful statement fragments within one block using the
+checked offsets, including zero-instruction statements. -/
+theorem NativeCheckedBody.stmt_sequence {V W : Type} {sem : ISem V W}
+    {f : Clif.Function} (body : NativeCheckedBody f) (bi start n entry : Nat)
+    (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    (matching : Clif.State → (Nat → V) → W → Prop)
+    (step : ∀ j < n, ∀ ρ w, matching (s j) ρ w →
+      ∃ ρ' w', Star (VStep body.vcode sem) (.run ⟨bi, (r j).offset, ρ, w⟩)
+        (.run ⟨bi, (r j).offset + (r j).after.emitted.size, ρ', w'⟩) ∧
+        matching (s (j + 1)) ρ' w')
+    (ρ : Nat → V) (w : W) (hm : matching (s 0) ρ w) :
+    ∃ ρ' w', Star (VStep body.vcode sem) (.run ⟨bi, entry, ρ, w⟩)
+      (.run ⟨bi, if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size,
+        ρ', w'⟩) ∧ matching (s n) ρ' w' := by
+  have h := body.checked
+  simp only [nativeBodyReceiptsB, Bool.and_eq_true] at h
+  let stop := fun j => if j = 0 then entry else (r (j - 1)).offset + (r (j - 1)).after.emitted.size
+  have aux : ∀ j ≤ n, ∃ ρ' w', Star (VStep body.vcode sem) (.run ⟨bi, entry, ρ, w⟩)
+      (.run ⟨bi, stop j, ρ', w'⟩) ∧ matching (s j) ρ' w' := by
+    intro j
+    induction j with
+    | zero => exact fun _ => ⟨ρ, w, .refl _, hm⟩
+    | succ j ih =>
+      intro hj
+      obtain ⟨ρ₁, w₁, hprefix, hmatch⟩ := ih (by omega)
+      obtain ⟨ρ', w', hnext, hmatch'⟩ := step j (by omega) ρ₁ w₁ hmatch
+      have he : stop j = (r j).offset := by
+        cases j with
+        | zero => exact (hentry (by omega)).symm
+        | succ j =>
+          exact Driver.nativeReceiptOffsetsB_sound h.1.2 (hr j (by omega))
+            (by simpa [Nat.add_assoc] using hr (j + 1) (by omega))
+            ((hblock j (by omega)).trans (hblock (j + 1) (by omega)).symm)
+      rw [he] at hprefix
+      exact ⟨ρ', w', hprefix.trans hnext, hmatch'⟩
+  exact aux n (Nat.le_refl _)
+
+/-- Compose native body execution with the checked return in the same block. -/
+theorem NativeCheckedBody.block_return {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {MR : MemRelT} {f : Clif.Function} (body : NativeCheckedBody f)
+    (bi start n entry : Nat) (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    {b : Clif.Block} {xs : List Nat} {vb : VBlock} {vals : List Clif.Val}
+    (hb : f.blocks[bi]? = some b) (ht : b.term = .ret xs) (hv : body.vcode.blocks[bi]? = some vb)
+    (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
+      vb.insts.size - 1)
+    (hc : nativeReturnB f body.vcode
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) bi = true)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    (hvals : (s n).frame.getMany (xs ++ sretRet f) = .ok vals) :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    let sem := nativeQSem F Rd fn base
+    let matching := fun (st : Clif.State) (ρ : Nat → CV) (w : Arm.ArmState) =>
+      ValsHeld st.frame (ρ ∘ gn) ∧ MR st.frame.slots st.mem w
+    (∀ j < n, ∀ ρ w, matching (s j) ρ w →
+      ∃ ρ' w', Star (VStep body.vcode sem) (.run ⟨bi, (r j).offset, ρ, w⟩)
+        (.run ⟨bi, (r j).offset + (r j).after.emitted.size, ρ', w'⟩) ∧
+        matching (s (j + 1)) ρ' w') →
+    ∀ ρ w, matching (s 0) ρ w →
+      ∃ outs w', Star (VStep body.vcode sem) (.run ⟨bi, entry, ρ, w⟩) (.ret outs w') ∧
+        MR (s n).frame.slots (s n).mem w' ∧ outs.length = vals.length ∧
+        ∀ (j : Nat) v, vals[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  intro gn sem matching step ρ w hm
+  obtain ⟨ρ', w', hprefix, hheld, hmem⟩ :=
+    body.stmt_sequence (sem := sem) bi start n entry s r hr hblock hentry matching step ρ w hm
+  rw [hexit] at hprefix
+  obtain ⟨outs, hstep, hlen, hres⟩ :=
+    nativeReturn_source_values hret body hb ht hv hc ρ' w' hvals VHolds hheld
+  exact ⟨outs, w', hprefix.trans (Star.single hstep), hmem, hlen, hres⟩
+
+/-- Establish the body invariant after checked ABI entry, using the same
+final resolver as the statement and return simulations. -/
+theorem NativeCheckedBody.entry_to_body {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {MR : MemRelT} {f : Clif.Function} (body : NativeCheckedBody f)
+    {syms : String → Option Nat} (hM : MemRefines F fn.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
+    (hMR : MRStable F MR) (hd : Driver.DriverSem base)
+    {dests : List Nat} {locs : List ArgLoc} {area : Nat} {pins : List (Reg × Reg)}
+    {args : List Clif.Val} {s : Clif.State} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hregs : Clif.Regs.empty.setMany dests args = some s.frame.regs)
+    (hargs : NativeQArgsAtEntry F f.sig args w)
+    (hread : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hcheck : nativeEntryStaticB f body.ctx
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
+      locs area dests pins = true)
+    (hfixed : dests.all (fun d =>
+      nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d) = true)
+    (hm : MR s.frame.slots s.mem w) :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨0, 0, ρ, w⟩)
+        (.run ⟨0, 1 + (nativeStackSchedule dests locs args).length, ρ', w'⟩) ∧
+      ValsHeld s.frame (ρ' ∘ gn) ∧ MR s.frame.slots s.mem w' := by
+  obtain ⟨ρ', w', hheld, hw, hstep⟩ := nativeQEntry_held_steps hM hFP hregs hargs hread hd hcheck
+  refine ⟨ρ', w', hstep, ?_, hMR _ _ _ _ hw.nf hm⟩
+  intro d v hv
+  have hmem : d ∈ dests := by
+    by_cases hn : d ∈ dests
+    · exact hn
+    · have he := Driver.setMany_other hregs hn
+      rw [hv] at he
+      cases he
+  have hgn := beq_iff_eq.mp (List.all_eq_true.mp hfixed d hmem)
+  change VHolds v (ρ' (nativeResolvedNum body.state.alias (body.state.alias.size + 1) d))
+  rw [hgn]
+  exact hheld d v hv
+
+/-- Prefix a complete checked body run with actual native argument setup. -/
+theorem NativeCheckedBody.entry_return {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {MR : MemRelT} {f : Clif.Function} (body : NativeCheckedBody f)
+    {syms : String → Option Nat} (hM : MemRefines F fn.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
+    (hMR : MRStable F MR) (hd : Driver.DriverSem base)
+    {dests : List Nat} {locs : List ArgLoc} {area : Nat} {pins : List (Reg × Reg)}
+    {args : List Clif.Val} {s t : Clif.State} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hregs : Clif.Regs.empty.setMany dests args = some s.frame.regs)
+    (hargs : NativeQArgsAtEntry F f.sig args w)
+    (hread : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hcheck : nativeEntryStaticB f body.ctx
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
+      locs area dests pins = true)
+    (hfixed : dests.all (fun d =>
+      nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d) = true)
+    (hm : MR s.frame.slots s.mem w) {vals : List Clif.Val} :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    let sem := nativeQSem F Rd fn base
+    (∀ file world, ValsHeld s.frame (file ∘ gn) → MR s.frame.slots s.mem world →
+      ∃ outs w', Star (VStep body.vcode sem)
+          (.run ⟨0, 1 + (nativeStackSchedule dests locs args).length, file, world⟩) (.ret outs w') ∧
+        MR t.frame.slots t.mem w' ∧ outs.length = vals.length ∧
+        ∀ (j : Nat) v, vals[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a) →
+    ∃ outs w', Star (VStep body.vcode sem) (.run ⟨0, 0, ρ, w⟩) (.ret outs w') ∧
+      MR t.frame.slots t.mem w' ∧ outs.length = vals.length ∧
+      ∀ (j : Nat) v, vals[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  intro gn sem run
+  obtain ⟨ρ₁, w₁, hp, hv₁, hm₁⟩ :=
+    body.entry_to_body hM hFP hMR hd hregs hargs hread hcheck hfixed hm
+  obtain ⟨outs, w', hs, hm', hlen, hres⟩ := run ρ₁ w₁ hv₁ hm₁
+  exact ⟨outs, w', hp.trans hs, hm', hlen, hres⟩
+
 end E2E
