@@ -280,6 +280,44 @@ theorem qStackArg_emitted_suffix_keeps (ctx : FnCtx) (env : Env)
     obtain ⟨dst, d, hd, ha, hf, hm, he⟩ := hstep
     exact .step ⟨dst, d, nativeArgStores_q_slot hm, hd, ha, hf, he⟩ ih
 
+/-- The generated stack row chooses its store width before allocation. All
+supported scalar branches and the Q branch write the low `bytes * 8` bits. -/
+theorem nativeArgStore_step {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefinesR Rd F ctx.slotBase syms base)
+    (hFP : MemRefinesFP Rd F ctx.slotBase base) {off x bytes : Nat} {cls : RegClass}
+    (hwidth : (cls = .int ∧ (bytes = 1 ∨ bytes = 2 ∨ bytes = 4 ∨ bytes = 8)) ∨
+      (cls = .float ∧ (bytes = 4 ∨ bytes = 8 ∨ bytes = 16)))
+    (v : CV) (w : Arm.ArmState) (hav : Avoids F bytes (spOf w + BitVec.ofNat 64 off)) :
+    ∃ w', (∀ i ∈ nativeArgStores [((.stack off, .vreg x cls), bytes)],
+      withQMem F Rd ctx base i [v] w = some ([], w', .next)) ∧
+      SameWorld F w'
+        (Arm.write_mem_bytes bytes (spOf w + BitVec.ofNat 64 off) (v.setWidth (bytes * 8)) w) := by
+  have ha : amodeAddr ctx.slotBase (.spOffset (off : Int)) bytes [] w =
+      some (spOf w + BitVec.ofNat 64 off) := by simp [amodeAddr]
+  rcases hwidth with ⟨rfl, hb⟩ | ⟨rfl, hb⟩
+  · have hsmall : bytes * 8 ≤ 64 := by rcases hb with rfl | rfl | rfl | rfl <;> decide
+    have hlo : (lo64 v).setWidth (bytes * 8) = v.setWidth (bytes * 8) := by
+      simp only [lo64]; rw [BitVec.setWidth_setWidth_of_le _ hsmall]
+    have hs : (storeOpOfBytes bytes).bytes = bytes := by
+      rcases hb with rfl | rfl | rfl | rfl <;> rfl
+    obtain ⟨w', hstep, hworld⟩ := hM.2.1 (storeOpOfBytes bytes) x (.spOffset (off : Int))
+      trustedFlags v [] w _ (by rcases hb with rfl | rfl | rfl | rfl <;> simp [storeOpOfBytes])
+      (by simpa only [hs] using ha) (by simpa only [hs] using hav)
+    rw [hs, hlo] at hworld
+    refine ⟨w', ?_, hworld⟩
+    rcases hb with rfl | rfl | rfl | rfl <;>
+      simp [nativeArgStores, stackArgStore, Reg.homeCls, storeOpOfBytes, withQMem] at hstep ⊢ <;> exact hstep
+  · rcases hb with rfl | rfl | rfl
+    · obtain ⟨w', hs, hw⟩ := hFP.2 .size32 x (.spOffset off) trustedFlags v [] w _ (.inl rfl) ha hav
+      refine ⟨w', ?_, hw⟩
+      simpa [nativeArgStores, stackArgStore, Reg.homeCls, withQMem] using hs
+    · obtain ⟨w', hs, hw⟩ := hFP.2 .size64 x (.spOffset off) trustedFlags v [] w _ (.inr rfl) ha hav
+      refine ⟨w', ?_, hw⟩
+      simpa [nativeArgStores, stackArgStore, Reg.homeCls, withQMem] using hs
+    · obtain ⟨w', hs, hw⟩ := withQMem_store F Rd ctx base x (.spOffset off) trustedFlags v [] w _ ha hav
+      refine ⟨w', ?_, by simpa only [BitVec.setWidth_eq] using hw⟩
+      simpa [nativeArgStores] using hs
+
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
 call fragment. -/
