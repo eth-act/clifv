@@ -733,4 +733,71 @@ theorem NativeCheckedBody.checked_block_brif {F Rd : BitVec 64 → Prop}
       htgt hcheck hroute ρ w hheld hm
   exact ⟨ti, ρ', w', hidx, hs, hh, hw⟩
 
+/-- Certify a jump without a caller-supplied target index. -/
+def nativeJumpBlockB {f : Clif.Function} (body : NativeCheckedBody f) (bi : Nat) : Bool :=
+  match f.blocks[bi]? with
+  | some b =>
+    match b.term with
+    | .jump call =>
+      match Driver.blockIdx? f call.block with
+      | some ti => (f.blocks[ti]?).any fun t =>
+        let a := body.state.alias
+        nativeJumpB f body.ctx body.vcode (lowerFunction.resolve a (a.size + 1)) bi ti &&
+          nativeEdgeAliasesB a (a.size + 1) t
+      | none => false
+    | _ => false
+  | none => false
+
+theorem nativeJumpBlockB_sound {f : Clif.Function} {body : NativeCheckedBody f} {bi : Nat}
+    {b : Clif.Block} {call : Clif.BlockCall}
+    (hb : f.blocks[bi]? = some b) (ht : b.term = .jump call)
+    (h : nativeJumpBlockB body bi = true) :
+    let a := body.state.alias
+    ∃ ti t vt, Driver.blockIdx? f call.block = some ti ∧ f.blocks[ti]? = some t ∧
+      body.vcode.blocks[ti]? = some vt ∧
+      nativeJumpB f body.ctx body.vcode (lowerFunction.resolve a (a.size + 1)) bi ti = true ∧
+      nativeEdgeAliasesB a (a.size + 1) t = true := by
+  simp only [nativeJumpBlockB, hb, ht] at h
+  split at h
+  · rename_i ti hi
+    cases hs : f.blocks[ti]? with
+    | none => simp [hs] at h
+    | some t =>
+      simp only [hs, Option.any, Bool.and_eq_true] at h
+      cases hv : body.vcode.blocks[ti]? with
+      | none =>
+        have hc := h.1
+        simp [nativeJumpB, hb, hs, hv] at hc
+      | some vt => exact ⟨ti, t, vt, hi, hs, hv, h.1, h.2⟩
+  · contradiction
+
+/-- The currently proved native terminator families. This is a receipt
+check, not a production admission decision. -/
+def nativeBlockTermB {f : Clif.Function} (body : NativeCheckedBody f) (bi : Nat) : Bool :=
+  match f.blocks[bi]? with
+  | some b =>
+    match b.term with
+    | .jump _ => nativeJumpBlockB body bi
+    | .brif .. => nativeBrifB body bi
+    | .ret _ => nativeReturnB f body.vcode
+        (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) bi
+    | _ => false
+  | none => false
+
+def nativeTermsB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  (List.range f.blocks.length).all (nativeBlockTermB body)
+
+theorem nativeTermsB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeTermsB body = true) {bi : Nat} {b : Clif.Block}
+    (hb : f.blocks[bi]? = some b) :
+    (match b.term with
+    | .jump _ => nativeJumpBlockB body bi
+    | .brif .. => nativeBrifB body bi
+    | .ret _ => nativeReturnB f body.vcode
+        (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) bi
+    | _ => false) = true := by
+  have hi := (List.getElem?_eq_some_iff.mp hb).1
+  have ht := List.all_eq_true.mp h bi (List.mem_range.mpr hi)
+  simpa only [nativeBlockTermB, hb] using ht
+
 end E2E

@@ -79,3 +79,6 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.nativeBrifB_sound
 #print axioms E2E.nativeBrifB_frame
 #print axioms E2E.NativeCheckedBody.checked_block_brif
+#print axioms E2E.nativeJumpBlockB_sound
+#print axioms E2E.nativeTermsB_sound
+#print axioms E2E.nativeBodyBoundsB_sound

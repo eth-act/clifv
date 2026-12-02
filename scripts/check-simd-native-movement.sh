@@ -47,8 +47,7 @@ def main (args : List String) : IO Unit := do
   let body ← checked (E2E.lowerNativeCheckedBody rf)
   let #[load, sel, cast] := body.state.receipts
     | throw (IO.userError "missing native statement receipts")
-  unless E2E.nativeBodyReadyB body && E2E.nativeNextBoundB body load sel &&
-      E2E.nativeNextBoundB body sel cast do
+  unless E2E.nativeBodyReadyB body && E2E.nativeBodyBoundsB body do
     throw (IO.userError "rejected actual load/select/bitcast receipts")
   let some (_, loadStmt) := (Backend.Proof.Driver.nativeSourceStmts rf).head?
     | throw (IO.userError "missing source load")
@@ -61,6 +60,8 @@ def main (args : List String) : IO Unit := do
     "block0(v0: i8x16, v1: i8x16):", "jump block1(v0)",
     "block1(v2: i8x16):", "return v2", "}"]).mapError reprStr)
   let jump ← checked (E2E.lowerNativeCheckedBody jf)
+  unless E2E.nativeTermsB jump do
+    throw (IO.userError "rejected static vector jump and return blocks")
   let resolve := lowerFunction.resolve jump.state.alias (jump.state.alias.size + 1)
   unless E2E.nativeJumpB jf jump.ctx jump.vcode resolve 0 1 do
     throw (IO.userError "rejected actual vector jump")

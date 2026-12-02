@@ -473,6 +473,25 @@ theorem nativeNextBoundB_sound {f : Clif.Function} {body : NativeCheckedBody f}
   cases hrow
   simpa only [hi, hres] using h.2
 
+/-- Check the freshness watermark at every adjacent pair in a source block.
+Cross-block transitions are checked by the entry and edge invariants. -/
+def nativeBodyBoundsB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  let rs := body.state.receipts
+  (List.range (rs.size - 1)).all fun j =>
+    match rs[j]?, rs[j + 1]? with
+    | some r, some next => r.block != next.block || nativeNextBoundB body r next
+    | _, _ => false
+
+theorem nativeBodyBoundsB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeBodyBoundsB body = true) {i : Nat} {r next : LowerStmtReceipt}
+    (hr : body.state.receipts[i]? = some r)
+    (hn : body.state.receipts[i + 1]? = some next)
+    (hb : r.block = next.block) : nativeNextBoundB body r next = true := by
+  have hi := (Array.getElem?_eq_some_iff.mp hn).1
+  have hm : i ∈ List.range (body.state.receipts.size - 1) := List.mem_range.mpr (by omega)
+  have ht := List.all_eq_true.mp h i hm
+  simpa [hr, hn, hb] using ht
+
 /-- Follow a successful CLIF statement prefix to the final receipt boundary,
 without imposing any condition on the block terminator. -/
 theorem NativeCheckedBody.source_prefix {F Rd : BitVec 64 → Prop}
