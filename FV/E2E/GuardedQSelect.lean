@@ -430,13 +430,14 @@ theorem nativeQStmt_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
     {st st' : LState} {tr : List Isle.RuleId} {out : V}
     (hvb : ValsBelow lctx st)
-    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
+    (hrun : qMemTraceB lctx inst tr = true →
+      runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
     (hc : qMemTraceB lctx inst tr = true ∨ nativeSelectRunB lctx ii st st' out = true ∨
       ∃ sh fl x, inst = .bitcast (.vec sh) fl x ∧ nativeBitcastB fl x st st' out = true) :
     ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
       LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p lctx inst info.results st rss st' ms := by
   rcases hc with hc | hc | ⟨sh, fl, x, rfl, hc⟩
-  · exact qMemRun_guarded (withQSelect_refines hb) hMR hctx hMRo hi hic hvb hc hrun
+  · exact qMemRun_guarded (withQSelect_refines hb) hMR hctx hMRo hi hic hvb hc (hrun hc)
   · obtain ⟨inst', ms, rss, hi', he, ho, hs⟩ :=
       nativeSelectRunB_sound (Rd := Rd) (ctx := ctx) (env := env) (p := p) hb hMR hi hc
     rw [hic] at hi'
@@ -470,7 +471,7 @@ theorem nativeQStmt_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
         (.run ⟨b, k + st'.emitted.size, ρ', w'⟩) ∧
       (info.results = [] ∨ ResultsHeld st.nextVreg fr rss vals ρ') ∧ MR fr.slots cm' w' := by
   obtain ⟨ms, rss, he, ho, hok⟩ :=
-    nativeQStmt_sound (Rd := Rd) (env := env) (p := p) hb hMR hctx hMRo hi hic hvb hrun hc
+    nativeQStmt_sound (Rd := Rd) (env := env) (p := p) hb hMR hctx hMRo hi hic hvb (fun _ => hrun) hc
   obtain ⟨ρ', w', hsteps, hres, hmem⟩ :=
     qMemFragment_steps hok he hempty hblock hfrag hf hv hd hm hr hs
   exact ⟨rss, ρ', w', ho, by simpa [he, hempty] using hsteps, hres, hmem⟩
@@ -509,7 +510,8 @@ theorem nativeQFragment_rename_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {
     hg ((nativeQSem_driver hdsem).rename g gn hg) (D := D) (fun d h => htemp d h.1)
     hok.defs (fun i hi u huu => hclass u (hu i hi u huu)) (fun _ _ => rfl)).1 hseq
   obtain ⟨hseg, hlt⟩ := qMemFragmentB_sound hfrag
-  have hstar := Driver.seqRun_fall_star hblock (by simpa using hseg) (by simpa using hlt) hseq'
+  have hstar := Driver.seqRun_fall_star hblock (by simpa [Driver.SegAt] using hseg)
+    (by simpa using hlt) hseq'
   refine ⟨ρ', w', by simpa using hstar, ?_, ?_, hmem⟩
   · intro x v hx
     have hsx : (fr.regs x).isSome := by simp [hx]

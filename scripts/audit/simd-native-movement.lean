@@ -2,6 +2,7 @@ import FV.E2E.GuardedVecMem
 import FV.E2E.GuardedQSelect
 import FV.E2E.NativeQABI
 import FV.Backend.Proof.NativeQContext
+import FV.E2E.NativeReceiptSim
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -57,3 +58,7 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.nativeQFragment_rename_steps
 #print axioms E2E.nativeResultFrame_held
 #print axioms E2E.qMemFragmentB_mapRegs
+#print axioms E2E.NativeCheckedBody.stmt_source_step
+#print axioms E2E.NativeCheckedBody.block_return
+#print axioms E2E.NativeCheckedBody.entry_return
+#print axioms E2E.NativeCheckedBody.source_block_return

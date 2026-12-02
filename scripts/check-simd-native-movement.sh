@@ -10,7 +10,7 @@ cat > "$d/witness.lean" <<'LEAN'
 import FV.Backend.Asm
 import FV.Backend.Regalloc
 import FV.E2E.NativeQABI
-import FV.E2E.GuardedQSelect
+import FV.E2E.NativeReceiptSim
 import FV.Front.Raw
 
 open Backend
@@ -38,6 +38,23 @@ def prepared (src : List String) : Except String VCode := do
   prepareChecked vc
 
 def main (args : List String) : IO Unit := do
+  let rf ← checked ((Front.Raw.parseFunction [
+    "function %qreceipts(i64, i32, i8x16) -> i32x4 {",
+    "block0(v0: i64, v1: i32, v2: i8x16):",
+    "v3 = load.i8x16 notrap v0", "v4 = select v1, v3, v2",
+    "v5 = bitcast.i32x4 v4", "return v5", "}"]).mapError reprStr)
+  let body ← checked (E2E.lowerNativeCheckedBody rf)
+  let #[load, sel, cast] := body.state.receipts
+    | throw (IO.userError "missing native statement receipts")
+  unless E2E.nativeBodyReadyB body && E2E.nativeNextBoundB body load sel &&
+      E2E.nativeNextBoundB body sel cast do
+    throw (IO.userError "rejected actual load/select/bitcast receipts")
+  let some (_, loadStmt) := (Backend.Proof.Driver.nativeSourceStmts rf).head?
+    | throw (IO.userError "missing source load")
+  if E2E.nativeStatementReadyB body loadStmt { load with trace := 0 :: load.trace } then
+    throw (IO.userError "accepted a tampered memory selector trace")
+  if E2E.nativeNextBoundB body sel { cast with before := { cast.before with nextVreg := sel.before.nextVreg } } then
+    throw (IO.userError "accepted a freshness bound overlapping the previous result")
   let f ← checked ((Front.Raw.parseFunction [
     "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",
     "block0(v0: i64, v1: i8x16, v2: i8x16, v3: i64):", "v4 = select v0, v1, v2", "return v4", "}"]).mapError reprStr)
