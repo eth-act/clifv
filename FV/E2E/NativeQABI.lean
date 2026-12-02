@@ -710,4 +710,27 @@ theorem nativeArgs_seed {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
       some (pins.map (fun p => regVal w p.2), w, .next) := hd.args pins w
   simp only [seqRun, hop, hu, hs, hlen', ite_true, Option.map_some, SeqEnd.succ]
 
+/-- Check the actual operand receipt for register argument initialization. -/
+def nativeArgsSeedB (pins : List (Reg × Reg)) : Bool :=
+  match (MInst.args pins).operands with
+  | .ok ops => ops.size == pins.length && ops.all (fun o => decide (o.kind = .def))
+  | .error _ => false
+
+theorem nativeArgs_seed_checked {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hd : Driver.DriverSem base) (pins : List (Reg × Reg)) (h : nativeArgsSeedB pins = true)
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    ∃ ops, (MInst.args pins).operands = .ok ops ∧
+      seqRun (withQMem F Rd ctx base) [.args pins] ρ w =
+        some (.fall (vdefUpd ops (pins.map fun p => regVal w p.2) ρ) w) := by
+  unfold nativeArgsSeedB at h
+  split at h
+  · rename_i ops hop
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    refine ⟨ops, hop, nativeArgs_seed hd pins ops hop ?_ h.1 ρ w⟩
+    intro o ho
+    have hm : o ∈ ops := by simpa using ho
+    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hm
+    exact of_decide_eq_true (Array.all_eq_true.mp h.2 i hi)
+  · cases h
+
 end E2E
