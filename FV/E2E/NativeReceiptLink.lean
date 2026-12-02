@@ -237,8 +237,9 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     (hio : ¬ Clif.IndFree f → Clif.IndScope P base syms)
     (hN : N ≤ M + 1) (hI : Clif.LInv P s) (hIf : Clif.LInv (P.only f) s)
     (hsy : ¬ Clif.IndFree f → s.mem.symbols = syms)
-    (hforms : ∀ stmt ∈ s.frame.body,
-      nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args)
+    {bi : Nat} {b : Clif.Block} {body : NativeCheckedBody f}
+    (hb : f.blocks[bi]? = some b) (hbody : s.frame.body = b.body)
+    (hready : nativeMixedBodyReadyB body = true)
     (hrun : Clif.runLoop base P N s = .returned vals cm) :
     let env := Clif.linkEnvN P base M
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
@@ -266,6 +267,10 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
     (fun msg => by rw [hrun]; intro hc; cases hc)
     (by rw [hrun]; intro hc; cases hc)
+  have hforms : ∀ stmt ∈ s.frame.body,
+      nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args := by
+    rw [hbody]
+    exact body.mixed_block_forms hb hready
   obtain ⟨trace, remaining, hstart, _, hsteps, hpoints, hrest⟩ :=
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
   refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest⟩
