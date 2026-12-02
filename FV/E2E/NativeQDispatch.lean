@@ -447,7 +447,7 @@ private theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
 
 /-- Recover the final instruction pins and pre-return world from the
 allocated receipt trace. -/
-theorem nativeReceipt_last_return {R : RL} {Rd : BitVec 64 → Prop}
+theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
     {start : MConf CV Arm.ArmState} {vals : List CV} {m' : Loc → CV} {w' : Arm.ArmState}
     (run : Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
       start (.ret vals m' w')) (hne : start ≠ .ret vals m' w') :
@@ -455,6 +455,7 @@ theorem nativeReceipt_last_return {R : RL} {Rd : BitVec 64 → Prop}
       Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
         start (.run ⟨b, .op k a :: its, m, w'⟩) ∧
       R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      pins.length = vals.length ∧
       MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf
         (.run ⟨b, .op k a :: its, m, w'⟩) (.ret vals m' w') := by
   obtain ⟨pred, hp, hlast⟩ := native_star_last run hne
@@ -467,7 +468,24 @@ theorem nativeReceipt_last_return {R : RL} {Rd : BitVec 64 → Prop}
       change some (([] : List CV), w, Ctl.ret) = _ at hsem
       have hew := congrArg (fun x : List CV × Arm.ArmState × Ctl => x.2.1) (Option.some.inj hsem)
       cases hew
-      exact ⟨b, k, a, its, m, vb, _, hp, hb, hi, hs⟩
+      obtain ⟨ns, hpins⟩ := ctlCheck_rets hR.alloc.ok.2.2 hb hi
+      have hops := operands_retsC ns
+      rw [hpins, hops] at hop
+      cases hop
+      have hfilter : (((retOpsC ns).toArray.zip a).toList.filter (·.1.isUse)) =
+          ((retOpsC ns).toArray.zip a).toList := by
+        apply List.filter_eq_self.mpr
+        intro q hq
+        rw [Array.toList_zip] at hq
+        have hmem := (List.of_mem_zip hq).1
+        simp only [retOpsC] at hmem
+        obtain ⟨_, _, he⟩ := List.mem_map.mp hmem
+        rw [← he]
+        rfl
+      refine ⟨b, k, a, its, m, vb, _, hp, hb, hi, ?_, hs⟩
+      have hlen : a.toList.length = ns.length := by simpa [retOpsC] using hsz
+      rw [hpins, List.length_map, hfilter, Array.toList_zip, List.length_zip, hlen]
+      simp [argPairsC, retOpsC]
 
 open E2E in
 /-- Compose a complete allocated receipt with concrete return execution.
@@ -494,17 +512,18 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
     (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0) :
     ∃ (n b k : Nat) (vb : VBlock) (pins : List (Reg × Reg)), let t := iterN R.step n s
       R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      pins.length = vals.length ∧
       (∀ i < n, R.GoodX (iterN R.step i s)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
-  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hret⟩ :=
-    nativeReceipt_last_return run hne
+  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, hret⟩ :=
+    nativeReceipt_last_return hR run hne
   rw [nativeReceipt_sem_eq_of_frame hFrame] at hprefix hret hops
   obtain ⟨n, h⟩ :=
     realizes_run_returnNativeQ hR Ok hYF hC hT hTls hcov hPstep hent hprefix hops hq hp hLeaf hb hi hret
-  exact ⟨n, b, k, vb, pins, hb, hi, h⟩
+  exact ⟨n, b, k, vb, pins, hb, hi, hlen, h⟩
 
 open E2E in
 /-- The checked prologue supplies the first concrete emission witness.
@@ -557,6 +576,7 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
     ∃ (n b k : Nat) (vb : VBlock) (pins : List (Reg × Reg)) (vals : List CV) (w : Arm.ArmState),
       let t := iterN R.step n R.s0
       R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      pins.length = vals.length ∧
       Post vals w ∧
       (∀ i < n, R.GoodX (iterN R.step i R.s0)) ∧
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
@@ -571,10 +591,10 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
     | zero => exact hs
     | succ n ih => exact ih _ (hPstep _ hs)
   obtain ⟨vals, _, w, hrun, hpost⟩ := run (locVal R.fr (iterN R.step n₀ R.s0))
-  obtain ⟨n, b, k, vb, pins, hb, hi, ht, hret⟩ :=
+  obtain ⟨n, b, k, vb, pins, hb, hi, hlen, ht, hret⟩ :=
     realizes_receipt_returnNativeQ hR Ok hYF hFrame hC hT hTls hcov hPstep hent
       hrun (by intro he; cases he) (hops _) hq (hpN n₀ _ hp) (RL.leafRegs hR ht₀)
-  exact ⟨n₀ + n, b, k, vb, pins, vals, w, hb, hi, hpost, trace_add (T := R.GoodX) ht₀ ht,
+  exact ⟨n₀ + n, b, k, vb, pins, vals, w, hb, hi, hlen, hpost, trace_add (T := R.GoodX) ht₀ ht,
     by simpa only [iterN_add] using hret⟩
 
 end Backend.Proof

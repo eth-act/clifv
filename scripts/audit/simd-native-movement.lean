@@ -13,6 +13,7 @@ import FV.E2E.RegLevelValueGS
 import FV.E2E.NativeQMemMachine
 import FV.E2E.NativeQCover
 import FV.E2E.NativeQDispatch
+import FV.E2E.NativeReceiptMachine
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -206,3 +207,5 @@ import FV.E2E.NativeQDispatch
 #print axioms Backend.Proof.realizes_receipt_returnNativeQ
 #print axioms Backend.Proof.nativeReceipt_init_witness
 #print axioms Backend.Proof.realizes_entry_receipt_returnNativeQ
+#print axioms E2E.NativeCheckedBody.machine_refines_runWith
+#print axioms Backend.Proof.nativeExactOpsB_sound
