@@ -198,3 +198,4 @@ import FV.E2E.NativeQDispatch
 #print axioms Backend.Proof.nativeReceipt_step_guarded
 #print axioms Backend.Proof.nativeReceipt_star_guarded
 #print axioms Backend.Proof.nativeReceipt_sem_eq_of_frame
+#print axioms Backend.Proof.mstep_op_det_of_noHavoc

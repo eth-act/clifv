@@ -117,17 +117,16 @@ private theorem legacy_not_qMem {ctx : FnCtx} {i : MInst}
       (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) := by
   constructor <;> rintro d am fl rfl <;> simp [MInst.isCtl, FormOk, MInst.isPoolLoad, IsQSelectForm] at h
 
-/-- A Q load or store has no allocated havoc or register clobbers. Its
-guarded step identifies the exact successor, not just the item shape. -/
-theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
+/-- Operations without havoc or clobbers have an exact allocated successor,
+including branches and ABI return transitions. -/
+theorem mstep_op_det_of_noHavoc {R : RL} {sem : Sem}
     {b k : Nat} {a : Array Loc} {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
     {vb : VBlock} {i : MInst} {c₁ c₂ : MConf CV Arm.ArmState}
     (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
-    (hm : IsQMemForm i) (herr : Arm.r .ERR w = .None)
-    (h₁ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
-    (h₂ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
+    (hh : ∀ ctl, havocFrom i ctl = none) (hc : i.clobbers = [])
+    (h₁ : MStep R.vc sem ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
+    (h₂ : MStep R.vc sem ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
     c₁ = c₂ := by
-  obtain ⟨d, am, fl, _, hform⟩ := hm
   cases h₁ with
   | op hb₁ hi₁ hop₁ _ hs₁ _ ho₁ hc₁ hn₁ =>
     rw [hb] at hb₁; cases hb₁
@@ -138,18 +137,35 @@ theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
       rw [hi] at hi₂; cases hi₂
       rw [hop₁] at hop₂; cases hop₂
       rw [hs₁] at hs₂; cases hs₂
-      obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs₁
-      have hh : havocFrom i .next = none := by
-        rcases hform with rfl | rfl <;> rfl
-      obtain rfl := ho₁.2.1 hh
-      obtain rfl := ho₂.2.1 hh
-      have hn : i.clobbers = [] := by
-        rcases hform with rfl | rfl <;> rfl
-      rw [hn] at hc₁ hc₂
-      cases hn₁
-      cases hn₂
-      congr 3
-      exact funext fun l => (hc₁.1 l (by simp)).trans (hc₂.1 l (by simp)).symm
+      obtain rfl := ho₁.2.1 (hh _)
+      obtain rfl := ho₂.2.1 (hh _)
+      rw [hc] at hc₁ hc₂
+      have he := funext fun l => (hc₁.1 l (by simp)).trans (hc₂.1 l (by simp)).symm
+      subst_vars
+      cases hn₁ with
+      | goto _ hsucc₁ hitems₁ =>
+        cases hn₂ with
+        | goto _ hsucc₂ hitems₂ =>
+          rw [hsucc₁] at hsucc₂; cases hsucc₂
+          rw [hitems₁] at hitems₂; cases hitems₂
+          rfl
+      | next => cases hn₂; rfl
+      | ret => cases hn₂; rfl
+      | halt => cases hn₂; rfl
+
+/-- Q memory never havocs an allocated output or clobbers a register. -/
+theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
+    {b k : Nat} {a : Array Loc} {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
+    {vb : VBlock} {i : MInst} {c₁ c₂ : MConf CV Arm.ArmState}
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
+    (hm : IsQMemForm i)
+    (h₁ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
+    (h₂ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
+    c₁ = c₂ := by
+  apply mstep_op_det_of_noHavoc hb hi _ _ h₁ h₂
+  · intro ctl
+    obtain ⟨_, _, _, _, rfl | rfl⟩ := hm <;> cases ctl <;> rfl
+  · obtain ⟨_, _, _, _, rfl | rfl⟩ := hm <;> rfl
 
 /-- Exact realization of the allocated successor at a checked Q-memory
 instruction. In particular the outgoing world can be used by the next
@@ -178,7 +194,7 @@ theorem realizes_qMem_exact {R : RL} (hR : R.Wf)
     cases hn with
     | next hk =>
       obtain ⟨n, d, hreal, hseg, hf⟩ := realizes_guardedQMemNAF hR hq hb hi hform hop hsz hs hlen hk
-      have he := qMemMStep_det hb hi hm₀ herr hreal hstep
+      have he := qMemMStep_det hb hi hm₀ hreal hstep
       cases he
       exact ⟨n, hseg, hf⟩
 
