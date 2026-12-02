@@ -473,6 +473,56 @@ theorem nativeNextBoundB_sound {f : Clif.Function} {body : NativeCheckedBody f}
   cases hrow
   simpa only [hi, hres] using h.2
 
+/-- Follow a successful CLIF statement prefix to the final receipt boundary,
+without imposing any condition on the block terminator. -/
+theorem NativeCheckedBody.source_prefix {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (bi start n entry : Nat) (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    (hready : nativeBodyReadyB body = true)
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hinitBound : 0 < n → NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      (r 0).before.nextVreg (s 0).frame.regs)
+    (hnextBound : ∀ j, j + 1 < n → nativeNextBoundB body (r j) (r (j + 1)) = true)
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    let stop := if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base))
+      (.run ⟨bi, entry, ρ, w⟩) (.run ⟨bi, stop, ρ', w'⟩) ∧
+      ValsHeld (s n).frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR (s n).frame.slots (s n).mem w' := by
+  have hbelowAll : ∀ j < n, NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      (r j).before.nextVreg (s j).frame.regs := by
+    intro j
+    induction j with
+    | zero => exact hinitBound
+    | succ j ih =>
+      intro hj
+      have hlt : j < n := by omega
+      obtain ⟨hmono, hdst⟩ := nativeNextBoundB_sound (bi := bi) (hnextBound j hj) (hr j hlt)
+      exact (htrace j hlt).regsBelow hready (hr j hlt) hmono (ih hlt) hdst
+  refine body.stmt_sequence bi start n entry s r hr hblock hentry
+    (fun st file world => ValsHeld st.frame
+      (file ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR st.frame.slots st.mem world) ?_ ρ w ⟨hheld, hm⟩
+  intro j hj file world ⟨hheld, hm⟩
+  have h := htrace j hj
+  obtain ⟨stmt, rest, hs, hbody⟩ := h.source
+  obtain ⟨hbelow, htemp, hempty, hnc, hnd, hscope, hrun⟩ :=
+    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs (hr j hj))
+  exact body.stmt_source_step hbase hdsem hMR hctx hMRo hs (hr j hj) hbelow hrun hscope
+    htemp hempty hbody hnc h.step hnd h.func h.dfg hm h.readable hheld
+    (hbelowAll j hj).noClobber
+
 /-- A checked return block follows the supplied successful CLIF trace.
 Unlike `block_return`, this requires no VCode simulation callback. -/
 theorem NativeCheckedBody.source_block_return {F Rd : BitVec 64 → Prop}
@@ -505,26 +555,12 @@ theorem NativeCheckedBody.source_block_return {F Rd : BitVec 64 → Prop}
     ∃ outs w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨bi, entry, ρ, w⟩) (.ret outs w') ∧
       MR (s n).frame.slots (s n).mem w' ∧ outs.length = vals.length ∧
       ∀ (j : Nat) v, vals[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
-  have hbelowAll : ∀ j < n, NativeRegsBelow
-      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
-      (r j).before.nextVreg (s j).frame.regs := by
-    intro j
-    induction j with
-    | zero => exact hinitBound
-    | succ j ih =>
-      intro hj
-      have hlt : j < n := by omega
-      obtain ⟨hmono, hdst⟩ := nativeNextBoundB_sound (bi := bi) (hnextBound j hj) (hr j hlt)
-      exact (htrace j hlt).regsBelow hready (hr j hlt) hmono (ih hlt) hdst
-  refine body.block_return bi start n entry s r hr hblock hentry hb ht hv hexit hc hret hvals
-    ?_ ρ w ⟨hheld, hm⟩
-  intro j hj file world ⟨hheld, hm⟩
-  have h := htrace j hj
-  obtain ⟨stmt, rest, hs, hbody⟩ := h.source
-  obtain ⟨hbelow, htemp, hempty, hnc, hnd, hscope, hrun⟩ :=
-    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs (hr j hj))
-  exact body.stmt_source_step hbase hdsem hMR hctx hMRo hs (hr j hj) hbelow hrun hscope
-    htemp hempty hbody hnc h.step hnd h.func h.dfg hm h.readable hheld
-    (hbelowAll j hj).noClobber
+  obtain ⟨ρ', w', hp, hheld', hmem⟩ :=
+    body.source_prefix hbase hdsem hMR hctx hMRo bi start n entry s r hr hblock hentry
+      hready htrace hinitBound hnextBound ρ w hheld hm
+  rw [hexit] at hp
+  obtain ⟨outs, hstep, hlen, hres⟩ :=
+    nativeReturn_source_values hret body hb ht hv hc ρ' w' hvals VHolds hheld'
+  exact ⟨outs, w', hp.trans (Star.single hstep), hmem, hlen, hres⟩
 
 end E2E

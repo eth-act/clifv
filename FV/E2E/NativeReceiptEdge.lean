@@ -1,4 +1,5 @@
 import FV.E2E.NativeReceiptReturn
+import FV.E2E.NativeReceiptSim
 
 namespace E2E
 
@@ -467,5 +468,110 @@ theorem nativeBrif_checked_direct {F : BitVec 64 → Prop} {sem : Sem} {ctx : Ct
     obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
     have hcopy : parCopyEnv ρ [] [] = ρ := rfl
     exact ⟨w', hv, by simpa [hps, hargs, hcopy] using held, rfl, by simp [hframe], hw⟩
+
+/-- Follow a checked block's statements and its direct terminating jump. -/
+theorem NativeCheckedBody.source_block_jump {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (bi ti start n entry : Nat) (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    (hready : nativeBodyReadyB body = true)
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hinitBound : 0 < n → NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      (r 0).before.nextVreg (s 0).frame.regs)
+    (hnextBound : ∀ j, j + 1 < n → nativeNextBoundB body (r j) (r (j + 1)) = true)
+    {b t : Clif.Block} {vb vt : VBlock} {call : Clif.BlockCall} {s' : Clif.State}
+    (hb : f.blocks[bi]? = some b) (ht : f.blocks[ti]? = some t) (hs : b.term = .jump call)
+    (hv : body.vcode.blocks[bi]? = some vb) (hvt : body.vcode.blocks[ti]? = some vt)
+    (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
+      vb.insts.size - 1)
+    (hj : nativeJumpB f body.ctx body.vcode
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) bi ti = true)
+    (ha : nativeEdgeAliasesB body.state.alias (body.state.alias.size + 1) t = true)
+    (hend : (s n).frame.body = []) (hterm : (s n).frame.term = .jump call)
+    (hstep : Clif.step env p (s n) = .next s')
+    (htgt : (s n).frame.func.block? call.block = some t)
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base))
+      (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR s'.frame.slots s'.mem w' := by
+  obtain ⟨file, world, hp, hh, hm'⟩ :=
+    body.source_prefix hbase hdsem hMR hctx hMRo bi start n entry s r hr hblock hentry
+      hready htrace hinitBound hnextBound ρ w hheld hm
+  rw [hexit] at hp
+  have hreg : ∀ x v, body.ctx.valueReg? x = some v → ∃ c, v = .vreg x c :=
+    fun x v hv => ⟨_, (nativeQCtxCheck_sound hctx).valueReg x v hv⟩
+  obtain ⟨file', hvstep, hh', hmem, hslots⟩ := nativeJump_enter
+    (sem := nativeQSem F Rd fn base) hb ht hs hv hvt hj hreg hend hterm hstep htgt ha
+    file world (fun label => (nativeQSem_driver hdsem).jump label world) hh
+  exact ⟨file', world, hp.trans (Star.single hvstep), hh', hslots ▸ hmem ▸ hm'⟩
+
+/-- Follow checked statements and a direct or split CBNZ into the selected successor. -/
+theorem NativeCheckedBody.source_block_brif {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (bi ti start n entry : Nat) (s : Nat → Clif.State) (r : Nat → LowerStmtReceipt)
+    (hr : ∀ j < n, body.state.receipts[start + j]? = some (r j))
+    (hblock : ∀ j < n, (r j).block = bi)
+    (hentry : 0 < n → (r 0).offset = entry)
+    (hready : nativeBodyReadyB body = true)
+    (htrace : ∀ j < n, NativeSourceStep body Rd env p (start + j) bi (r j) (s j) (s (j + 1)))
+    (hinitBound : 0 < n → NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      (r 0).before.nextVreg (s 0).frame.regs)
+    (hnextBound : ∀ j, j + 1 < n → nativeNextBoundB body (r j) (r (j + 1)) = true)
+    {t : Clif.Block} {vb vt : VBlock} {yes no : Clif.BlockCall} {cond : Nat}
+    {v : Clif.Val} {s' : Clif.State}
+    (hv : body.vcode.blocks[bi]? = some vb) (hvt : body.vcode.blocks[ti]? = some vt)
+    (hexit : (if n = 0 then entry else (r (n - 1)).offset + (r (n - 1)).after.emitted.size) =
+      vb.insts.size - 1)
+    (hend : (s n).frame.body = []) (hterm : (s n).frame.term = .brif cond yes no)
+    (hc : (s n).frame.get cond = .ok v) (hstep : Clif.step env p (s n) = .next s')
+    (htgt : (s n).frame.func.block? (if Clif.Sem.truthy v.bits then yes else no).block = some t)
+    (hcheck : nativeBrifTestB
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) cond v.ty vb = true)
+    (hroute :
+      let g := lowerFunction.resolve body.state.alias (body.state.alias.size + 1)
+      let call := if Clif.Sem.truthy v.bits then yes else no
+      let arm := if Clif.Sem.truthy v.bits then 0 else 1
+      nativeDirectArmB body.ctx body.vcode g call t bi arm ti = true ∨
+      ∃ ei edge, body.vcode.blocks[ei]? = some edge ∧
+        nativeSplitEdgeB body.ctx body.vcode g call t bi arm ei ti = true ∧
+        nativeEdgeAliasesB body.state.alias (body.state.alias.size + 1) t = true)
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base))
+      (.run ⟨bi, entry, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR s'.frame.slots s'.mem w' := by
+  obtain ⟨file, world, hp, hh, hm'⟩ :=
+    body.source_prefix hbase hdsem hMR hctx hMRo bi start n entry s r hr hblock hentry
+      hready htrace hinitBound hnextBound ρ w hheld hm
+  rw [hexit] at hp
+  have href := (nativeQSem_refines (Rd := Rd) (ctx := fn) hbase).1
+  rcases hroute with hd | ⟨ei, edge, he, hs, ha⟩
+  · obtain ⟨w', hnext, hheld', hmem, hslots, hw⟩ :=
+      nativeBrif_checked_direct href hv hvt hend hterm hc hstep hcheck hd htgt hh
+    exact ⟨file, w', hp.trans (Star.single hnext), hheld',
+      hMR _ _ _ _ hw.nf (hslots ▸ hmem ▸ hm')⟩
+  · have hreg : ∀ x v, body.ctx.valueReg? x = some v → ∃ c, v = .vreg x c :=
+      fun x v hv => ⟨_, (nativeQCtxCheck_sound hctx).valueReg x v hv⟩
+    obtain ⟨file', w', hnext, hheld', hmem, hslots, hw⟩ :=
+      nativeBrif_checked_split href (nativeQSem_driver hdsem).toDriverSemG
+        hv he hvt hend hterm hc hstep hcheck hs htgt ha hreg hh
+    exact ⟨file', w', hp.trans hnext, hheld', hMR _ _ _ _ hw.nf (hslots ▸ hmem ▸ hm')⟩
 
 end E2E
