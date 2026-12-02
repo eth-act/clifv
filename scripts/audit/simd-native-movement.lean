@@ -3,6 +3,7 @@ import FV.E2E.GuardedQSelect
 import FV.E2E.NativeQABI
 import FV.Backend.Proof.NativeQContext
 import FV.E2E.NativeReceiptSim
+import FV.E2E.NativeReceiptEdge
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -62,3 +63,26 @@ import FV.E2E.NativeReceiptSim
 #print axioms E2E.NativeCheckedBody.block_return
 #print axioms E2E.NativeCheckedBody.entry_return
 #print axioms E2E.NativeCheckedBody.source_block_return
+#print axioms E2E.nativeJump_step
+#print axioms E2E.nativeEdge_enterHeld
+#print axioms E2E.nativeJump_enter
+#print axioms E2E.nativeSplitEdge_sound
+#print axioms E2E.nativeBrif_split_step
+#print axioms E2E.nativeBrif_notZero
+#print axioms E2E.nativeBrifTestB_sound
+#print axioms E2E.nativeBrif_checked_split
+#print axioms E2E.nativeDirectArm_sound
+#print axioms E2E.nativeBrif_checked_direct
+#print axioms E2E.NativeCheckedBody.source_prefix
+#print axioms E2E.NativeCheckedBody.source_block_jump
+#print axioms E2E.NativeCheckedBody.source_block_brif
+#print axioms E2E.nativeBrifB_sound
+#print axioms E2E.nativeBrifB_frame
+#print axioms E2E.NativeCheckedBody.checked_block_brif
+#print axioms E2E.nativeJumpBlockB_sound
+#print axioms E2E.nativeTermsB_sound
+#print axioms E2E.nativeBodyBoundsB_sound
+#print axioms E2E.NativeCheckedBody.checked_block_jump
+#print axioms E2E.nativeBlockLayoutB_sound
+#print axioms E2E.nativeTrace_term
+#print axioms E2E.NativeCheckedBody.statement_at

@@ -11,6 +11,7 @@ import FV.Backend.Asm
 import FV.Backend.Regalloc
 import FV.E2E.NativeQABI
 import FV.E2E.NativeReceiptSim
+import FV.E2E.NativeReceiptEdge
 import FV.Front.Raw
 
 open Backend
@@ -46,15 +47,73 @@ def main (args : List String) : IO Unit := do
   let body ← checked (E2E.lowerNativeCheckedBody rf)
   let #[load, sel, cast] := body.state.receipts
     | throw (IO.userError "missing native statement receipts")
-  unless E2E.nativeBodyReadyB body && E2E.nativeNextBoundB body load sel &&
-      E2E.nativeNextBoundB body sel cast do
+  unless E2E.nativeBodyReadyB body && E2E.nativeBodyBoundsB body do
     throw (IO.userError "rejected actual load/select/bitcast receipts")
+  unless E2E.nativeBlockLayoutB body 0 0 load.offset do
+    throw (IO.userError "rejected actual native receipt layout")
+  if E2E.nativeBlockLayoutB body 0 0 (load.offset + 1) then
+    throw (IO.userError "accepted a statement entry shifted past the first receipt")
   let some (_, loadStmt) := (Backend.Proof.Driver.nativeSourceStmts rf).head?
     | throw (IO.userError "missing source load")
   if E2E.nativeStatementReadyB body loadStmt { load with trace := 0 :: load.trace } then
     throw (IO.userError "accepted a tampered memory selector trace")
   if E2E.nativeNextBoundB body sel { cast with before := { cast.before with nextVreg := sel.before.nextVreg } } then
     throw (IO.userError "accepted a freshness bound overlapping the previous result")
+  let jf ← checked ((Front.Raw.parseFunction [
+    "function %qjump(i8x16, i8x16) -> i8x16 {",
+    "block0(v0: i8x16, v1: i8x16):", "jump block1(v0)",
+    "block1(v2: i8x16):", "return v2", "}"]).mapError reprStr)
+  let jump ← checked (E2E.lowerNativeCheckedBody jf)
+  unless E2E.nativeTermsB jump do
+    throw (IO.userError "rejected static vector jump and return blocks")
+  let resolve := lowerFunction.resolve jump.state.alias (jump.state.alias.size + 1)
+  unless E2E.nativeJumpB jf jump.ctx jump.vcode resolve 0 1 do
+    throw (IO.userError "rejected actual vector jump")
+  let #[fromBlock, toBlock] := jump.vcode.blocks
+    | throw (IO.userError "missing direct jump blocks")
+  let wrong := { jump.vcode with blocks := #[{ fromBlock with branchArgs := #[.vreg 1 .float] }, toBlock] }
+  if E2E.nativeJumpB jf jump.ctx wrong resolve 0 1 then
+    throw (IO.userError "accepted substituted vector jump argument")
+  let some target := jf.blocks[1]? | throw (IO.userError "missing source jump target")
+  let aliases := jump.state.alias
+  unless E2E.nativeEdgeAliasesB aliases (aliases.size + 1) target do
+    throw (IO.userError "rejected actual vector jump aliases")
+  if E2E.nativeEdgeAliasesB #[some 1, some 2, none] 4 target then
+    throw (IO.userError "accepted an alias chain capturing a destination parameter")
+  let cf ← checked ((Front.Raw.parseFunction [
+    "function %qbranch(i32, i8x16, i8x16) -> i8x16 {",
+    "block0(v0: i32, v1: i8x16, v2: i8x16):", "brif v0, block1(v1), block1(v2)",
+    "block1(v3: i8x16):", "return v3", "}"]).mapError reprStr)
+  let branched ← checked (E2E.lowerNativeCheckedBody cf)
+  unless E2E.nativeBrifB branched 0 do
+    throw (IO.userError "rejected static vector conditional block")
+  let [branch, join] := cf.blocks | throw (IO.userError "missing source conditional blocks")
+  let Clif.Terminator.brif _ yes no := branch.term | throw (IO.userError "missing source brif")
+  let g := lowerFunction.resolve branched.state.alias (branched.state.alias.size + 1)
+  let some vbranch := branched.vcode.blocks[0]? | throw (IO.userError "missing VCode conditional block")
+  unless E2E.nativeBrifTestB g 0 .i32 vbranch do
+    throw (IO.userError "rejected actual i32 conditional test")
+  if E2E.nativeBrifTestB g 0 .i64 vbranch || E2E.nativeBrifTestB g 1 .i32 vbranch then
+    throw (IO.userError "accepted conditional test with wrong width or operand")
+  let df ← checked ((Front.Raw.parseFunction [
+    "function %qdirect(i32, i8x16) -> i8x16 {",
+    "block0(v0: i32, v1: i8x16):", "brif v0, block1, block2(v1)",
+    "block1:", "return v1", "block2(v2: i8x16):", "return v2", "}"]).mapError reprStr)
+  let direct ← checked (E2E.lowerNativeCheckedBody df)
+  let [start, endBlock, _] := df.blocks | throw (IO.userError "missing direct conditional blocks")
+  let Clif.Terminator.brif _ plain split := start.term | throw (IO.userError "missing mixed brif")
+  let dg := lowerFunction.resolve direct.state.alias (direct.state.alias.size + 1)
+  unless E2E.nativeDirectArmB direct.ctx direct.vcode dg plain endBlock 0 0 1 do
+    throw (IO.userError "rejected empty direct conditional edge")
+  if E2E.nativeDirectArmB direct.ctx direct.vcode dg plain endBlock 0 1 1 ||
+      E2E.nativeDirectArmB direct.ctx direct.vcode dg split endBlock 0 0 1 then
+    throw (IO.userError "accepted wrong arm or nonempty direct copy")
+  let checkEdge := E2E.nativeBrifArmB branched.ctx branched.vcode branched.state.alias
+    (branched.state.alias.size + 1)
+  unless checkEdge yes join 0 0 1 && checkEdge no join 0 1 1 do
+    throw (IO.userError "rejected actual vector conditional edges")
+  if checkEdge no join 0 0 1 || checkEdge yes join 0 1 1 then
+    throw (IO.userError "accepted swapped vector conditional arguments")
   let f ← checked ((Front.Raw.parseFunction [
     "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",
     "block0(v0: i64, v1: i8x16, v2: i8x16, v3: i64):", "v4 = select v0, v1, v2", "return v4", "}"]).mapError reprStr)
