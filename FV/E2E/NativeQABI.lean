@@ -420,6 +420,31 @@ theorem nativeArgStores_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Se
       rw [add_ofNat_add] at he
       exact add_ofNat_ne (k := k) (k' := off + j) (by omega) (by omega) (by omega) he
 
+/-- Run exactly the stores selected by the native call-argument constructor,
+using its checked layout rather than a separately chosen store schedule. -/
+theorem nativeArgStores_run_layout {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR) (cls : Nat → RegClass) (ρ : Nat → CV)
+    (locs : List ArgLoc) (args bytes : List Nat) (hlen : locs.length = args.length)
+    (hl : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hform : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    {sl : List (Clif.SlotId × Nat)} {cm : Clif.Mem} {w : Arm.ArmState} (hm : MR sl cm w) :
+    ∃ w', seqRun (withQMem F Rd ctx base)
+        (nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes)) ρ w =
+        some (.fall ρ w') ∧ MR sl cm w' ∧ spOf w' = spOf w ∧
+      ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+        Arm.read_mem_bytes e.2.2 (spOf w + BitVec.ofNat 64 e.1) w' =
+          (ρ e.2.1).setWidth (e.2.2 * 8) := by
+  obtain ⟨w', hr, hm', hs, hbytes, _⟩ :=
+    nativeArgStores_run hM hFP hMR hOut cls ρ (stackEnts ((locs.zip args).zip bytes))
+      0 sl cm w (by rwa [stackEnts_slots_of_length _ _ _ hlen]) hform hm
+  refine ⟨w', ?_, hm', hs, hbytes⟩
+  rw [zip3_map, nativeArgStores_map]
+  exact hr
+
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
 call fragment. -/

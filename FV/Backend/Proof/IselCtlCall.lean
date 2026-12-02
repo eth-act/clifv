@@ -626,6 +626,35 @@ theorem zip3_map (g : Nat → Reg) : ∀ (locs : List ArgLoc) (args bytes : List
   | _ :: _, _ :: _, [] => by simp
   | l :: locs, a :: args, b :: bytes => by simp [zip3_map g locs args bytes]
 
+/-- Project the emitted native stores to the same ordered stack entries used
+by the symbolic outgoing-area proof, without dropping any stack row. -/
+theorem nativeArgStores_map (cls : Nat → RegClass) :
+    ∀ (rows : List ((ArgLoc × Nat) × Nat)),
+      nativeArgStores (rows.map fun q => ((q.1.1, Reg.vreg q.1.2 (cls q.1.2)), q.2)) =
+        nativeArgStores ((stackEnts rows).map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b))
+  | [] => rfl
+  | ((.reg p, x), b) :: rows => by
+    exact nativeArgStores_map cls rows
+  | ((.stack off, x), b) :: rows => by
+    have ih := nativeArgStores_map cls rows
+    by_cases h : b = 16 <;>
+      simpa only [List.map_cons, nativeArgStores, stackEnts, List.filterMap_cons, h,
+        ite_true, ite_false] using congrArg (List.cons
+          (if b = 16 then .store .fpuStore128 (.vreg x (cls x)) (.spOffset off) trustedFlags
+            else stackArgStore (.vreg x (cls x)) b (.spOffset off))) ih
+
+/-- The stack entries used by the native store fold have the exact offsets
+and widths checked by the ABI, when there is one value per location. -/
+theorem stackEnts_slots_of_length :
+    ∀ (locs : List ArgLoc) (args bytes : List Nat), locs.length = args.length →
+      (stackEnts ((locs.zip args).zip bytes)).map (fun e => (e.1, e.2.2)) = stackSlots locs bytes
+  | [], _, _, _ => by simp [stackEnts, stackSlots]
+  | _ :: _, [], _, h => by simp at h
+  | _ :: _, _ :: _, [], _ => by simp [stackEnts, stackSlots]
+  | loc :: locs, x :: args, b :: bytes, h => by
+    have ih := stackEnts_slots_of_length locs args bytes (by simpa using h)
+    cases loc <;> simp [stackEnts, stackSlots] at ih ⊢ <;> exact ih
+
 theorem argRegPairs_map : ∀ (T : List ((ArgLoc × Nat) × Nat)),
     argRegPairs (T.map fun q => ((q.1.1, Reg.vreg q.1.2 .int), q.2)) = retPairs (regPairsOf T)
   | [] => rfl
