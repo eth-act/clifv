@@ -126,16 +126,26 @@ theorem qStackArg_store_entry (ctx : FnCtx) (env : Env) (caller : Arm.ArmState)
       Arm.read_mem_bytes_of_write_mem_bytes_same (n := 16) (by decide)]
     simpa [VHolds, payload, Arm.read_sfp, regVal] using hv
 
-/-- A call transfer that changes only control registers keeps the incoming stack argument. -/
-theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
-    (h : StackArgAt v off s) (hsp : spv t = spv s) (hmem : t.mem = s.mem)
-    (hprog : t.program = s.program) : StackArgAt v off t := by
+/-- Preserving the bytes of one outgoing slot is enough to retain that
+argument across writes to other slots. -/
+theorem stackArgAt_of_slot_bytes {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
+    (h : StackArgAt v off s) (hsp : spv t = spv s) (hprog : t.program = s.program)
+    (hmem : ∀ k < v.ty.bytes,
+      t.mem (spv s + BitVec.ofNat 64 off + BitVec.ofNat 64 k) =
+        s.mem (spv s + BitVec.ofNat 64 off + BitVec.ofNat 64 k)) :
+    StackArgAt v off t := by
   constructor
   · simpa [hsp] using h.fits
   · intro k hk
     simpa [hsp, CodeAddr, hprog] using h.noCode k hk
-  · rw [hsp, read_mem_bytes_congr (s := t) (t := s) _ _ (fun k _ => by rw [hmem])]
+  · rw [hsp, read_mem_bytes_congr (s := t) (t := s) _ _ hmem]
     exact h.bytes
+
+/-- A call transfer that changes only control registers keeps the incoming stack argument. -/
+theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
+    (h : StackArgAt v off s) (hsp : spv t = spv s) (hmem : t.mem = s.mem)
+    (hprog : t.program = s.program) : StackArgAt v off t :=
+  stackArgAt_of_slot_bytes h hsp hprog (fun _ _ => by rw [hmem])
 
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
