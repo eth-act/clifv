@@ -1,0 +1,98 @@
+import FV.E2E.NativeReceiptMachine
+
+namespace E2E
+
+open Backend Backend.Proof
+
+/-- Static evidence tied to one original function, one allocation, and the
+binary produced by the normal emitter. This does not assert the runtime
+entry or memory premises of the native machine theorem. -/
+structure NativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) where
+  body : NativeCheckedBody f
+  dests : List Nat
+  locs : List ArgLoc
+  area : Nat
+  pins : List (Reg × Reg)
+  ctxOk : nativeQCtxCheck f body.ctx = true
+  bodyReady : nativeBodyReadyB body = true
+  bodyDefs : nativeBodyDefsB body = true
+  entryOk : nativeEntryStaticB f body.ctx
+    (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
+    locs area dests pins = true
+  destsFixed : dests.all (fun d =>
+    nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d) = true
+  cfgOk : nativeProjectedCFGB body (nativeProjectedAvailability body) = true
+  layoutOk : nativeProjectedLayoutB body
+    (1 + (nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)).length) = true
+  noEntry : nativeProjectedNoEntryB f = true
+  vc : VCode
+  prepOk : Driver.prepCheck body.vcode vc = true
+  allocOk : checkAlloc vc rf = .ok ()
+  exactOk : nativeExactOpsB vc = true
+  af : AFunc
+  lowered : lowerRFunc vc rf = .ok af
+  formsOk : formsCoveredNativeQB ⟨k, af.slotBase⟩ vc = true
+  asm : FnAsm
+  emitted : emitFunc k af = .ok asm
+  bin : FnBin
+  encoded : asm.layout = .ok bin
+
+private def requireNative (b : Bool) (err : String) : Except String (PLift (b = true)) :=
+  if h : b = true then .ok ⟨h⟩ else .error err
+
+/-- Check original native lowering, ABI entry and the supplied allocation,
+then produce the exact assembly and binary that the receipt describes. -/
+def checkNativeReceiptArtifact (f : Clif.Function) (k : Nat) (rf : RFunc) :
+    Except String (NativeReceiptArtifact f k rf) := do
+  let body ← lowerNativeCheckedBody f
+  let (locs, area) ← sigArgLocsWithQMem true f.sig
+  let some entry := f.blocks.head? | throw "native SIMD entry block missing"
+  let dests := entry.params.map Prod.fst
+  let tys := f.sig.params.map Clif.AbiParam.ty
+  let pins := nativeRegisterPins dests locs tys
+  let rename := lowerFunction.resolve body.state.alias (body.state.alias.size + 1)
+  let ⟨hctx⟩ ← requireNative (nativeQCtxCheck f body.ctx) "native SIMD source context rejected"
+  let ⟨hready⟩ ← requireNative (nativeBodyReadyB body) "native SIMD instruction receipt rejected"
+  let ⟨hdefs⟩ ← requireNative (nativeBodyDefsB body) "native SIMD definition receipt rejected"
+  let ⟨he⟩ ← requireNative (nativeEntryStaticB f body.ctx rename body.vcode locs area dests pins)
+    "native SIMD ABI entry receipt rejected"
+  let ⟨hfixed⟩ ← requireNative (dests.all fun d =>
+      nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d)
+    "native SIMD entry destination was renamed"
+  let ⟨hcfg⟩ ← requireNative (nativeProjectedCFGB body (nativeProjectedAvailability body))
+    "native SIMD projected control flow rejected"
+  let ⟨hl⟩ ← requireNative (nativeProjectedLayoutB body (1 + (nativeStackCode dests locs tys).length))
+    "native SIMD projected layout rejected"
+  let ⟨hn⟩ ← requireNative (nativeProjectedNoEntryB f) "native SIMD control flow re-enters the entry block"
+  let vc ← prepare body.vcode
+  let ⟨hp⟩ ← requireNative (Driver.prepCheck body.vcode vc) "native SIMD preparation receipt rejected"
+  let checked : PLift (checkAlloc vc rf = .ok ()) ← match h : checkAlloc vc rf with
+    | .error e => throw e
+    | .ok () => pure ⟨h⟩
+  let ⟨hx⟩ ← requireNative (nativeExactOpsB vc) "native SIMD prepared instruction has havoc or clobbers"
+  let a : {af // lowerRFunc vc rf = .ok af} ← match h : lowerRFunc vc rf with
+    | .error e => throw e
+    | .ok af => pure ⟨af, h⟩
+  let ⟨hf⟩ ← requireNative (formsCoveredNativeQB ⟨k, a.1.slotBase⟩ vc)
+    "native SIMD prepared form coverage rejected"
+  let s : {asm // emitFunc k a.1 = .ok asm} ← match h : emitFunc k a.1 with
+    | .error e => throw e
+    | .ok asm => pure ⟨asm, h⟩
+  let b : {bin // s.1.layout = .ok bin} ← match h : s.1.layout with
+    | .error e => throw e
+    | .ok bin => pure ⟨bin, h⟩
+  pure ⟨body, dests, locs, area, pins, hctx, hready, hdefs, he, hfixed, hcfg, hl, hn,
+    vc, hp, checked.down, hx, a.1, a.2, hf, s.1, s.2, b.1, b.2⟩
+
+/-- The checked layout index agrees with the schedule for typed runtime arguments. -/
+theorem NativeReceiptArtifact.projectedLayout {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) {F : BitVec 64 → Prop} {args : List Clif.Val}
+    {w : Arm.ArmState} (hargs : NativeQArgsAtEntry F f.sig args w) :
+    nativeProjectedLayoutB r.body (1 + (nativeStackSchedule r.dests r.locs args).length) = true := by
+  obtain ⟨_, _, _, hty, _, _⟩ := hargs
+  have he := congrArg List.length (nativeStackSchedule_code r.dests r.locs args)
+  rw [List.length_map, hty] at he
+  rw [he]
+  exact r.layoutOk
+
+end E2E
