@@ -1,5 +1,6 @@
 import FV.Backend.Proof.NativeQSelect
 import FV.E2E.RegLevelMachine
+import FV.E2E.RegLevelGoodX
 
 namespace Backend.Proof
 
@@ -162,5 +163,26 @@ theorem os_qSelect_emitted_hooked {F : BitVec 64 → Prop} {X : ExtSem} {H : Arm
     (by omega : N ≤ 31) (by omega : M ≤ 31) hemit
     (by simpa only [(qSelect_emission_stable hemit).1 far] using hslice)
   exact ⟨hc, Option.some.inj (hr.symm.trans hh) ▸ post⟩
+
+/-- Every instruction in the Q-select diamond is unhooked and has no memory
+reads. A successor immediately after any diamond instruction is a valid
+next PC, including the two branch targets. -/
+theorem RL.goodX_qSelect_line {R : RL} (hR : R.Wf) {u : Arm.ArmState}
+    {j k : Nat} {x y : Insn} {cond : Cond} {d n m : Nat}
+    (hx : x ∈ [Insn.bcondRel cond 12, .fpuMove128 (.v d) (.v m),
+      .b .skip, .fpuMove128 (.v d) (.v n)])
+    (hy : y ∈ [Insn.bcondRel cond 12, .fpuMove128 (.v d) (.v m),
+      .b .skip, .fpuMove128 (.v d) (.v n)])
+    (hj : R.L[j]? = some (.ins x)) (hk : R.L[k]? = some (.ins y))
+    (hpc : Arm.r .PC u = R.pcOf j)
+    (hn : Arm.r .PC (R.step u) = R.pcOf (k + 1))
+    (hg : R.Good u) (herr : Arm.r .ERR u = .None)
+    (hp : u.program = R.fb.program R.base) : R.GoodX u := by
+  have hn' : R.NextOk u (R.step u) := RL.nextOk_succ hk (by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hy
+    rcases hy with rfl | rfl | rfl | rfl <;> rfl) hn
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hx
+  rcases hx with rfl | rfl | rfl | rfl <;>
+    exact RL.goodX_ofIns hR hj hpc rfl rfl hg herr hp hn' (RL.readsAt_noLoad hR hj hpc rfl)
 
 end Backend.Proof
