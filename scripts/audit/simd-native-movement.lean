@@ -111,3 +111,4 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeCheckedBody.projected_stmt_step
 #print axioms E2E.NativeCheckedBody.projected_stmt_sequence
 #print axioms E2E.nativeEdge_projectHeld
+#print axioms E2E.nativeEdge_projectDFG

@@ -961,6 +961,54 @@ theorem nativeEdge_projectHeld {fr fr' : Clif.Frame} {call : Clif.BlockCall}
     rw [Driver.parCopyEnv_other hsafe]
     exact hh x v ((Driver.restrict_regs_of_mem hxA).trans ((Driver.setMany_other hset hm).symm.trans hx))
 
+/-- A branch preserves the projected DFG: inherited values retain their
+operands, and destination parameters have types but no instruction definition. -/
+theorem nativeEdge_projectDFG {ctx : Ctx} {fr fr' : Clif.Frame} {call : Clif.BlockCall}
+    {target : Clif.Block} {A B : List Clif.ValueId}
+    (he : Clif.enterBlock fr call = .ok fr') (ht : fr.func.block? call.block = some target)
+    (hnd : (target.params.map Prod.fst).Nodup) (hparams : nativeEntryDFGB ctx target = true)
+    (hdfg : DFGCons ctx (Driver.restrict fr A))
+    (hkeep : ∀ x ∈ B, x ∉ target.params.map Prod.fst → x ∈ A)
+    (hstable : ∀ x ∈ B, x ∉ target.params.map Prod.fst → ∀ d info cl,
+      ctx.defInst? x = some d → ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ B ∧ y ∉ target.params.map Prod.fst) :
+    DFGCons ctx (Driver.restrict fr' B) := by
+  obtain ⟨b, args, regs, hb, _, htypes, hset, rfl⟩ := Driver.enterBlock_spec he
+  rw [ht] at hb
+  cases hb
+  refine ⟨?_, ?_⟩
+  · intro x d info cl v hd hi hc hp hv
+    have hxB : x ∈ B := Driver.restrict_regs_isSome (by rw [hv]; rfl)
+    rw [Driver.restrict_regs_of_mem hxB] at hv
+    change regs x = some v at hv
+    by_cases hx : x ∈ target.params.map Prod.fst
+    · obtain ⟨q, hq, hqx⟩ := List.mem_map.mp hx
+      have hn := (nativeEntryDFGB_param hparams hq).2
+      rw [hqx, hd] at hn
+      cases hn
+    · have hbefore := (Driver.restrict_regs_of_mem (fr := fr) (hkeep x hxB hx)).trans
+        ((Driver.setMany_other hset hx).symm.trans hv)
+      obtain ⟨vals, hev, hval⟩ := hdfg.1 x d info cl v hd hi hc hp hbefore
+      refine ⟨vals, fun cm => ?_, hval⟩
+      refine (Driver.evalInst_congr (fr := Driver.restrict fr A) ?_ ?_ cm cl ?_).trans (hev cm)
+      · rfl
+      · rfl
+      · intro y hy
+        obtain ⟨hyB, hyP⟩ := hstable x hxB hx d info cl hd hi hc hp y hy
+        rw [Driver.restrict_regs_of_mem hyB, Driver.restrict_regs_of_mem (hkeep y hyB hyP)]
+        exact Driver.setMany_other hset hyP
+  · intro x ty v hty hv
+    have hxB : x ∈ B := Driver.restrict_regs_isSome (by rw [hv]; rfl)
+    rw [Driver.restrict_regs_of_mem hxB] at hv
+    change regs x = some v at hv
+    by_cases hx : x ∈ target.params.map Prod.fst
+    · obtain ⟨q, hq, hqx, hvty⟩ := Driver.setMany_param_ty hset hnd htypes hx hv
+      have hc := (nativeEntryDFGB_param hparams hq).1
+      rw [hqx, hty] at hc
+      exact (congrArg CTy.ofClif hvty).trans (Option.some.inj hc).symm
+    · exact hdfg.2 x ty v hty ((Driver.restrict_regs_of_mem (hkeep x hxB hx)).trans
+        ((Driver.setMany_other hset hx).symm.trans hv))
+
 /-- Simulate a successful source transfer using the static terminator receipt.
 The destination and the conditional operand come from the source step, not
 from an externally supplied machine trace. -/
