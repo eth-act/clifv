@@ -188,39 +188,53 @@ theorem nativeNotZero64B_sound {F : BitVec 64 → Prop} {isem : Sem}
     exact nativeNotZero64_cond ht hx ⟨by simpa using he, hm, by simp⟩
   · cases h
 
-/-- Validate the complete selector output for the direct i64 condition case.
+/-- Validate the complete selector output for a direct i32 or i64 condition.
 The selected code must compare the actual input against zero and select the
 two source registers in order. -/
-def nativeSelect64B (ctx : Ctx) (st st' : LState) (c x y : Nat) (out : V) : Bool :=
+def nativeSelectDirectB (sz : OperandSize) (ctx : Ctx) (st st' : LState) (c x y : Nat) (out : V) : Bool :=
   let d := st.nextVreg
   match out with
   | .regsVec [[.vreg dst .float]] =>
-    (dst == d) && decide (ctx.valueType? c = some (.int 64)) &&
+    (dst == d) && decide (ctx.valueType? c = some (.int sz.bits)) &&
       decide (c < d ∧ x < d ∧ y < d) &&
       decide (st'.nextVreg = d + 1) &&
       decide (st'.emitted = st.emitted ++
-        #[cmpXzr .size64 c, .vecCSel (.vreg d .float) (.vreg x .float) (.vreg y .float) .ne])
+        #[cmpXzr sz c, .vecCSel (.vreg d .float) (.vreg x .float) (.vreg y .float) .ne])
   | _ => false
 
-/-- The checked direct i64 vector select receipt implies the source statement
+/-- The checked direct integer vector select receipt implies the source statement
 contract, without a separate assumption about condition compilation. -/
-theorem nativeSelect64B_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+theorem nativeSelectDirectB_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {lctx : Ctx}
     {st st' : LState} {c x y : Nat} {out : V} {sh : Clif.VShape} {results : List Nat}
     (hb : Refines F base) (hMR : MRStable F MR)
-    (hcheck : nativeSelect64B lctx st st' c x y out = true) :
+    {sz : OperandSize} (hcheck : nativeSelectDirectB sz lctx st st' c x y out = true) :
     ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
       LowerInstOk (nativeQSem F Rd ctx base) MR env p lctx
         (.select (.vec sh) c x y) results st rss st' ms := by
-  unfold nativeSelect64B at hcheck
+  unfold nativeSelectDirectB at hcheck
   split at hcheck
   · rename_i d
     simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hcheck
     obtain ⟨⟨⟨⟨rfl, ht⟩, hc, hx, hy⟩, hn⟩, he⟩ := hcheck
     obtain ⟨hR, _, _, hQ⟩ := nativeQSem_refines (Rd := Rd) (ctx := ctx) hb
-    have hcond := nativeNotZero64_cond (F := F) (isem := nativeQSem F Rd ctx base) ht hc (Frag.nil _)
-    have hflag : CondFlag cmpXzr (.data 123 1 [.reg (.vreg c .int), .data 93 1 []])
-        (cmpXzr .size64 c) .ne := Or.inr (Or.inl ⟨c, 1, .size64, rfl, rfl, rfl, rfl⟩)
+    let i := match sz with | .size32 => 0 | .size64 => 1
+    have hi : OperandSize.ofIdx? i = some sz := by cases sz <;> rfl
+    have hcond : CondCode F (nativeQSem F Rd ctx base) lctx st st
+        (.data 123 1 [.reg (.vreg c .int), .data 93 i []])
+        (fun fr b => ∃ v, fr.regs c = some v ∧ b = Clif.Sem.truthy v.bits) := by
+      refine CondCode.notZero hi (Frag.nil _) hc ?_
+      rintro fr ρ b hh hdf ⟨v, hv, rfl⟩
+      refine ⟨UsesLo.nil _ _, .inr (by simp [hv]), fun w => Runs.nil ?_⟩
+      have hty := vholds_ty hdf ht hv
+      obtain ⟨vty, vb⟩ := v
+      cases sz <;> cases vty <;> simp [CTy.ofClif, OperandSize.bits] at hty
+      · rw [opnd32_setWidth]
+        exact congrArg (fun x : BitVec 32 => x != 0) (hh c _ hv)
+      · rw [opnd64_vholds (hh c _ hv)]
+        rfl
+    have hflag : CondFlag cmpXzr (.data 123 1 [.reg (.vreg c .int), .data 93 i []])
+        (cmpXzr sz c) .ne := Or.inr (Or.inl ⟨c, i, sz, rfl, hi, rfl, rfl⟩)
     obtain ⟨_, ms, hf, hsem⟩ := condCode_qselect hR hQ hcond hflag
       (ca := .float) (cb := .float) hx hy
     have hem : st'.emitted = st.emitted ++ ms.toArray := by
