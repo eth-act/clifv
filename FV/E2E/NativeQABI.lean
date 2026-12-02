@@ -355,4 +355,46 @@ theorem nativeQEntryLoad_seq {F Rd : BitVec 64 → Prop} {sig : Clif.Signature}
     simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV]
     rfl
 
+/-- Incoming Q loads can run consecutively: earlier loads do not change the
+frame pointer or any byte read by a later incoming load. -/
+theorem nativeQEntryLoads_run (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem)
+    (rows : List (Nat × Nat × CV)) (ρ : Nat → CV) (w : Arm.ArmState)
+    (hread : ∀ q ∈ rows,
+      let a := xreg 29 w + BitVec.ofInt 64 (16 + (q.2.1 : Int))
+      Avoids F 16 a ∧ (∀ k < 16, Rd (a + BitVec.ofNat 64 k)) ∧
+        Arm.read_mem_bytes 16 a w = q.2.2) :
+    ∃ w', SameWorld F w' w ∧
+      seqRun (withQMem F Rd ctx base)
+        (rows.map fun (d, off, _) =>
+          .load .fpuLoad128 (.vreg d .float) (.fpOffset (16 + (off : Int))) trustedFlags) ρ w =
+        some (.fall (rows.foldl (fun regs (d, _, v) => upd regs d v) ρ) w') := by
+  induction rows generalizing ρ w with
+  | nil => exact ⟨w, SameWorld.refl F w, rfl⟩
+  | cons q qs ih =>
+    obtain ⟨d, off, v⟩ := q
+    let a := xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))
+    have hg := hread (d, off, v) (by simp)
+    obtain ⟨w₁, hl, hw₁⟩ := withQMem_load F Rd ctx base d (.fpOffset (16 + (off : Int)))
+      trustedFlags [] w a rfl hg.1 hg.2.1
+    have hfp : xreg 29 w₁ = xreg 29 w := hw₁.1 (.GPR 29#5) (by simp [Masked])
+    have htailRead : ∀ q ∈ qs,
+        let a := xreg 29 w₁ + BitVec.ofInt 64 (16 + (q.2.1 : Int))
+        Avoids F 16 a ∧ (∀ k < 16, Rd (a + BitVec.ofNat 64 k)) ∧
+          Arm.read_mem_bytes 16 a w₁ = q.2.2 := by
+      intro q hq
+      dsimp only
+      rw [hfp]
+      obtain ⟨hav, hrd, hv⟩ := hread q (List.mem_cons_of_mem _ hq)
+      exact ⟨hav, hrd, (read_mem_bytes_sameWorld hw₁ hav).trans hv⟩
+    obtain ⟨w₂, hw₂, htail⟩ := ih (upd ρ d v) w₁ htailRead
+    refine ⟨w₂, hw₂.trans hw₁, ?_⟩
+    have hops : (MInst.load .fpuLoad128 (.vreg d .float)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .float, .def, .late, .reg⟩] := rfl
+    have hu : vuses #[(⟨d, .float, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    have hv : Arm.read_mem_bytes 16 a w = v := hg.2.2
+    rw [hv] at hl
+    simp only [List.map_cons, List.foldl_cons, seqRun, hops, hu, hl]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, htail, SeqEnd.succ]
+
 end E2E
