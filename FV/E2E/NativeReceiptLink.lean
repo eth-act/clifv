@@ -31,6 +31,23 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
   exact ⟨trace, remaining, hstart, hsteps, hrest⟩
 
+/-- Read native callee results at the physical return pins in order. The
+caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/
+theorem nativeLinkedReturn_prefixHold {t : Arm.ArmState} {pins : List (Reg × Reg)}
+    {vals shadow : List Clif.Val} (hlen : pins.length = (vals ++ shadow).length)
+    (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+      ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin)) :
+    PrefixHold vals (pins.map fun pin => regVal t pin.2) := by
+  refine ⟨by simp [hlen], ?_⟩
+  intro i v x hv hx
+  have hi := (List.getElem?_eq_some_iff.mp hv).1
+  have hv' : (vals ++ shadow)[i]? = some v := by
+    rwa [List.getElem?_append_left hi]
+  obtain ⟨reg, pin, hp, hval⟩ := hout i v hv'
+  rw [List.getElem?_map, hp] at hx
+  cases hx
+  exact hval
+
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
 def NativeReceiptArtifact.linkArt {f : Clif.Function} {k : Nat} {rf : RFunc}
