@@ -262,7 +262,8 @@ theorem NativeCheckedBody.projected_prefix {F Rd : BitVec 64 → Prop} {fn : FnC
     | succ j ih =>
       intro hj
       have hlt : j < b.body.length := by omega
-      refine (htrace j hlt).projectDFG hready hctx hdefs (hr j hlt) (ih (by omega)) ?_ (hflow j hlt)
+      refine (htrace j hlt).projectDFG (fun _ hs => nativeBodyReadyB_sound hready hs (hr j hlt))
+        hctx hdefs (hr j hlt) (ih (by omega)) ?_ (hflow j hlt)
       intro S hS
       simp only [List.mem_cons, List.not_mem_nil, or_false] at hS
       rcases hS with rfl | rfl
