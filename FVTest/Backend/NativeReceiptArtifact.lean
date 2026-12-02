@@ -10,21 +10,27 @@ private def runUntil (pc : BitVec 64) : Nat → Arm.ArmState → Arm.ArmState
 
 private def entrySP : BitVec 64 := 0x20000
 
-private def runFixture (allocate : VCode → IO RFunc) (src : String) (input : Arm.ArmState) :
-    IO Arm.ArmState := do
+private def buildFixture (allocate : VCode → IO RFunc) (src : String) : IO FnBin := do
   let p ← IO.ofExcept (Clif.parse src)
   let some f := p.funcs.head? | throw (IO.userError "missing witness function")
   let prepared ← IO.ofExcept (prepareNativeReceipt f)
   let rf ← allocate prepared.vc
   let receipt ← IO.ofExcept (prepared.emit 0 rf)
+  pure receipt.bin
+
+private def runEncoded (bin : FnBin) (input : Arm.ArmState) : IO Arm.ArmState := do
   let ra : BitVec 64 := 0x10000
-  let s := Arm.set_program input (receipt.bin.program 0)
+  let s := Arm.set_program input (bin.program 0)
   let s := Arm.write_gpr 64 30 ra (Arm.write_gpr 64 31 entrySP s)
   let t := runUntil ra 128 s
   unless Arm.read_pc t == ra do
     throw (IO.userError s!"SIMD artifact did not return: {repr (Arm.read_err t)}")
   unless Arm.read_gpr 64 31 t == entrySP do throw (IO.userError "SIMD artifact did not restore SP")
   pure t
+
+private def runFixture (allocate : VCode → IO RFunc) (src : String) (input : Arm.ArmState) :
+    IO Arm.ArmState := do
+  runEncoded (← buildFixture allocate src) input
 
 private def vectorReturn (allocate : VCode → IO RFunc) : IO Unit := do
   let first : BitVec 128 := 0xFFEEDDCCBBAA99887766554433221100
@@ -59,10 +65,24 @@ private def vectorStackArgument (allocate : VCode → IO RFunc) : IO Unit := do
   unless Arm.read_sfp 128 0 t == incoming && Arm.read_mem_bytes 16 entrySP t == incoming do
     throw (IO.userError "ninth SIMD argument was not returned unchanged from its stack slot")
 
+private def vectorSelectBitcast (allocate : VCode → IO RFunc) : IO Unit := do
+  let bin ← buildFixture allocate
+    ("function %choose_bits(i32, i8x16, i8x16) -> i32x4 {\n" ++
+      "block0(v0: i32, v1: i8x16, v2: i8x16):\n" ++
+      "    v3 = select v0, v1, v2\n    v4 = bitcast.i32x4 little v3\n    return v4\n}\n")
+  let yes : BitVec 128 := 0x0123456789ABCDEF0011223344556677
+  let no : BitVec 128 := 0xFEDCBA9876543210FFEEDDCCBBAA9988
+  let s := Arm.write_sfp 128 1 no (Arm.write_sfp 128 0 yes Arm.ArmState.default)
+  let y ← runEncoded bin (Arm.write_gpr 64 0 7 s)
+  let n ← runEncoded bin s
+  unless Arm.read_sfp 128 0 y == yes && Arm.read_sfp 128 0 n == no do
+    throw (IO.userError "SIMD select or bitcast changed the chosen bits")
+
 private def runWitnesses (allocate : VCode → IO RFunc) : IO Unit := do
   vectorReturn allocate
   vectorMemory allocate
   vectorStackArgument allocate
+  vectorSelectBitcast allocate
 
 #eval runWitnesses (fun vc => pure (spillAlloc vc))
 
