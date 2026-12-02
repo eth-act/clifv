@@ -851,4 +851,57 @@ theorem nativeStackSchedule_get_payload (rows : List (NativeStackArg × Clif.Val
       simp [upd]
     · exact ih _ hn.2 htail
 
+/-- Distinct source parameters cannot alias two stack argument destinations. -/
+theorem nativeStackSchedule_nodup {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} (hd : dests.Nodup) :
+    ((nativeStackSchedule dests locs args).map (·.1.dst)).Nodup := by
+  induction dests generalizing locs args with
+  | nil => simp [nativeStackSchedule]
+  | cons d ds ih =>
+    obtain ⟨hn, hd⟩ := List.nodup_cons.mp hd
+    cases locs with
+    | nil => simp [nativeStackSchedule]
+    | cons loc ls =>
+      cases args with
+      | nil => simp [nativeStackSchedule]
+      | cons v vs =>
+        cases loc with
+        | reg r => simpa [nativeStackSchedule] using ih (locs := ls) (args := vs) hd
+        | stack off =>
+          change (d :: (nativeStackSchedule ds ls vs).map (·.1.dst)).Nodup
+          refine List.nodup_cons.mpr ⟨?_, ih hd⟩
+          intro hm
+          obtain ⟨⟨q, a⟩, hq, he⟩ := List.mem_map.mp hm
+          obtain ⟨⟨dst, loc, arg⟩, hzip, hout⟩ := List.mem_filterMap.mp hq
+          cases loc with
+          | reg r => cases hout
+          | stack off' =>
+            cases hout
+            exact hn (he ▸ (List.of_mem_zip hzip).1)
+
+/-- The final stack-entry register file holds each source stack argument,
+independently of the register file before the stack loads. -/
+theorem nativeEntryStack_held {F : BitVec 64 → Prop} {f : Clif.Function}
+    {lctx : Ctx} {rename : Reg → Reg} {vc : VCode} {locs : List ArgLoc} {area : Nat}
+    {dests : List Nat} {pins : List (Reg × Reg)} {args : List Clif.Val}
+    {w : Arm.ArmState} {ρ : Nat → CV}
+    (h : NativeQArgsAtEntry F f.sig args w)
+    (hc : nativeEntryStaticB f lctx rename vc locs area dests pins = true)
+    {q : NativeStackArg} {v : Clif.Val} (hq : (q, v) ∈ nativeStackSchedule dests locs args) :
+    VHolds v ((nativeStackSchedule dests locs args).foldl
+      (fun file (p, _) => upd file p.dst (p.payload w)) ρ q.dst) := by
+  obtain ⟨hl, _, hnd, _, _, htys, _, _, _, _⟩ := nativeEntryStaticB_sound hc
+  obtain ⟨hv, hclass, hbytes⟩ := nativeStackSchedule_row hq
+  have ha := (List.of_mem_zip hv).2
+  have ht : nativeQValTyOk v.ty = true := by
+    apply List.all_eq_true.mp htys
+    obtain ⟨_, _, _, hty, _, _⟩ := h
+    rw [← hty]
+    exact List.mem_map.mpr ⟨v, ha, rfl⟩
+  have hw : q.WidthOk := by
+    rw [NativeStackArg.WidthOk, hclass, hbytes]
+    cases ht' : v.ty <;> first | exact False.elim (by rw [ht'] at ht; contradiction) | decide
+  rw [nativeStackSchedule_get_payload _ _ _ (nativeStackSchedule_nodup hnd) hq]
+  exact (nativeStackArg_holds h hl q v hv hbytes hw).2
+
 end E2E
