@@ -197,7 +197,35 @@ image unchanged. -/
 theorem nativeCanon_mem {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
     {w : Arm.ArmState} {a : BitVec 64} (ha : ¬ L.Img a) :
     (nativeCanon L locs uses w).mem a = w.mem a := by
-  rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, if_neg ha]
+  rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, ite_eq_right ha]
+
+/-- Transfer a stack argument across the canonical caller overlay. Neither
+register placement nor image installation can change the argument bytes. -/
+theorem nativeCanon_stackArgAt {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
+    {w : Arm.ArmState} {v : Clif.Val} {off : Nat}
+    (hp : ∀ r ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none), PlainReg r)
+    (hsp : Reg.x 31 ∉ (locs.filterMap fun | .reg q => some q | .stack _ => none))
+    (hv : StackArgAt v off w)
+    (himg : ∀ k < v.ty.bytes, ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
+    StackArgAt v off (nativeCanon L locs uses w) := by
+  have hs : spv (nativeCanon L locs uses w) = spv w := by
+    have h := regVal_foldl_other (r := .x 31) (.inl ⟨31, by decide, rfl⟩)
+      _ uses (L.withImg w) hp hsp
+    apply setWidth128_inj
+    simp only [regVal] at h
+    rw [show rnum 31 = 31#5 from rfl] at h
+    simpa only [nativeCanon, spv, placeArgs, r_withImg,
+      Arm.r_of_w_different (by decide : Arm.StateField.GPR 31#5 ≠ .PC)] using h
+  have hprog : (nativeCanon L locs uses w).program = w.program := by
+    rw [nativeCanon, Arm.w_program, placeArgs_program, program_withImg]
+  refine ⟨by simpa only [hs] using hv.fits, ?_, ?_⟩
+  · intro k hk
+    simpa only [CodeAddr, hs, hprog] using hv.noCode k hk
+  · rw [hs, read_mem_bytes_congr (s := nativeCanon L locs uses w) (t := w)]
+    · exact hv.bytes
+    · intro k hk
+      rw [BitVec.add_assoc, ← BitVec.ofNat_add]
+      exact nativeCanon_mem (himg k hk)
 
 private theorem nativeCallRows_pins (locs : List ArgLoc) (args : List Clif.Val)
     (hlen : locs.length = args.length) :
@@ -222,15 +250,17 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     (hlen : locs.length = args.length)
     (hnd : (locs.filterMap fun | .reg r => some r | .stack _ => none).Nodup)
     (hp : ∀ r ∈ (locs.filterMap fun | .reg r => some r | .stack _ => none), PlainReg r)
+    (hsp : Reg.x 31 ∉ (locs.filterMap fun | .reg q => some q | .stack _ => none))
     (hrows : let rows := (locs.zip args).filterMap fun (loc, v) =>
         match loc with | .reg r => some (r, v) | .stack _ => none
       rows.length = uses.length ∧ ∀ (i : Nat) (r : Reg) (v : Clif.Val) (u : CV),
         rows[i]? = some (r, v) → uses[i]? = some u →
         VHolds v u ∧ (∀ n, r = Reg.x n → v.ty.width ≤ 64))
     (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args →
-      StackArgAt v off (nativeCanon L locs uses w)) :
+      StackArgAt v off w ∧ ∀ k < v.ty.bytes, ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
     NativeQArgsIn sig args (nativeCanon L locs uses w) := by
-  apply nativeQArgsIn_of_call_rows hl ht hlen _ hstack
+  apply nativeQArgsIn_of_call_rows hl ht hlen _
+    (fun off v hm => nativeCanon_stackArgAt hp hsp (hstack off v hm).1 (hstack off v hm).2)
   let rows := (locs.zip args).filterMap fun (loc, v) =>
     match loc with | .reg r => some (r, v) | .stack _ => none
   change AllHold (rows.map Prod.snd) (rows.map fun p => regVal (nativeCanon L locs uses w) p.1)
