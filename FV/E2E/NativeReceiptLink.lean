@@ -1,6 +1,7 @@
 import FV.E2E.NativeReceiptArtifact
 import FV.E2E.LinkArm
 import FV.E2E.CallReturnPins
+import FV.Backend.Proof.AbiClassRegs
 
 namespace E2E
 
@@ -247,7 +248,7 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState} {area : Nat}
     (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
     (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
-    (hnd : (locs.filterMap fun | .reg r => some r | .stack _ => none).Nodup)
+    (hsret : (sig.params.filter (·.purpose == .sret)).length ≤ 1)
     (hrows : let rows := (locs.zip args).filterMap fun (loc, v) =>
         match loc with | .reg r => some (r, v) | .stack _ => none
       rows.length = uses.length ∧ ∀ (i : Nat) (r : Reg) (v : Clif.Val) (u : CV),
@@ -256,10 +257,20 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args →
       StackArgAt v off w ∧ ∀ k < v.ty.bytes, ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
     NativeQArgsIn sig args (nativeCanon L locs uses w) := by
-  obtain ⟨_, ls, a, _, ha, hlen, _, _, _, hlocs⟩ :=
+  obtain ⟨bytes, ls, a, hbytes, ha, hlen, hblen, _, _, hlocs⟩ :=
     nativeQStackLayoutB_sound (nativeQStackLayoutB_complete hl)
   obtain ⟨hls, harea⟩ := Prod.mk.inj (Except.ok.inj (ha.symm.trans hl))
   subst ls a
+  have hplace : paramLocs sig.params bytes = .ok (locs, area) := by
+    simp only [sigArgLocsWithQMem, ite_true, hbytes, bind, Except.bind, nativeQParamLocs] at hl
+    cases h : paramLocs sig.params bytes with
+    | error msg => simp [h] at hl
+    | ok pair =>
+      obtain ⟨ls, a⟩ := pair
+      by_cases hg : nativeQLayoutB sig bytes ls a = true
+      · simpa [h, hg, bind, Except.bind, pure, Except.pure] using hl
+      · simp [h, hg, throw, throwThe, MonadExceptOf.throw] at hl
+  have hnd := (Spill.paramLocs_regsC hsret hblen hplace).1
   have hlen' : locs.length = args.length := by
     rw [hlen]
     simpa using (congrArg List.length ht).symm
