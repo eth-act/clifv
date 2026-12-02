@@ -315,4 +315,50 @@ theorem runsAs_qSelect {R : RL} (hR : R.Wf) (d n m : Nat) (cond : Cond)
     · exact hm
     · exact hc
 
+/-- Realize an allocated virtual Q-select and reestablish the register-level
+simulation relation at the next operation. -/
+theorem realizes_qSelect {R : RL} (hR : R.Wf) {s : Arm.ArmState}
+    {b k d n m : Nat} {cond : Cond} {allocs : Array Loc} {its : List RItem}
+    {store : Loc → CV} {w w' : Arm.ArmState} {vb : VBlock}
+    {ops : Array Operand} {outs : List CV}
+    (hq : Q R s (.run ⟨b, .op k allocs :: its, store, w⟩))
+    (hvb : R.vc.blocks[b]? = some vb)
+    (hi : vb.insts[k]? = some (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond))
+    (hops : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).operands = .ok ops)
+    (hsz : allocs.size = ops.size)
+    (hsem : R.sem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond)
+      (((ops.zip allocs).toList.filter (·.1.isUse)).map (store ·.2)) w = some (outs, w', .next))
+    (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
+    (hk : k + 1 < vb.insts.size)
+    (hmodel : R.sem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond) =
+      qSelectSem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond))
+    (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
+    ∃ steps c', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, store, w⟩) c' ∧
+      Q R (iterN R.step steps s) c' ∧ ∀ a < steps, R.GoodX (iterN R.step a s) := by
+  refine realizes_op_core_relaxX hR hq hvb hi hops hsz hsem hlen hk
+    (exec := execQSelectInst) ?_ (Pre := fun _ => True) trivial ?_ hW'
+  · intro env c wh os regs i' world ys world' hos hst hasg _ hw hal herr he
+    rw [hmodel] at he
+    obtain ⟨t, ht, hw', hf, hdef, hother, hcl⟩ :=
+      os_qSelect R.F env d n m cond c wh os regs i' s world ys world'
+        hos hst hasg hw hal herr he
+    exact ⟨t, ht, hw', ⟨hf.1, fun a ha => hf.2.1 a (RL.FK_F ha), hf.2.2⟩, hdef, hother, hcl⟩
+  · intro regs i' hasg _ _ hs
+    obtain ⟨c, wh, hst⟩ := hs
+    have hops' : ops = #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .float, .use, .early, .reg⟩,
+        ⟨m, .float, .use, .early, .reg⟩] := Except.ok.inj hops.symm
+    subst ops
+    have ha := allocOk_of_checkStatic hst
+    obtain ⟨rd, rn, rm, rfl⟩ := regs3 ha.size
+    have hf := ha.fits
+    simp [RegFits] at hf
+    obtain ⟨⟨D, rfl, hD⟩, ⟨N, rfl, hN⟩, ⟨M, rfl, hM⟩⟩ := hf
+    have hassign : i' = .vecCSel (.v D) (.v N) (.v M) cond := (Except.ok.inj hasg).symm
+    subst i'
+    refine ⟨[.ins (.bcondRel cond 12), .ins (.fpuMove128 (.v D) (.v M)), .ins (.b .skip),
+      .ins (.fpuMove128 (.v D) (.v N))], fun _ => rfl, rfl, ?_, ?_, ?_⟩
+    · intro ds h; cases h
+    · intro us h; cases h
+    · exact runsAs_qSelect hR D N M cond (by omega) (by omega) (by omega)
+
 end Backend.Proof
