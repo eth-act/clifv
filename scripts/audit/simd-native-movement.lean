@@ -85,3 +85,4 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.NativeCheckedBody.checked_block_jump
 #print axioms E2E.nativeBlockLayoutB_sound
 #print axioms E2E.nativeTrace_term
+#print axioms E2E.NativeCheckedBody.statement_at

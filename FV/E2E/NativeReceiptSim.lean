@@ -490,6 +490,47 @@ theorem nativeTrace_term {f : Clif.Function} {body : NativeCheckedBody f}
   obtain ⟨hl, hf, ht⟩ := aux n (Nat.le_refl n)
   exact ⟨List.length_eq_zero_iff.mp (by omega), hf, ht⟩
 
+/-- Number of original source statements before block `bi`. Entry setup and
+synthetic edges do not consume source receipt indices. -/
+def nativeBlockStart (f : Clif.Function) (bi : Nat) : Nat :=
+  ((f.blocks.take bi).map (·.body.length)).sum
+
+private theorem nativeSourceAt_aux :
+    ∀ (bs : List Clif.Block) (base bi j : Nat) (b : Clif.Block) (stmt : Clif.Stmt),
+      bs[bi]? = some b → b.body[j]? = some stmt →
+      ((bs.zipIdx base).flatMap fun (blk, i) => blk.body.map fun s => (i, s))[((bs.take bi).map (·.body.length)).sum + j]? =
+        some (base + bi, stmt)
+  | [], _, _, _, _, _, hb, _ => by simp at hb
+  | head :: tail, base, 0, j, b, stmt, hb, hs => by
+    simp only [List.getElem?_cons_zero, Option.some.injEq] at hb
+    subst head
+    have hj := (List.getElem?_eq_some_iff.mp hs).1
+    simp only [List.zipIdx_cons, List.flatMap_cons, List.take_zero, List.map_nil,
+      List.sum_nil, Nat.zero_add, Nat.add_zero]
+    rw [List.getElem?_append_left (by simpa using hj)]
+    simp [List.getElem?_map, hs]
+  | head :: tail, base, bi + 1, j, b, stmt, hb, hs => by
+    simp only [List.getElem?_cons_succ] at hb
+    simp only [List.zipIdx_cons, List.flatMap_cons, List.take_succ_cons, List.map_cons,
+      List.sum_cons, Nat.add_assoc]
+    rw [List.getElem?_append_right (by simp), List.length_map, Nat.add_sub_cancel_left]
+    simpa [Nat.add_comm, Nat.add_left_comm, Nat.add_assoc] using
+      nativeSourceAt_aux tail (base + 1) bi j b stmt hb hs
+
+theorem nativeSourceAt {f : Clif.Function} {bi j : Nat} {b : Clif.Block} {stmt : Clif.Stmt}
+    (hb : f.blocks[bi]? = some b) (hs : b.body[j]? = some stmt) :
+    (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) := by
+  simpa [Driver.nativeSourceStmts, nativeBlockStart] using
+    nativeSourceAt_aux f.blocks 0 bi j b stmt hb hs
+
+/-- Each source statement has a receipt in its canonical block slice. -/
+theorem NativeCheckedBody.statement_at {f : Clif.Function} (body : NativeCheckedBody f)
+    {bi j : Nat} {b : Clif.Block} (hb : f.blocks[bi]? = some b) (hj : j < b.body.length) :
+    ∃ r, body.state.receipts[nativeBlockStart f bi + j]? = some r ∧ r.block = bi := by
+  obtain ⟨r, _, _, hr, hblock, _⟩ := body.statement
+    (nativeSourceAt hb (List.getElem?_eq_getElem hj))
+  exact ⟨r, hr, hblock⟩
+
 /-- Check that the next statement's fresh range cannot clobber any
 previous result. Only the current result destinations need inspection. -/
 def nativeNextBoundB {f : Clif.Function} (body : NativeCheckedBody f)
@@ -595,6 +636,25 @@ theorem nativeBlockLayoutB_sound {f : Clif.Function} {body : NativeCheckedBody f
       simp only [ite_eq_right hn, Bool.and_eq_true, hl, Option.any, beq_iff_eq]
         at hend ⊢
       exact hend.2
+
+/-- Read both boundary offsets from the same slice used by a block trace. -/
+theorem nativeBlockLayoutB_offsets {f : Clif.Function} {body : NativeCheckedBody f}
+    {bi start entry : Nat} {b : Clif.Block} {vb : VBlock} {r : Nat → LowerStmtReceipt}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (h : nativeBlockLayoutB body bi start entry = true)
+    (hr : ∀ j < b.body.length, body.state.receipts[start + j]? = some (r j)) :
+    (∀ j < b.body.length, (r j).block = bi) ∧
+    (0 < b.body.length → (r 0).offset = entry) ∧
+    (if b.body.length = 0 then entry else
+      (r (b.body.length - 1)).offset + (r (b.body.length - 1)).after.emitted.size) =
+        vb.insts.size - 1 := by
+  obtain ⟨rows, hrows, hblock, hentry, hfinal⟩ := nativeBlockLayoutB_sound hb hv h
+  have he : ∀ j (hj : j < b.body.length), r j = rows j :=
+    fun j hj => Option.some.inj ((hr j hj).symm.trans (hrows j hj))
+  refine ⟨fun j hj => he j hj ▸ hblock j hj, fun hn => he 0 hn ▸ hentry hn, ?_⟩
+  by_cases hn : b.body.length = 0
+  · simpa [hn] using hfinal
+  · simpa only [he (b.body.length - 1) (by omega)] using hfinal
 
 /-- Follow a successful CLIF statement prefix to the final receipt boundary,
 without imposing any condition on the block terminator. -/
