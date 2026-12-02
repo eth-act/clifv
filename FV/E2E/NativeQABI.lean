@@ -746,6 +746,14 @@ theorem nativeStackSchedule_code (dests : List Nat) (locs : List ArgLoc) (args :
 
 deriving instance DecidableEq for ArgLoc
 
+/-- Register pins in parameter order, with the same destinations as stack rows. -/
+def nativeRegisterPins (dests : List Nat) (locs : List ArgLoc) (tys : List Clif.Ty) :
+    List (Reg × Reg) :=
+  (dests.zip (locs.zip tys)).filterMap fun (d, loc, ty) =>
+    match loc with
+    | .reg p => some (.vreg d (tyClass ty), p)
+    | .stack _ => none
+
 /-- The static entry obligations consumed by `nativeEntrySchedule_steps`.
 All checks use the actual signature and emitted VCode, not argument values. -/
 def nativeEntryStaticB (f : Clif.Function) (ctx : Ctx) (rename : Reg → Reg) (vc : VCode)
@@ -754,6 +762,8 @@ def nativeEntryStaticB (f : Clif.Function) (ctx : Ctx) (rename : Reg → Reg) (v
   let loads := nativeStackCode dests locs tys
   decide (sigArgLocsWithQMem true f.sig = .ok (locs, area)) &&
     (dests.length == tys.length) && decide dests.Nodup &&
+    decide (f.blocks.head?.map (fun b => b.params.map Prod.fst) = some dests) &&
+    decide (pins = nativeRegisterPins dests locs tys) &&
     tys.all nativeQValTyOk && nativeArgsSeedB pins &&
     nativeQEntryCheck f ctx rename vc &&
     decide (nativeQEntryPrefix f ctx rename = .ok (.args pins :: loads)) &&
@@ -764,6 +774,8 @@ theorem nativeEntryStaticB_sound {f : Clif.Function} {ctx : Ctx} {rename : Reg �
     (h : nativeEntryStaticB f ctx rename vc locs area dests pins = true) :
     sigArgLocsWithQMem true f.sig = .ok (locs, area) ∧
       dests.length = f.sig.params.length ∧ dests.Nodup ∧
+      f.blocks.head?.map (fun b => b.params.map Prod.fst) = some dests ∧
+      pins = nativeRegisterPins dests locs (f.sig.params.map Clif.AbiParam.ty) ∧
       (f.sig.params.map Clif.AbiParam.ty).all nativeQValTyOk = true ∧
       nativeArgsSeedB pins = true ∧ nativeQEntryCheck f ctx rename vc = true ∧
       nativeQEntryPrefix f ctx rename =
@@ -771,8 +783,8 @@ theorem nativeEntryStaticB_sound {f : Clif.Function} {ctx : Ctx} {rename : Reg �
       1 + (nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)).length <
         (vc.blocks[0]?.map (·.insts.size)).getD 0 := by
   simp only [nativeEntryStaticB, Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq, List.length_map] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨hl, hn⟩, hd⟩, ht⟩, hs⟩, hc⟩, hp⟩, hb⟩ := h
-  exact ⟨hl, hn, hd, ht, hs, hc, hp, hb⟩
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨hl, hn⟩, hd⟩, hentry⟩, hpins⟩, ht⟩, hs⟩, hc⟩, hp⟩, hb⟩ := h
+  exact ⟨hl, hn, hd, hentry, hpins, ht, hs, hc, hp, hb⟩
 
 /-- Combine ABI register seeding and mixed stack loads on the actual checked
 VCode entry prefix, not on a separate instruction list. -/
@@ -792,7 +804,7 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
       Star (VStep vc (withQMem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
         (.run ⟨0, 1 + rows.length, rows.foldl (fun file (q, _) => upd file q.dst (q.payload w))
           (vdefUpd ops (pins.map fun p => regVal w p.2) ρ), w'⟩) := by
-  obtain ⟨hl, _, _, htys, hseed, hprefix, hp, hbody⟩ := nativeEntryStaticB_sound hcheck
+  obtain ⟨hl, _, _, _, _, htys, hseed, hprefix, hp, hbody⟩ := nativeEntryStaticB_sound hcheck
   have h' := h
   obtain ⟨_, _, _, hty, _, _⟩ := h'
   have ht : ∀ v ∈ args, nativeQValTyOk v.ty = true := by

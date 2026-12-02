@@ -32,6 +32,8 @@ def prepared (src : List String) : Except String VCode := do
     throw "native ABI entry verification rejected emitted VCode"
   if E2E.nativeEntryStaticB f ctx id vc locs area (dests.drop 1) pins then
     throw "native ABI entry verification accepted a missing argument"
+  if E2E.nativeEntryStaticB f ctx id vc locs area dests.reverse pins then
+    throw "native ABI entry verification accepted reordered destinations"
   prepareChecked vc
 
 def main (args : List String) : IO Unit := do
