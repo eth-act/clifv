@@ -262,7 +262,14 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
               regs := (trace (j + 1)).frame.regs
               body := s.frame.body.drop (j + 1) }
             mem := (trace (j + 1)).mem }) ∧
-      Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
+      Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm ∧
+      (∀ {Rd : BitVec 64 → Prop}, s.frame.func = body.ctx.func →
+        (∀ j < b.body.length, InitIn Rd (trace j).mem) →
+        ∃ r : Nat → LowerStmtReceipt,
+          (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
+          (∀ j < b.body.length, (r j).block = bi) ∧
+          (∀ j < b.body.length, NativeTraceStep body Rd env P.bare
+            (nativeBlockStart f bi + j) bi (r j) (trace j) (trace (j + 1)))) := by
   obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
     (fun msg => by rw [hrun]; intro hc; cases hc)
@@ -273,7 +280,17 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     exact body.mixed_block_forms hb hready
   obtain ⟨trace, remaining, hstart, _, hsteps, hpoints, hrest⟩ :=
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
-  refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest⟩
+  refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest, ?_⟩
+  rotate_left
+  · intro Rd hfunc hread
+    have hlen : s.frame.body.length = b.body.length := congrArg List.length hbody
+    refine body.trace_of_suffixes hb ?_ ?_ ?_ hread
+    · intro j hj
+      simpa only [hbody] using (hpoints j (by omega)).1
+    · intro j hj
+      exact hsteps j (by omega)
+    · intro j hj
+      exact (hpoints j (by omega)).2.2.1.trans hfunc
   intro j results fn args hj
   obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hj
   obtain ⟨hbody, hrun', _⟩ := hpoints j (Nat.le_of_lt hlt)
