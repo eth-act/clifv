@@ -249,7 +249,10 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
         (trace j).frame.func = s.frame.func ∧ (trace j).frame.slots = s.frame.slots ∧
         (trace j).frame.term = s.frame.term ∧ (trace j).callers = s.callers) ∧
       (∀ j results fn args, s.frame.body[j]? = some { results, inst := .call fn args } →
-        ∃ ext fext inputs outputs,
+        ∃ ext fext inputs outputs r,
+          body.state.receipts[nativeBlockStart f bi + j]? = some r ∧
+          r.before.emitted = #[] ∧ results.Nodup ∧ body.state.alias.size ≤ r.before.nextVreg ∧
+          nativeDirectCallReceiptB body.ctx fn args r = true ∧
           (trace j).frame.func.extern? fn = some ext ∧
           (trace j).frame.getMany args = .ok inputs ∧
           inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
@@ -292,6 +295,11 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     · intro j hj
       exact (hpoints j (by omega)).2.2.1.trans hfunc
   intro j results fn args hj
+  have hjb : b.body[j]? = some { results, inst := .call fn args } := hbody ▸ hj
+  obtain ⟨r, hr, _⟩ := body.statement_at hb (List.getElem?_eq_some_iff.mp hjb).1
+  have hsource := nativeSourceAt hb hjb
+  have hc := nativeMixedBodyReadyB_sound hready hsource hr
+  simp only [nativeMixedStatementReadyB, Bool.and_eq_true, decide_eq_true_eq] at hc
   obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hj
   obtain ⟨hbody, hrun', _⟩ := hpoints j (Nat.le_of_lt hlt)
   rw [List.drop_eq_getElem_cons hlt, hget] at hbody
@@ -300,7 +308,8 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
   obtain ⟨ext, fext, inputs, outputs, mem, regs, href, hargs, hin, henv, hout, hty, hregs, hnext⟩ :=
     nativeAtomicDirectCall_result hbody (fun ext _ => Clif.Program.bare_func? _ ext.name) hrun'
   have he := Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext)
-  refine ⟨ext, fext, inputs, outputs, href, hargs, hin, henv, ?_, hty, ?_, ?_⟩
+  refine ⟨ext, fext, inputs, outputs, r, hr, hc.1.1.1, hc.1.1.2, hc.1.2, hc.2,
+    href, hargs, hin, henv, ?_, hty, ?_, ?_⟩
   · rw [he]; exact hout
   · rw [he]; exact hregs
   · rw [he]
