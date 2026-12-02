@@ -1,6 +1,7 @@
 import FV.Backend.Proof.RegallocCover
 import FV.E2E.GuardedVecMem
 import FV.E2E.ExecReads
+import FV.E2E.RegLevelOpNA
 
 namespace Backend.Proof
 
@@ -121,5 +122,35 @@ theorem withQMem_store_linesReads {ctx : FnCtx} {F Rd P : BitVec 64 → Prop} {b
     | some a =>
       have hm := qMemAddr_of_amodeAddr ha
       cases hm <;> assign_inv hasg <;> exact mstore_q_reads hl env s
+
+/-- A guarded native memory form runs its allocated segment under the
+counted register-level machine, with reads outside both protected regions. -/
+theorem runsAsNA_guardedQMem {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {base : Sem}
+    {i i' : MInst} {d : Nat} {am : AMode} {fl : Clif.MemFlags} {ops : Array Operand}
+    {regs : Array Reg}
+    (hi : i = .load .fpuLoad128 (.vreg d .float) am fl ∨
+      i = .store .fpuStore128 (.vreg d .float) am fl)
+    (hops : i.operands = .ok ops) (hok : AllocOk ops regs) (hasg : i.assign regs = .ok i')
+    (hm : QMemAddr am) :
+    ∃ ls, (∀ ps, i'.lines R.ctx ps = .ok (ls, ps)) ∧ relaxLines R.far ls = ls ∧
+      (∀ ln ∈ ls, ∃ x t, ln = .ins x t) ∧
+      (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
+      RunsAsNA R Y (fun env => execMInst R.ctx env) i' ls (fun s =>
+        ∃ w r, SameWorld R.F s w ∧
+          E2E.withQMem R.F (fun a => ¬ Y a) R.ctx base i (useVals ops regs s) w = some r) := by
+  have hlines : LinesOk R.ctx i' ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) := by
+    rcases hi with rfl | rfl
+    · exact linesOk_assignedQLoad hm hasg
+    · exact linesOk_assignedQStore hm hasg
+  obtain ⟨⟨ls, hl, hins, hp, hinter⟩, hna, hnr⟩ := hlines
+  refine ⟨ls, hl, relaxLines_plain hp, (fun ln h => ?_), hna, hnr,
+    (runsAs_of_linesOkNA hR hl hins hinter).mono ?_⟩
+  · obtain ⟨x, t, hx, _⟩ := hins ln h
+    exact ⟨x, t, hx⟩
+  · rintro s ⟨w, r, hw, hs⟩ env
+    rcases hi with rfl | rfl
+    · exact (withQMem_load_linesReads hops hok hasg hw hs (hl {}) env).mono
+        (fun _ h => .inr (.inr (.inl ⟨h.2, h.1⟩)))
+    · exact withQMem_store_linesReads hasg hs (hl {}) env
 
 end Backend.Proof
