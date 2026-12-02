@@ -31,3 +31,5 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.nativeQArgsIn_blWord
 #print axioms E2E.nativeQArgsIn_blr
 #print axioms E2E.nativeQArgsIn_body
+#print axioms Backend.Proof.retRegsK_pins
+#print axioms E2E.nativeQArgsAtEntry_of_body
