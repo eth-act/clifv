@@ -214,3 +214,5 @@ import FV.E2E.NativeReceiptArtifact
 #print axioms E2E.NativeReceiptArtifact.activation_wf
 #print axioms E2E.NativeReceiptArtifact.refines_runWith
 #print axioms Backend.Proof.nativeQStackLayoutB_complete
+#print axioms E2E.nativeQArgsAtEntry_of_body_avoids
+#print axioms E2E.nativeStackSchedule_caller_avoids

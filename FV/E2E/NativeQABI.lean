@@ -325,6 +325,33 @@ theorem nativeQArgsAtEntry_of_body {sig : Clif.Signature} {args : List Clif.Val}
     rw [BitVec.toNat_add_of_lt (by rw [hk']; omega), hk'] at hh
     omega
 
+/-- Only actual incoming stack slots need to avoid the protected world.
+This allows linked code and globals above the caller's SP. -/
+theorem nativeQArgsAtEntry_of_body_avoids {sig : Clif.Signature} {args : List Clif.Val}
+    {af : AFunc} {entry body : Arm.ArmState} {K : Nat} {F : BitVec 64 → Prop}
+    {locs : List ArgLoc} {area : Nat}
+    (hsig : nativeQStackLayoutB sig = true) (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (h : NativeQArgsIn sig args entry) (hbody : BodyEntry af entry body)
+    (hroom : StackAvail K af entry) (hframe : af.frame = true)
+    (havoid : ∀ off v, (.stack off, v) ∈ locs.zip args →
+      Avoids F v.ty.bytes (spv entry + BitVec.ofNat 64 off)) :
+    NativeQArgsAtEntry F sig args body := by
+  obtain ⟨locs', area', hloc, hlen, hv⟩ := nativeQArgsIn_body hsig h hbody hroom
+  rw [hl] at hloc
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hloc)
+  obtain ⟨_, _, _, hty, _, _⟩ := h
+  refine ⟨locs, area, hl, hty, hlen, fun loc v hm => ?_⟩
+  cases loc with
+  | reg r => exact hv _ _ hm
+  | stack off =>
+    have ha : xreg 29 body + BitVec.ofInt 64 (16 + (off : Int)) =
+        spv entry + BitVec.ofNat 64 off := by
+      rw [BitVec.ofInt_add]
+      exact qStackAddr_eq _ _ off (by simpa [hframe] using hbody.fp)
+    change Avoids F v.ty.bytes (xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))) ∧ _
+    rw [ha]
+    exact ⟨havoid off v hm, hv _ _ hm⟩
+
 /-- The emitted incoming Q load binds the complete source value in the VCode
 register file, then continues with its remaining entry instructions. -/
 theorem nativeQEntryLoad_seq {F Rd : BitVec 64 → Prop} {sig : Clif.Signature}
@@ -622,6 +649,22 @@ private theorem nativeStackSchedule_row {dests : List Nat} {locs : List ArgLoc}
   case stack off =>
     obtain ⟨rfl, rfl⟩ := he
     exact ⟨hr, rfl, rfl⟩
+
+/-- Lift caller-side stack separation to the exact scheduled loads. -/
+theorem nativeStackSchedule_caller_avoids {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} {af : AFunc} {entry body : Arm.ArmState} {F : BitVec 64 → Prop}
+    (hbody : BodyEntry af entry body) (hframe : af.frame = true)
+    (havoid : ∀ off v, (.stack off, v) ∈ locs.zip args →
+      Avoids F v.ty.bytes (spv entry + BitVec.ofNat 64 off))
+    {q : NativeStackArg} {v : Clif.Val} (hq : (q, v) ∈ nativeStackSchedule dests locs args) :
+    Avoids F q.bytes (q.addr body) := by
+  obtain ⟨hmem, _, hbytes⟩ := nativeStackSchedule_row hq
+  have ha : q.addr body = spv entry + BitVec.ofNat 64 q.off := by
+    unfold NativeStackArg.addr
+    rw [BitVec.ofInt_add]
+    exact qStackAddr_eq _ _ _ (by simpa [hframe] using hbody.fp)
+  rw [hbytes, ha]
+  exact havoid q.off v hmem
 
 /-- With one destination per source argument, the layout-derived schedule
 includes every stack-passed argument; neither zip can truncate a stack row. -/

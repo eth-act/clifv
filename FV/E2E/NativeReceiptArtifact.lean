@@ -148,7 +148,6 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
     (hent : AbiCall r.bin base ra entry) (hroom : StackAvail K r.af entry)
     (hG : ∀ a, G a → ¬ StackBelow (frameDrop r.af + K) (spv entry) a)
     (hYF : ∀ a, r.frameMask entry K G a → Y a)
-    (hFrameMask : ∀ a, r.frameMask entry K G a → a.toNat < (spv entry).toNat)
     (hbe : BodyEntry r.af entry w₀)
     (hC : CalleeOkGP (fun _ => True) (r.frameMask entry K G) K G entry
       (CallAt r.asm base) X H r.vc.CallSite (fun _ _ => False))
@@ -168,9 +167,8 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
       ∀ vs mem, Clif.step env p u = .done vs mem → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
     (hsource : Clif.runWith env p name args cm fuel = .returned vals resultMem)
     (hargs : NativeQArgsIn f.sig args entry)
-    (hstack : ∀ (q : NativeStackArg) (v : Clif.Val),
-      (q, v) ∈ nativeStackSchedule r.dests r.locs args →
-      q.bytes = 16 → ∀ i < 16, ¬ Y (q.addr w₀ + BitVec.ofNat 64 i))
+    (hStackAvoid : ∀ off v, (.stack off, v) ∈ r.locs.zip args →
+      Avoids Y v.ty.bytes (spv entry + BitVec.ofNat 64 off))
     (hm : MR fr.slots cm' w₀) :
     ∃ (n b k' : Nat) (vb : VBlock) (pins : List (Reg × Reg))
       (world : Arm.ArmState) (shadow : List Clif.Val) (final : Clif.State),
@@ -187,9 +185,15 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
   obtain ⟨_, _, _, hk⟩ := emitFunc_ok r.emitted
   have hbody := hbe.w (r.frameMask entry K G) (A := r.vc.EntryArg)
     (fun reg ⟨_, _, hvb, hi, _, hv⟩ => ((ctlCheck_args hwf.alloc.ok.2.2 hvb hi).2.2 _ hv).2)
+  have hframe := lowerRFunc_frame r.lowered
+  have hloc := (nativeEntryStaticB_sound r.entryOk).1
   have hargsBody : NativeQArgsAtEntry (r.frameMask entry K G) f.sig args w₀ :=
-    nativeQArgsAtEntry_of_body (nativeQStackLayoutB_complete (nativeEntryStaticB_sound r.entryOk).1)
-      hargs hbe hroom (lowerRFunc_frame r.lowered) hFrameMask
+    nativeQArgsAtEntry_of_body_avoids (nativeQStackLayoutB_complete hloc) hloc hargs hbe hroom hframe
+      (fun off v hv i hi hf => hStackAvoid off v hv i hi (hYF _ hf))
+  have hstack (q : NativeStackArg) (v : Clif.Val) (hv : (q, v) ∈ nativeStackSchedule r.dests r.locs args)
+      (hb : q.bytes = 16) : ∀ i < 16, ¬ Y (q.addr w₀ + BitVec.ofNat 64 i) := by
+    have ha := nativeStackSchedule_caller_avoids hbe hframe hStackAvoid hv
+    simpa only [Avoids, hb] using ha
   have hcov : formsCoveredNativeQB (r.activation lm ps base entry X H K G).ctx r.vc = true := by
     change formsCoveredNativeQB ⟨r.asm.k, r.af.slotBase⟩ r.vc = true
     rw [hk]
