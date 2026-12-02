@@ -47,3 +47,4 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.nativeSelectRunB_sound
 #print axioms E2E.nativeQStmt_sound
 #print axioms E2E.nativeBitcastB_sound
+#print axioms E2E.nativeQEntry_steps

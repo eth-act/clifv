@@ -1,6 +1,6 @@
 import FV.Backend.Proof.IselFloatSelect
 import FV.Backend.Proof.NativeQSelect
-import FV.E2E.GuardedVecMem
+import FV.E2E.NativeQABI
 
 namespace E2E
 
@@ -91,6 +91,27 @@ theorem nativeQSem_scalarMem {F Rd Rdf : BitVec 64 → Prop} {ctx : FnCtx} {base
   have hm' : MemRefines F ctx.slotBase syms (withQSelect base) := hm
   have hf' : MemRefinesFP Rdf F ctx.slotBase (withQSelect base) := hf
   exact ⟨withQMem_memRefines hm', withQMem_memRefinesFP hf'⟩
+
+/-- Execute the checked mixed ABI entry in the same VCode semantics as the
+native statement contracts. -/
+theorem nativeQEntry_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    {f : Clif.Function} {lctx : Ctx} {rename : Reg → Reg} {vc : VCode}
+    {args : List Clif.Val} {locs : List ArgLoc} {area : Nat}
+    (dests : List Nat) (pins : List (Reg × Reg)) (ρ : Nat → CV) (w : Arm.ArmState)
+    (h : NativeQArgsAtEntry F f.sig args w)
+    (hr : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hd : Driver.DriverSem base)
+    (hcheck : nativeEntryStaticB f lctx rename vc locs area dests pins = true) :
+    let rows := nativeStackSchedule dests locs args
+    ∃ ops w', (MInst.args pins).operands = .ok ops ∧ SameWorld F w' w ∧
+      Star (VStep vc (nativeQSem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
+        (.run ⟨0, 1 + rows.length, rows.foldl (fun file (q, _) => upd file q.dst (q.payload w))
+          (vdefUpd ops (pins.map fun p => regVal w p.2) ρ), w'⟩) :=
+  nativeEntrySchedule_steps (base := withQSelect base) hM hFP dests pins ρ w h hr
+    (withQSelect_driver hd) hcheck
 
 private theorem assignedQLoad_notSelect {d : Nat} {am : AMode} {fl : Clif.MemFlags}
     {regs : Array Reg} {rd rn rm : Reg} {cond : Cond}
