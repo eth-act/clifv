@@ -56,7 +56,8 @@ theorem stock_lower_minmax_actual_source_values {f : Clif.Function} {result : Re
       foundBlock foundStmt current unsigned maximum source clif true rfl typeX typeY results statementResults mapped
       recorded emitted refines dfg getX getY held sourceStep
   | i128 => simp [Clif.Ty.width] at widths
-  | f32 | f64 | f16 =>
+  | f32 | f64 | f16 | i8x8 | i16x4 | i32x2 | f32x2 |
+      i8x16 | i16x8 | i32x4 | i64x2 | f32x4 | f64x2 =>
     have accepted := inv.instE _ info _ source clif
     simp [Compile.instE, Compile.tyE] at accepted
 

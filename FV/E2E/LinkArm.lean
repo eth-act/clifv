@@ -585,7 +585,7 @@ theorem IndSigMatch.paramBytes {sig : Clif.Signature} {h : Clif.Function}
       simp only [Clif.AbiParam.tys, Clif.AbiParam.purposes, List.map_cons, List.cons.injEq]
         at h1 h2
       rw [List.mapM_cons, List.mapM_cons, ih qs h1.2 h2.2]
-      simp only [h1.1, h2.1]
+      simp only [sigArgBytes, h1.1, h2.1]
 
 /-- A signature of the theorem's scope (`sigAbiOk`) whose parameter types are those of a
 signature whose byte sizes compute has computing byte sizes too. -/
@@ -617,13 +617,17 @@ theorem sigParamBytes_ok_of_tys {s t : Clif.Signature} (habi : sigAbiOk s = true
         · cases hb
         · rename_i bs hqs
           obtain ⟨bs', hbs'⟩ := ih hall' qs hty hqs
-          simp only [pure, Except.pure] at hbs'
+          try simp only [pure, Except.pure] at hbs'
           rw [hbs']
           have hqi : q.ty ≠ .i128 := by
-            intro h; simp [h] at hq
+            intro h; simp [sigArgBytes, h, throw] at hq
+          have hqv : q.ty.isVec = false := by
+            cases h : q.ty.isVec <;> simp_all [sigArgBytes, throw]
           rcases hp with hn | ⟨hs, hi⟩
-          · simp [hn, hpq, hqi]
-          · simp [hs, hi]
+          · simp only [sigArgBytes, hn, hpq, beq_iff_eq, hqi, hqv, Bool.false_eq_true,
+              ite_false, pure, Except.pure, bind, Except.bind]
+            exact ⟨_, rfl⟩
+          · exact ⟨8 :: bs', by simp [sigArgBytes, hs, hi, pure, Except.pure, bind, Except.bind]⟩
 
 /-- **The arguments of an indirect call that entered a function of `P`**: with a call-site
 signature of the theorem's scope whose parameter types are the callee's, and a callee with at

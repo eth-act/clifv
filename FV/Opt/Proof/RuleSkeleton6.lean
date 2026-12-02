@@ -1,5 +1,6 @@
 import FV.Opt.Proof.RuleSkelEmbed
 import FV.Opt.Proof.RuleIntRetry
+import FV.Opt.Proof.RuleFloatArms
 
 /-!
 # Branch conditions made from leading/trailing zero counts
@@ -16,6 +17,8 @@ entire evaluation prefix.  Local definitions retain the ordinary `opt_den`
 proof and do not add any assumptions about the graph. The made constants' type is split on
 `isInt` on demand (`RuleIntRetry.lean`): at a float type `iconst_u` has no rule.
 -/
+set_option Elab.async false
+
 
 namespace Opt.Proof
 
@@ -127,7 +130,8 @@ macro "skel_count_share " h:ident : tactic =>
   `(tactic| repeat skel_count_share_one $h)
 
 macro "skel_count_norm " h:ident : tactic => `(tactic| (
-  opt_norm $h [tyInt_ofClif_notInt, panics_throw_bind, except_throw_bind, toExt_throw]
+  opt_norm $h [tyInt_ofClif_notInt, tyInt_ofClif_vector, ty_isFloat_vector,
+    panics_throw_bind, except_throw_bind, toExt_throw]
   skel_count_share $h))
 
 macro "skel_count_eval " h:ident : tactic => `(tactic| (
@@ -177,7 +181,9 @@ macro "skel_count_rhs" : tactic => `(tactic| (
   all_goals (try simp only [Option.map_eq_some_iff, Option.map_eq_none_iff] at *)
   opt_destruct
   all_goals subst_vars
-  all_goals (
+  all_goals first
+  | exact Opt.Proof.scalar_zero_error_elim hev
+  | (
     simp only [Except.ok.injEq, Prod.mk.injEq] at hev
     obtain ⟨rfl, rfl, rfl⟩ := hev
     simp only [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false] at hw <;>
@@ -205,25 +211,29 @@ macro "skel_count_rule " r:ident : tactic => `(tactic| (
   all_goals skel_count_good
   all_goals skel_count_finish))
 
+open Lean Elab Tactic in
+elab "skel_count_noinfo " t:tactic : tactic =>
+  withEnableInfoTree false (evalTactic t)
+
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 4096 in
 theorem ok_rule_icmp_461 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_icmp_461 := by
-  skel_count_rule rule_icmp_461
+  skel_count_noinfo skel_count_rule rule_icmp_461
 
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 4096 in
 theorem ok_rule_icmp_466 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_icmp_466 := by
-  skel_count_rule rule_icmp_466
+  skel_count_noinfo skel_count_rule rule_icmp_466
 
-set_option maxHeartbeats 8000000 in
+set_option maxHeartbeats 16000000 in
 set_option maxRecDepth 4096 in
 theorem ok_rule_icmp_471 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_icmp_471 := by
-  skel_count_rule rule_icmp_471
+  skel_count_noinfo skel_count_rule rule_icmp_471
 
 set_option maxHeartbeats 8000000 in
 set_option maxRecDepth 4096 in
 theorem ok_rule_icmp_475 {p : Isle.Program} (hd : Data p) : SkelRuleOk p rule_icmp_475 := by
-  skel_count_rule rule_icmp_475
+  skel_count_noinfo skel_count_rule rule_icmp_475
 
 /-! Concrete nonzero and zero branch conditions, including the maximal count
 128 after reduction to i8.  The integration smoke additionally exercises the

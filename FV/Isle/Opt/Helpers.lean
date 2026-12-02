@@ -34,6 +34,9 @@ inductive CTy where
   | int (bits : Nat)
   | float (bits : Nat)
   | vec (laneBits lanes : Nat) (isFloat : Bool)
+  /-- Source vector values are opaque to scalar rewrites. ISLE vector constants remain
+  in `.vec`; an opaque source shape cannot match them. -/
+  | opaqueVec (shape : Clif.VShape)
   deriving DecidableEq, Repr, Inhabited, Hashable
 
 namespace CTy
@@ -46,6 +49,7 @@ def laneType : CTy → CTy
 /-- `Type::lane_bits`. -/
 def laneBits : CTy → Nat
   | .invalid => 0 | .int b => b | .float b => b | .vec lb _ _ => lb
+  | .opaqueVec s => s.width
 
 /-- `Type::lane_count`. -/
 def laneCount : CTy → Nat
@@ -75,7 +79,7 @@ def halfWidth? : CTy → Option CTy
   | .vec lb n f =>
     if (!f && (lb == 16 || lb == 32 || lb == 64 || lb == 128)) ||
        (f && (lb == 32 || lb == 64 || lb == 128)) then some (.vec (lb / 2) n f) else none
-  | .invalid => none
+  | .invalid | .opaqueVec _ => none
 
 /-- The `$NAME` type constants of the prelude (`I8`, `F64`, `I32X4`, `INVALID`, ...), parsed. -/
 def parseName? (s : String) : Option CTy :=
@@ -111,11 +115,12 @@ def ofName? (s : String) : Option CTy :=
 def ofClif : Clif.Ty → CTy
   | .i8 => .int 8 | .i16 => .int 16 | .i32 => .int 32 | .i64 => .int 64 | .i128 => .int 128
   | .f32 => .float 32 | .f64 => .float 64 | .f16 => .float 16
+  | .vec s => .opaqueVec s
 
 def toClif? : CTy → Option Clif.Ty
   | .int 8 => some .i8 | .int 16 => some .i16 | .int 32 => some .i32 | .int 64 => some .i64
   | .int 128 => some .i128 | .float 32 => some .f32 | .float 64 => some .f64
-  | .float 16 => some .f16 | _ => none
+  | .float 16 => some .f16 | .opaqueVec s => some (.vec s) | _ => none
 
 end CTy
 
@@ -192,10 +197,15 @@ def tyBits (ty : CTy) : Panics Int :=
   if ty.bits < 256 then pure ty.bits else throw "ty_bits: does not fit u8"
 
 /-- `fits_in_64`. -/
-def fitsIn64 (ty : CTy) : Option CTy := if ty.bits ≤ 64 then some ty else none
+def fitsIn64 (ty : CTy) : Option CTy :=
+  match ty with
+  | .opaqueVec _ => none
+  | _ => if ty.bits ≤ 64 then some ty else none
 /-- `ty_int_ref_scalar_64` (and `_extract`). -/
 def tyIntRefScalar64 (ty : CTy) : Option CTy :=
-  if ty.bits ≤ 64 && !ty.isFloat && !ty.isVector then some ty else none
+  match ty with
+  | .opaqueVec _ => none
+  | _ => if ty.bits ≤ 64 && !ty.isFloat && !ty.isVector then some ty else none
 /-- `ty_int`. -/
 def tyInt (ty : CTy) : Option CTy := if ty.isInt then some ty else none
 /-- `ty_vec128`. -/

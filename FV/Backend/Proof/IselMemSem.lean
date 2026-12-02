@@ -341,7 +341,8 @@ theorem operands_loadAddr_slot (d : Nat) (k : Int) :
 theorem setWidth_ofInt64 {ty : Clif.Ty} (hw : ty.width ≤ 64) (z : Int) :
     (ofX (BitVec.ofInt 64 z)).setWidth ty.width = BitVec.ofInt ty.width z := by
   apply BitVec.eq_of_toNat_eq
-  cases ty <;> simp only [Clif.Ty.width] at hw ⊢ <;>
+  cases ty <;> simp only [Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes,
+    Clif.VShape.laneBits, Nat.reduceMul] at hw ⊢ <;>
     simp only [ofX, BitVec.toNat_setWidth, BitVec.toNat_ofInt] <;> omega
 
 /-- **`stack_addr`**: `LoadAddr` of the slot's `SlotOffset` into a fresh register. -/

@@ -1,3 +1,4 @@
+import FV.Opt.Proof.RuleShiftsConstSem
 import FV.Opt.Proof.RuleInfraIcmp
 import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
@@ -26,16 +27,17 @@ local macro "rule_rotate " r:ident composition:ident : tactic => `(tactic| (
   rule_intro $r
   rule_lhs_g hG
   all_goals try opt_den_subst
-  all_goals simp only [Sem.shift, Option.some.injEq] at *
+  all_goals try simp only [Sem.shift, Option.some.injEq] at *
   all_goals subst_vars
   all_goals rule_no_iflets
   all_goals rule_rhs_w [Interp.matchAll.eq_1, Interp.matchAll.eq_2]
   all_goals opt_some_subst
   all_goals try opt_den_subst
   all_goals try opt_val_ty_subst
-  all_goals try simp only [Val.ty, Nat.lt_irrefl] at *
+  all_goals try simp only [Val.ty, bits_fixed, Nat.lt_irrefl] at *
   all_goals (apply GraphOk.make_val hG (by opt_P); opt_node_x)
-  all_goals simp only [Sem.shift, Option.some.injEq] at *
+  all_goals try simp only [Sem.shift, Option.some.injEq] at *
+  all_goals try (refine ⟨_, rfl, ?_⟩)
   all_goals subst_vars
   all_goals first | apply some_val_congr | apply val_congr | skip
   all_goals rotate_finish $composition))

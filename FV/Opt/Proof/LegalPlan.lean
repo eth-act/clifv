@@ -646,7 +646,12 @@ theorem pure_step {C : Ctx} (hG : Good C) {B : Block} (hB : B ∈ C.f.blocks) {s
     obtain ⟨rfl, rfl⟩ := hev
     obtain ⟨ρ0, hrun, h2, h3⟩ := pat_copy2 l h
     exact ⟨rfl, outs_pair hr, [V64 l, V64 h], ρ0, ⟨hl, hh, trivial⟩, hrun,
-      outsOk_pair hr (out128_append ρ0 2 3 l h h2 h3)⟩
+      outsOk_pair hr (by
+        change Out128 ρ0 2 3 (Sem.bitcast (src := .i128) (dst := .i128) rfl flags.endianness (h ++ l))
+        have hb := Sem.bitcast_scalar (src := .i128) (dst := .i128) rfl rfl rfl
+          flags.endianness (h ++ l)
+        rw [hb]
+        exact out128_append ρ0 2 3 l h h2 h3)⟩
   case h_18 op x y r o =>
     -- `*_overflow` at i128
     simp only [bind, Option.bind_eq_some_iff] at hp

@@ -405,7 +405,7 @@ def buildCtx128 (f : Clif.Function) :
   let wide (v : Nat) : Bool := (valTy[v]?).join == some (.int 128)
   for b in f.blocks do
     for s in b.body do
-      if ((instArgs s.inst).any wide || s.results.any wide) && !foundation128 wide s.inst then
+      if (s.inst.operands.any wide || s.results.any wide) && !foundation128 wide s.inst then
         throw s!"`{instText s.inst}`: i128 instruction outside the native foundation"
     if (termArgs b.term).any wide && !termFoundation128 b.term then
       throw "i128 operand of a call terminator"

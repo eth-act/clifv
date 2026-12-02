@@ -97,7 +97,7 @@ theorem evalInst_pureK_totalM {f : Function} {tm : ValueId → Option Ty} {fr : 
     have hb := hpt rfl
     obtain ⟨a, ha, hta⟩ := hops x (by simp [operands])
     simp only [pureTypedM, hta, beq_iff_eq] at hb
-    exact ⟨⟨ty, hb ▸ a.bits⟩, by simp [evalInst, Frame.get, ha, hb]⟩
+    exact ⟨⟨ty, Sem.bitcast hb fl.endianness a.bits⟩, by simp [evalInst, Frame.get, ha, hb]⟩
   all_goals exact evalInst_pureK_total hp hpart hpt hft hf hops hsl
 
 theorem pureK_not_call {i : Inst} (hp : pureK i = true) : ∀ fn args, i ≠ .call fn args := by

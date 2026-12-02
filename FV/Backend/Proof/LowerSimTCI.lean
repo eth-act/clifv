@@ -1283,7 +1283,7 @@ theorem entry_stepTCI (H : DriverHypTCSI S f vc ctx st0 R gn bl A sem MR env p) 
       rw [hqb]
       refine ⟨hqb ▸ sigParamBytes_bytes hb _ (List.mem_of_getElem? hqbm), fun hf => ?_, hav⟩
       rw [hcls q hq m v hm hv] at hf
-      exact bytes_of_float hf (ne_f16_of_sigET (sigET_of_functionETCF H.subETC) hsig hv)) hmr
+      exact bytes_of_float hf (tyM_of_sigET (sigET_of_functionETCF H.subETC) hsig hv)) hmr
   have hseq : seqRun sem (E.filterMap (entryLoadOfT ctx R)) ρ₁ w₀ = some (.fall ρ₂ w₂) := hrun
   have hsz : (preT f ctx R 0).length < vb.insts.size := by
     have h1 : vb.insts.size = vb.insts.toList.length := by simp
@@ -1540,7 +1540,7 @@ theorem entry_step2TCI (H : DriverHypTCSI S f vc ctx st0 R gn bl A sem MR env p)
     rw [hqb, hw]
     refine ⟨hqb ▸ sigParamBytes_bytes hb _ (List.mem_of_getElem? hqbm), fun hf => ?_, hav⟩
     rw [hcls q hq m v hm hv] at hf
-    exact bytes_of_float hf (ne_f16_of_sigET (sigET_of_functionETCF H.subETC) hsig hv)
+    exact bytes_of_float hf (tyM_of_sigET (sigET_of_functionETCF H.subETC) hsig hv)
   obtain ⟨ρ₂, w₂, hrun, hmr₂, hfr, hreg2, hstk2, hsw2⟩ := entryLoads_runT hMem hFP hMR E ρ₁ slots
     cs.mem w₀ hRid (by rw [hEids]; exact hnd) (hloadsF w₀ rfl) hmr
   obtain ⟨ρ₂', w₂', hrun', hmr₂', hfr', hreg2', hstk2', hsw2'⟩ := entryLoads_runT hMem hFP hMR E ρ₁

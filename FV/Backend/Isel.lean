@@ -480,13 +480,16 @@ register of its class (`tyClass`), then 8-byte-minimum naturally aligned stack s
 **`sret`** parameter is the hidden struct-return pointer, in **x8** (Cranelift's aarch64
 `compute_arg_locs`: the sret slot does not consume the x0..x7 sequence and must be
 pointer-sized). -/
+def sigArgBytes (p : Clif.AbiParam) : Except String Nat :=
+  if p.ty == .i128 then throw "i128 parameter"
+  else if p.ty.isVec then throw "vector parameter outside the scalar ABI"
+  else match p.purpose with
+    | .normal | .vmctx => pure p.ty.bytes
+    | .sret => if p.ty == .i64 then pure 8 else throw "sret parameter must be i64"
+    | _ => throw "special-purpose parameter (sarg)"
+
 def sigArgs (s : Clif.Signature) : Except String (List Nat) :=
-  s.params.mapM fun p =>
-    if p.ty == .i128 then throw "i128 parameter"
-    else match p.purpose with
-      | .normal | .vmctx => pure p.ty.bytes
-      | .sret => if p.ty == .i64 then pure 8 else throw "sret parameter must be i64"
-      | _ => throw "special-purpose parameter (sarg)"
+  s.params.mapM sigArgBytes
 
 /-- One step of `paramLocs`' placement of the parameters of an `sret` signature: the `sret`
 parameter in x8, every other parameter at the next location of `rest` (`argLocsC` of the

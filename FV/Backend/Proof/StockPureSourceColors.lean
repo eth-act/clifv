@@ -8,9 +8,9 @@ private abbrev ColorState := Array Nat × Array Nat × Array (List Nat) × Nat
 private def bodyStep (start bi : Nat) (x : Clif.Stmt × Nat) (s : ColorState) : Id (ForInStep ColorState) :=
   if colored x.1.inst then
     pure (.yield (s.1.set! (start+x.2) bi,s.2.1.set! (start+x.2) s.2.2.2,
-      s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2+1))
+      s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2+1))
   else pure (.yield (s.1.set! (start+x.2) bi,s.2.1,
-    s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2))
+    s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2))
 private theorem body_colors (start bi : Nat) (xs : List (Clif.Stmt × Nat))
     (quiet : ∀ x ∈ xs, colored x.1.inst = false) (s : ColorState) :
     ((forIn xs s (bodyStep start bi)).run).2.1 = s.2.1 := by
@@ -22,7 +22,7 @@ private theorem body_colors (start bi : Nat) (xs : List (Clif.Stmt × Nat))
     rw [List.forIn_cons]
     simp only [bodyStep,hx,Bool.false_eq_true,ite_false]
     change ((forIn xs (s.1.set! (start+x.2) bi,s.2.1,
-      s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2) (bodyStep start bi)).run).2.1 = s.2.1
+      s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2) (bodyStep start bi)).run).2.1 = s.2.1
     exact ih tail _
 /-- The actual metadata loop leaves every ordinary slot uncolored for an
 arbitrary pure single-block body, without fixed instruction identities. -/

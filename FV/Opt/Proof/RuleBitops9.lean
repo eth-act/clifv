@@ -27,7 +27,7 @@ theorem masked_or_not64 (a : Int) :
 /-- Masking both unsigned immediates makes the guard a width-local complement test.
 The integer subtraction has already been eliminated by `masked_or_not64`, so the
 remaining four obligations contain only bitwise operations and zero-extension. -/
-theorem masked_or_guard {t : Ty} (ht : t ≠ .i128) (y z : BitVec t.width) :
+theorem masked_or_guard {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) (y z : BitVec t.width) :
     (Rust.band64 (2 ^ t.width - 1) (z.toNat : Int) ==
       Rust.band64 (2 ^ t.width - 1) (Rust.asU64 (-(y.toNat : Int) - 1))) =
       (z == ~~~y) := by
@@ -57,12 +57,12 @@ example : BitVec.ofInt 64 (Rust.asU64 (-18446744073709551615 - 1)) =
 example :
     (Rust.band64 255 128 == Rust.band64 255 (Rust.asU64 (-127 - 1))) =
       ((128#8) == ~~~(127#8)) :=
-  masked_or_guard (t := .i8) (by decide) (127#8) (128#8)
+  masked_or_guard (t := .i8) (by decide) rfl (127#8) (128#8)
 example :
     (Rust.band64 18446744073709551615 9223372036854775808 ==
       Rust.band64 18446744073709551615 (Rust.asU64 (-9223372036854775807 - 1))) =
       ((9223372036854775808#64) == ~~~(9223372036854775807#64)) :=
-  masked_or_guard (t := .i64) (by decide) (9223372036854775807#64) (9223372036854775808#64)
+  masked_or_guard (t := .i64) (by decide) rfl (9223372036854775807#64) (9223372036854775808#64)
 
 example : Rust.tyMask (CTy.ofClif .i8) = .ok 255 ∧
     Rust.band64 255 128 = Rust.band64 255 (Rust.asU64 (-127 - 1)) ∧

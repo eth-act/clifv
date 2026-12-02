@@ -191,7 +191,13 @@ def globalValue : GlobalValue → String
   | .tlsSymbol n off col => s!"symbol {if col then "colocated " else ""}tls %{n}{offset off}"
 
 def dataValue (x : Val) : String :=
-  if x.ty.isFloat then floatText x.ty.width x.bits else toString x.toInt
+  match x.ty, x.bits with
+  | .vec shape, bits =>
+    let lanes := (List.range shape.lanes).map fun i =>
+      let lane := Vec.lane shape.laneBits bits i
+      if shape.isFloatLane then floatText shape.laneBits lane else toString lane.toInt
+    "[" ++ " ".intercalate lanes ++ "]"
+  | ty, bits => if ty.isFloat then floatText ty.width bits else toString bits.toInt
 
 def runCommand (sig : Signature) (r : RunCommand) : String :=
   let inv := s!"%{r.func}({", ".intercalate (r.args.map dataValue)})"

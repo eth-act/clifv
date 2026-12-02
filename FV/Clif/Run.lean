@@ -358,10 +358,10 @@ def evalInst (fr : Frame) (mem : Mem) : Inst → Res (List Val × Mem)
     let mem' ← mem.store flags addr ty.bytes a
     pure ([], mem')
   | .fence => pure ([], mem)
-  | .bitcast ty _ x => do
-    -- the bits unchanged, at a type of the same width (`i32 ↔ f32`, `i64 ↔ f64`, identity)
+  | .bitcast ty flags x => do
     let a ← fr.get x
-    if h : a.ty.width = ty.width then pure ([⟨ty, h ▸ a.bits⟩], mem)
+    if h : a.ty.width = ty.width then
+      pure ([⟨ty, Sem.bitcast h flags.endianness a.bits⟩], mem)
     else .stuck s!"bitcast: {a.ty.name} and {ty.name} differ in width"
   | .float op ty args => do
     let vs ← fr.getMany args

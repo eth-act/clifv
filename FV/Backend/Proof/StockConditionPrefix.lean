@@ -35,9 +35,10 @@ theorem stock_select_nonzero_prefix {f : Clif.Function} {ctx : Ctx}
   case i32 | f32 =>
     obtain ⟨_,key,_,_,finish⟩ := stock_select_nonzero_wide_emitter_observed inv false enough typed run
     exact ⟨[],by rw [finish]; exact Frag.nil _⟩
-  case i64 | f64 =>
+  case i64 | f64 | i8x8 | i16x4 | i32x2 | f32x2 =>
     obtain ⟨_,key,_,_,finish⟩ := stock_select_nonzero_wide_emitter_observed inv true enough typed run
     exact ⟨[],by rw [finish]; exact Frag.nil _⟩
-  case i128 => simp [Clif.Ty.width] at width
+  case i128 | i8x16 | i16x8 | i32x4 | i64x2 | f32x4 | f64x2 =>
+    simp [Clif.Ty.width] at width
 
 end Backend.Stock.Proof.ScalarSelect

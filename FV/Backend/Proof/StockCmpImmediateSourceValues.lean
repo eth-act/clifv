@@ -8,7 +8,7 @@ namespace Backend.Stock.Proof.ScalarCmp
 open Backend.Proof Backend.Proof.Driver Isle Isle.Interp Isle.Aarch64
 private theorem operand_of_value {ty : Clif.Ty} (width : ty.width = 32 ∨ ty.width = 64)
     {u : BitVec ty.width} {A : CV} (sg : Bool) (held : VHolds ⟨ty,u⟩ A) : DivOpnd sg u A := by
-  cases ty <;> simp only [Clif.Ty.width] at width
+  cases ty <;> simp only [Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes, Clif.VShape.laneBits, Nat.reduceMul] at width
   all_goals try (omega)
   all_goals first
     | exact divOpnd_of_vholds64 rfl held
@@ -66,7 +66,7 @@ theorem stock_cmp_immediate_condition_source_values {p : Program} (hp : Data p)
   have truth : condOn (condOf cc).bits
       (cmpFlags (opnd (szOf ty.width) (ρ (aliasNum aliases nx)))
         (BitVec.ofNat (szOf ty.width).bits imm.value)) = Clif.Sem.intcc cc u v := by
-    cases ty <;> simp only [Clif.Ty.width] at width
+    cases ty <;> simp only [Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes, Clif.VShape.laneBits, Nat.reduceMul] at width
     all_goals try omega
     all_goals first
       | change BitVec 32 at u v

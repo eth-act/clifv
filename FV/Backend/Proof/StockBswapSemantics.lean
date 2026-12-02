@@ -91,13 +91,16 @@ theorem stock_bswap_resolved {F : BitVec 64 → Prop} {isem : Backend.Proof.Sem}
         exact stock_bswap_wide_bits (Or.inl rfl) input
       · intro n different
         simp only [upd,different,ite_false]
-  · rcases (show ty = .i64 ∨ ty = .f64 by revert double; cases ty <;> simp [Clif.Ty.width])
-      with rfl | rfl
+  · rcases (show ty = .i64 ∨ ty = .f64 ∨ ty = .vec .i8x8 ∨ ty = .vec .i16x4 ∨
+        ty = .vec .i32x2 ∨ ty = .vec .f32x2 by
+          revert double; cases ty <;> simp [Clif.Ty.width])
+      with rfl | rfl | rfl | rfl | rfl | rfl
     all_goals
       let r := resX .size64 (Clif.Sem.bswap (opnd .size64 (ρ (aliasNum aliases nx))))
       refine ⟨upd ρ d r,?_,?_,?_⟩
       · rw [mapped_code bounded]
-        simp only [bswapOp,szOf,Clif.Ty.width,Nat.reduceEqDiff,ite_true,ite_false]
+        simp only [bswapOp, szOf, Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes,
+          Clif.VShape.laneBits, Nat.reduceMul, Nat.reduceEqDiff, ite_true, ite_false]
         exact prun_rr refines rfl (fun _ => rfl) (prun_nil _)
       · rw [upd_same]
         exact stock_bswap_wide_bits (Or.inr rfl) input

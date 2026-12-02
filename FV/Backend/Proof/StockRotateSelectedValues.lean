@@ -53,9 +53,12 @@ private theorem wide_imm_value {F : BitVec 64 → Prop} {isem : Backend.Proof.Se
       with rfl | rfl <;>
     simpa only [Clif.Ty.width,szOf,Nat.reduceLeDiff,ite_true,VHolds,OperandSize.bits] using
       stock_rotate_wide_imm_resolved refines left .size32 count bounded held
-  · rcases (show ty = .i64 ∨ ty = .f64 by revert large; cases ty <;> simp [Clif.Ty.width])
-      with rfl | rfl <;>
-    simpa only [Clif.Ty.width,szOf,Nat.reduceLeDiff,ite_false,VHolds,OperandSize.bits] using
+  · rcases (show ty = .i64 ∨ ty = .f64 ∨ ty = .vec .i8x8 ∨ ty = .vec .i16x4 ∨
+        ty = .vec .i32x2 ∨ ty = .vec .f32x2 by
+          revert large; cases ty <;> simp [Clif.Ty.width])
+      with rfl | rfl | rfl | rfl | rfl | rfl <;>
+    simpa only [Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes, Clif.VShape.laneBits,
+      Nat.reduceMul, szOf, Nat.reduceLeDiff, ite_false, VHolds, OperandSize.bits] using
       stock_rotate_wide_imm_resolved refines left .size64 count bounded held
 /-- Actual selected wide immediate rotations derive width, original constant
 count, source request and full output state internally, then compute the

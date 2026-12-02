@@ -2,7 +2,7 @@ import FV.Opt.Proof.RuleInfraIcmp
 import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
-import FV.Opt.Proof.RuleIntSplit
+import FV.Opt.Proof.RuleFloatArms
 
 /-!
 # Comparisons of a select between distinct constants
@@ -48,15 +48,15 @@ local macro "icmp_select_prefix " r:ident : tactic => `(tactic| (
   all_goals (try simp only [Val.ty, Val.bits] at *; subst_vars)
   all_goals opt_split_i128
   all_goals opt_split_int
-  all_goals rule_rhs_y [tyInt_ofClif_notInt]
+  rule_scalar_zero_rhs
   all_goals opt_some_subst
   all_goals try opt_den_subst
   all_goals (apply GraphOk.make_val hG (by opt_P); opt_node_x)
   all_goals apply val_congr
-  all_goals simp (disch := assumption) only [asU64_imm64OfBits, Int.natCast_inj,
+  all_goals try simp (disch := assumption) only [asU64_imm64OfBits, Int.natCast_inj,
     BitVec.toNat_inj, beq_iff_eq, beq_eq_false_iff_ne] at *
   all_goals subst_vars
-  all_goals simp only [Val.bits, Sem.uextend, BitVec.ofInt_ofNat, BitVec.setWidth_zero]))
+  all_goals try simp only [Val.bits, Sem.uextend, BitVec.ofInt_ofNat, BitVec.setWidth_zero]))
 
 /-- `icmp.isle:386`. -/
 theorem ok_rule_icmp_386 {p : Isle.Program} (hd : Data p) : RuleOk p rule_icmp_386 := by

@@ -21,6 +21,7 @@ local elab_rules : tactic
   | `(tactic| kbv) => Opt.Proof.KernelBV.isolate (do evalTactic (← `(tactic| kbv_guard 200000 kbv_amt)))
 
 set_option maxHeartbeats 4000000
+set_option Elab.async false
 
 
 /-- `shifts.isle:4`. -/

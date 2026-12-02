@@ -15,9 +15,10 @@ private theorem source_width (kind : Kind) {ty : Clif.Ty}
     {i value pointer : Nat} {info : IInfo} {flags : Clif.MemFlags}
     (source : ctx.insts[i]? = some info)
     (clif : info.clif = some (.store kind.sourceOp ty flags value pointer 0)) : ty.width ≤ 64 := by
-  cases ty <;> try decide
-  have data := inv.data i info _ source clif
-  cases kind <;> simp [instData,eTy,Kind.sourceOp] at data
+  cases ty <;> first
+  | decide
+  | have data := inv.data i info _ source clif
+    cases kind <;> simp [instData, eTy, Kind.sourceOp] at data
 
 /-- Actual retained store code writes source memory and preserves every virtual register after final alias resolution. -/
 theorem stock_lower_loaded_pointer_store_record_run_of_store (kind : Kind) {ty : Clif.Ty}

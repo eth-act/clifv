@@ -72,6 +72,7 @@ theorem instET_cases {i : Clif.Inst} (h : Compile.instET i = true) :
     · exact .inr (.inl ⟨_, _, rfl⟩)
     · exact .inr (.inl ⟨_, _, rfl⟩)
     · exact absurd h (by simp [Compile.instET, Compile.tyE])
+    all_goals simp [Compile.instET, Compile.tyE] at h
   | unary op ty x => exact .inl h
   | binary op ty x y => exact .inl h
   | div op ty x y => exact .inl h
@@ -169,7 +170,7 @@ theorem instData_okT {f : Clif.Function} {s : Clif.Stmt} (hT : Compile.instET s.
       cases ty with
       | i128 => exact absurd hty (by decide)
       | f16 => exact absurd hty (by decide)
-      | _ => simp [instData, eTy, hty, beq_iff_eq.mp hop, hbig, pure, Except.pure]
+      | _ => simp_all [instData, eTy, Clif.Ty.isArithFloat, beq_iff_eq, pure, Except.pure]
   · obtain ⟨op, ty, fl, x, p, off, rfl⟩ := hstore
     simp only [Compile.instET, Bool.and_eq_true, Bool.or_eq_true] at hT'
     obtain ⟨hfl, hty⟩ := hT'
@@ -184,7 +185,7 @@ theorem instData_okT {f : Clif.Function} {s : Clif.Stmt} (hT : Compile.instET s.
       cases ty with
       | i128 => exact absurd hty (by decide)
       | f16 => exact absurd hty (by decide)
-      | _ => simp [instData, eTy, hty, beq_iff_eq.mp hop, hbig, pure, Except.pure]
+      | _ => simp_all [instData, eTy, Clif.Ty.isArithFloat, beq_iff_eq, pure, Except.pure]
   · obtain ⟨ty, c, x, y, rfl⟩ := hselect
     cases ty <;> first
       | exact ⟨_, rfl⟩
@@ -381,9 +382,12 @@ theorem sigArgs_okT {s : Clif.Signature} (hA : sigAbiOk s = true)
   refine lmapM_ok' _ fun p hp => ?_
   simp only [sigAbiOk, Bool.and_eq_true, List.all_eq_true] at hA
   have h1 := hA.1.1.1 p hp
-  have h2 : p.ty ≠ .i128 := tyM_ne_i128 (hM p hp)
+  have hm := hM p hp
   simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h1
-  rcases h1 with h1 | ⟨h1, h3⟩ <;> simp [pure, Except.pure, *]
+  cases p with
+  | mk ty _ purpose =>
+    cases ty <;> rcases h1 with h1 | ⟨h1, h3⟩ <;>
+      simp_all [sigArgBytes, Compile.tyM, Compile.tyE, pure, Except.pure]
 
 /-- `abiRetRegs` computes for at most 8 returns (`retRegsC` of their classes: every class has
 one register per return, and an `sret` signature without returns has the single struct pointer

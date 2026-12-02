@@ -22,13 +22,13 @@ open Lean Meta Elab Tactic
 @[opt_monad] theorem ctorFn_subsume_poison {σ : Type} (G : EGraph σ) (t : CTy) (s : St σ) :
     ctorFn G "subsume" [.poison t] s = .ok (some (.poison t, s)) := rfl
 
-theorem tySmin_ofClif {t : Ty} (ht : t ≠ .i128) :
+theorem tySmin_ofClif {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) :
     Rust.tySmin (CTy.ofClif t) = .ok (2 ^ (t.width - 1)) := by
-  cases t <;> first | rfl | exact absurd rfl ht
+  cases t <;> first | rfl | exact absurd rfl ht | exact absurd hv (by decide)
 
-theorem tySmax_ofClif {t : Ty} (ht : t ≠ .i128) :
+theorem tySmax_ofClif {t : Ty} (ht : t ≠ .i128) (hv : t.isVec = false) :
     Rust.tySmax (CTy.ofClif t) = .ok (2 ^ (t.width - 1) - 1) := by
-  cases t <;> first | rfl | exact absurd rfl ht
+  cases t <;> first | rfl | exact absurd rfl ht | exact absurd hv (by decide)
 
 /-- The lookups of a repeated pattern variable. -/
 macro "arr_step" : tactic => `(tactic| simp (config := {decide := true}) only
@@ -65,9 +65,9 @@ macro_rules
       all_goals (
         simp only [Except.ok.injEq, Prod.mk.injEq] at hev
         obtain ⟨rfl, rfl, rfl⟩ := hev
-        simp only [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false, V.value.injEq,
-          reduceCtorEq] at hm <;>
-        subst hm)
+        simp (config := { failIfUnchanged := false }) only
+          [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false, V.value.injEq,
+            reduceCtorEq] at hm <;> subst hm)
       all_goals opt_types))
 
 /-- `rule_bits_b` with the `Int` literals of the if-let conditions (`2 ^ w - 1` at a literal
@@ -131,7 +131,8 @@ macro_rules
       all_goals (
         simp only [Except.ok.injEq, Prod.mk.injEq] at hil
         obtain ⟨rfl, rfl, rfl⟩ := hil
-        simp only [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false] at henv2)
+        simp (config := { failIfUnchanged := false }) only
+          [List.mem_singleton, List.mem_cons, List.not_mem_nil, or_false] at henv2)
       all_goals subst henv2))
 
 /-- `rule_auto_c` / `rule_auto_ci` with `rule_finish_c`. -/

@@ -10,6 +10,13 @@ namespace Opt.Proof
 open Isle Isle.Opt Clif
 attribute [local implicit_reducible] Ty.width
 
+/-- Every fixed CLIF type has a width that fits the pinned `ty_bits` result. -/
+theorem tyBits_fixed (t : Ty) : Rust.tyBits (CTy.ofClif t) = .ok (t.width : Int) := by
+  cases t <;> rfl
+
+theorem bits_fixed (t : Ty) : (CTy.ofClif t).bits = t.width := by
+  cases t <;> rfl
+
 /-- The unsigned mask observes precisely the low log2(width) bits, even after a u64 cast. -/
 theorem shifts_const_mask (t : Ty) (n : Nat) :
     Rust.band64 (n : Int) ((t.width : Int) - 1) = (n % t.width : Nat) := by
@@ -39,6 +46,16 @@ theorem shifts_const_amount (t k : Ty) (n : Nat) (hn : n < t.width) :
   have hk : t.width ≤ 2 ^ k.width := by cases t <;> cases k <;> decide
   simp only [Sem.shiftAmt, BitVec.ofInt_natCast, BitVec.toNat_ofNat,
     Nat.mod_eq_of_lt (Nat.lt_of_lt_of_le hn hk), Nat.mod_eq_of_lt hn]
+
+/-- Left shifts compose when their effective sum is below the data width. -/
+theorem shifts_const_ishl {t a b : Ty} (x : BitVec t.width)
+    (u : BitVec a.width) (v : BitVec b.width)
+    (h : u.toNat % t.width + v.toNat % t.width < t.width) :
+    Sem.ishl (Sem.ishl x u) v =
+      Sem.ishl x (BitVec.ofInt a.width ((u.toNat % t.width + v.toNat % t.width : Nat) : Int)) := by
+  simp only [Sem.ishl]
+  rw [shifts_const_amount t a _ h]
+  simp only [Sem.shiftAmt, BitVec.shiftLeft_add]
 
 /-- Logical right shifts compose symbolically; no variable-shift SAT circuit is needed. -/
 theorem shifts_const_ushr {t a b : Ty} (x : BitVec t.width)

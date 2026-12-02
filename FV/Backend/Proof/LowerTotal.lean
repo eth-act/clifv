@@ -174,7 +174,13 @@ theorem sigArgs_ok {s : Clif.Signature} (hA : sigAbiOk s = true)
     simp only [Compile.tyE, Bool.and_eq_true, bne_iff_ne] at this
     exact this.2
   simp only [Bool.or_eq_true, beq_iff_eq, Bool.and_eq_true] at h1
-  rcases h1 with h1 | ⟨h1, h3⟩ <;> simp [pure, Except.pure, *]
+  have hv : p.ty.isVec = false := by
+    have he := List.all_eq_true.mp hE p hp
+    cases ht : p.ty <;> simp_all [Compile.tyE]
+  rcases h1 with h1 | ⟨h1, h3⟩
+  · exact ⟨p.ty.bytes, by simp only [sigArgBytes, h2, hv, h1, beq_iff_eq,
+      Bool.false_eq_true, ite_false, pure, Except.pure]⟩
+  · exact ⟨8, by simp [sigArgBytes, h1, h3, pure, Except.pure]⟩
 
 theorem sigRets_le {s : Clif.Signature} (h : s.returns.length ≤ 8) : (sigRets s).length ≤ 8 := by
   unfold sigRets

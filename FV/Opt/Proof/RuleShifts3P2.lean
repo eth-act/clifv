@@ -1,5 +1,4 @@
-import FV.Opt.Proof.RuleRestEmbed
-import FV.Opt.Proof.RuleInfraShiftAmt
+import FV.Opt.Proof.RuleShiftsExtend
 
 /-!
 # Part 2 of 2 of `RuleShifts3.lean`
@@ -9,6 +8,7 @@ module; theorems distributed round-robin). See that module for the templates use
 -/
 
 set_option linter.unusedSimpArgs false
+set_option Elab.async false
 
 namespace Opt.Proof
 
@@ -23,11 +23,30 @@ local elab_rules : tactic
 set_option maxHeartbeats 8000000 in
 /-- `shifts.isle:50`. -/
 theorem ok_rule_shifts_50 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_50 := by
-  first | rule_auto_v rule_shifts_50 | rule_auto_w rule_shifts_50
+  rule_shift_extend_prefix rule_shifts_50
+  all_goals (rule_rhs_x []; opt_some_subst)
+  all_goals (apply GraphOk.make_val hG (by opt_P); opt_node)
+  all_goals try (show _ < _; assumption)
+  rule_shift_extend_bits
+  all_goals apply ShiftAmt.sshr_shl_setWidth_top
+  all_goals first
+  | (congr 1 <;> assumption)
+  | exact shift_top_amount (by assumption) (by assumption)
 
 set_option maxHeartbeats 8000000 in
 /-- `shifts.isle:71`. -/
 theorem ok_rule_shifts_71 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_71 := by
-  first | rule_auto_v rule_shifts_71 | rule_auto_w rule_shifts_71
+  rule_shift_extend_prefix rule_shifts_71
+  all_goals rule_rhs []
+  all_goals opt_some_subst
+  all_goals apply Valuation.le_trans hle1 hle3
+  all_goals opt_rw_lhs
+  rule_shift_extend_bits
+  all_goals symm
+  all_goals apply ShiftAmt.sshr_shl_signExtend
+  all_goals first
+  | (congr 1 <;> assumption)
+  | exact shift_width_pos _
+  | (apply Nat.le_trans (Nat.add_le_add_left (Nat.mod_le _ _) _); omega)
 
 end Opt.Proof

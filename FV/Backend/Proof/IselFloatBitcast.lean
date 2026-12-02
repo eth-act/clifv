@@ -104,9 +104,10 @@ theorem bitcast_resTy {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {ii
   subst htys
   rw [hres]; rfl
 
-/-- CLIF `bitcast`: the operand's bits at the result type, the widths equal. -/
+/-- A scalar CLIF `bitcast` preserves its operand bits. -/
 theorem evalInst_bitcast_ok {fr : Clif.Frame} {cm cm' : Clif.Mem} {ty : Clif.Ty}
     {fl : Clif.MemFlags} {x : Nat} {vals : List Clif.Val}
+    (hsrc : ∀ a, fr.regs x = some a → a.ty.isVec = false) (hdst : ty.isVec = false)
     (h : Clif.evalInst fr cm (.bitcast ty fl x) = .ok (vals, cm')) :
     ∃ a, fr.regs x = some a ∧ ∃ hw : a.ty.width = ty.width, vals = [⟨ty, hw ▸ a.bits⟩] ∧ cm' = cm := by
   simp only [Clif.evalInst] at h
@@ -118,10 +119,12 @@ theorem evalInst_bitcast_ok {fr : Clif.Frame} {cm cm' : Clif.Mem} {ty : Clif.Ty}
     · rename_i hw
       simp only [pure, Clif.Res.ok.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
-      refine ⟨a, ?_, hw, rfl, rfl⟩
-      unfold Clif.Frame.get at hx
-      cases hr : fr.regs x <;> simp [hr, Clif.Res.ofOption] at hx
-      rw [hx]
+      have hr : fr.regs x = some a := by
+        unfold Clif.Frame.get at hx
+        cases hreg : fr.regs x <;> simp [hreg, Clif.Res.ofOption] at hx
+        rw [hx]
+      refine ⟨a, hr, hw, ?_, rfl⟩
+      rw [Clif.Sem.bitcast_scalar hw (hsrc a hr) hdst]
     · cases h
   | trap _ => rw [hx] at h; cases h
   | stuck _ => rw [hx] at h; cases h
@@ -276,8 +279,8 @@ end Terms
 /-- Restated for `f16` (#35): `CTy.ofClif .f16 = .float 16` is a float type too
 (`ofClif_float_or_vec_old_false`). -/
 theorem ofClif_float_or_vec {ty : Clif.Ty}
-    (h : ((CTy.ofClif ty).isFloat || (CTy.ofClif ty).isVector) = true) (h16 : ty ≠ .f16) :
-    ty = .f32 ∨ ty = .f64 := by
+    (h : ((CTy.ofClif ty).isFloat || (CTy.ofClif ty).isVector) = true)
+    (h16 : ty ≠ .f16) (hv : ty.isVec = false) : ty = .f32 ∨ ty = .f64 := by
   cases ty <;> simp_all [CTy.ofClif, CTy.isFloat, CTy.isVector]
 
 /-- The statement of `ofClif_float_or_vec` before `f16` is false: `f16`. -/
@@ -293,6 +296,19 @@ theorem bitcast_ne_f16 {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {i
   rintro rfl
   have hd := hctx.data ii _ _ hi hic
   simp [instData, valTyOk, eTy] at hd
+
+theorem bitcast_not_vec {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {ii : Nat}
+    {info : IInfo} {ty : Clif.Ty} {fl : Clif.MemFlags} {x : Nat} (hi : ctx.insts[ii]? = some info)
+    (hic : info.clif = some (.bitcast ty fl x)) : ty.isVec = false := by
+  have hd := hctx.data ii _ _ hi hic
+  cases ty <;> simp_all [instData, valTyOk, eTy]
+
+private theorem bitcast_src_scalar {ctx : Ctx} {fr : Clif.Frame} {x : Nat} {t : CTy}
+    (hfr : FrameTyped ctx fr) (ht : ctx.valueType? x = some t) (hm : t ∈ mCTys) :
+    ∀ a, fr.regs x = some a → a.ty.isVec = false := by
+  intro a ha
+  have h : CTy.ofClif a.ty ∈ mCTys := hfr x t a ht ha ▸ hm
+  cases hty : a.ty <;> simp_all [mCTys, eCTys, CTy.ofClif]
 
 theorem ofClif_int_le64 {ty : Clif.Ty}
     (h : (decide ((CTy.ofClif ty).bits ≤ 64) && !(CTy.ofClif ty).isFloat &&
@@ -326,13 +342,16 @@ theorem bitcast_front {p : Program} (hp : Data p) {f : Clif.Function} {ctx : Ctx
 /-- `LowerInstOk` of a `bitcast` whose result is its operand's vreg (no code). -/
 theorem lowerInstOk_bitcast_id {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program}
     {ctx : Ctx} {results : List Nat} {st : LState} {ty : Clif.Ty} {fl : Clif.MemFlags} {x : Nat}
-    {c : RegClass} : LowerInstOk isem MR env cp ctx (.bitcast ty fl x) results st [[.vreg x c]] st [] := by
+    {c : RegClass} (hsrc : ∃ t, ctx.valueType? x = some t ∧ t ∈ mCTys)
+    (hdst : ty.isVec = false) :
+    LowerInstOk isem MR env cp ctx (.bitcast ty fl x) results st [[.vreg x c]] st [] := by
+  obtain ⟨t, ht, hm⟩ := hsrc
   refine ⟨Nat.le_refl _, by simp, ?_⟩
-  intro fr cm ρ w _ hv _ hmr
+  intro fr cm ρ w _ hv hdfg hmr
   split
   · rename_i vals cm' ho
     have ho' : Clif.evalInst fr cm (.bitcast ty fl x) = .ok (vals, cm') := ho
-    obtain ⟨a, hx, hw, rfl, rfl⟩ := evalInst_bitcast_ok ho'
+    obtain ⟨a, hx, hw, rfl, rfl⟩ := evalInst_bitcast_ok (bitcast_src_scalar hdfg.2 ht hm) hdst ho'
     refine ⟨by simp [UsesOk], ρ, w, rfl, .inr ⟨rfl, ?_⟩, hmr⟩
     intro j rs v hrs hval
     match j, hrs, hval with
@@ -422,7 +441,9 @@ theorem bitcast_fp_fp_okT {p : Program} (hp : Data p) {isem : Sem} (MR : MemRelT
     | refine ⟨[], ?_, [[.vreg x (valClassOf ctx x)]], rfl, ?_⟩
     | refine ⟨[], [[.vreg x (valClassOf ctx x)]], ?_, rfl, ?_⟩
   · simp
-  · exact lowerInstOk_bitcast_id
+  · obtain ⟨t, ht, _⟩ :=
+      (ext_value_type_iff ctx _ x _).mp ‹externExtract ctx T.value_type _ _ = _›
+    exact lowerInstOk_bitcast_id ⟨t, ht, hctx.valTyM x t ht⟩ (bitcast_not_vec hctx hi hic)
 
 set_option maxHeartbeats 4000000 in
 /-- **`bitcast` GPR → GPR** (`rule_lower_2803`, `lower.isle:2803`): the operand's vreg, no
@@ -437,7 +458,7 @@ theorem bitcast_gpr_gpr_okT {p : Program} (hp : Data p) {isem : Sem} (MR : MemRe
   have hp' := hp
   isel_inv' hp [ctor_ty_int_ref_scalar_64_iff] at hmatch heval
   obtain ⟨rfl, rfl, rfl⟩ := bitcast_data_eq hi hd ‹ctx.insts[ii]? = some _› ‹V.data 152 17 _ = _›
-  obtain ⟨t, -, htw⟩ := (ext_value_type_iff ctx _ x _).mp ‹externExtract ctx T.value_type _ _ = _›
+  obtain ⟨t, ht, htw⟩ := (ext_value_type_iff ctx _ x _).mp ‹externExtract ctx T.value_type _ _ = _›
   simp only [List.cons.injEq, and_true] at htw
   subst htw
   obtain ⟨-, rfl, rfl⟩ :=
@@ -451,7 +472,7 @@ theorem bitcast_gpr_gpr_okT {p : Program} (hp : Data p) {isem : Sem} (MR : MemRe
     | refine ⟨[], ?_, [[.vreg x (valClassOf ctx x)]], rfl, ?_⟩
     | refine ⟨[], [[.vreg x (valClassOf ctx x)]], ?_, rfl, ?_⟩
   · simp
-  · exact lowerInstOk_bitcast_id
+  · exact lowerInstOk_bitcast_id ⟨t, ht, hctx.valTyM x t ht⟩ (bitcast_not_vec hctx hi hic)
 
 /-- An equation the inversion tactics leave alone (`subst_vars` would eliminate the name). -/
 def KeepEq (a b : Nat) : Prop := a = b
@@ -542,7 +563,8 @@ theorem bitcast_gpr_fp_okT {p : Program} (hp : Data p) {F : BitVec 64 → Prop} 
     simp [LState.emit, LState.fresh, hd0]
   · intro fr cm ρ vals cm' _ hvals hdfg ho
     have ho' : Clif.evalInst fr cm (.bitcast ty fl x) = .ok (vals, cm') := ho
-    obtain ⟨a, hx, hwa, rfl, rfl⟩ := evalInst_bitcast_ok ho'
+    obtain ⟨a, hx, hwa, rfl, rfl⟩ := evalInst_bitcast_ok
+      (bitcast_src_scalar hdfg.2 ht (hctx.valTyM _ _ ht)) (bitcast_not_vec hctx hi hic) ho'
     have hat := width_of_ofClif (hdfg.2 x (.int w) a ht hx)
     have hfv : ((CTy.ofClif ty).isFloat || (CTy.ofClif ty).isVector) = true := by
       rw [← bitcast_resTy hctx hi hic]; assumption
@@ -554,7 +576,7 @@ theorem bitcast_gpr_fp_okT {p : Program} (hp : Data p) {F : BitVec 64 → Prop} 
       subst hmi
       simp only [vu_movToFpu, List.mem_cons, List.mem_nil_iff, or_false] at hu
       exact .inr (by simp [hu])
-    rcases ofClif_float_or_vec hfv (bitcast_ne_f16 hctx hi hic) with rfl | rfl
+    rcases ofClif_float_or_vec hfv (bitcast_ne_f16 hctx hi hic) (bitcast_not_vec hctx hi hic) with rfl | rfl
     · have hw32 : w = 32 := by rw [← hat, hwa]; rfl
       subst hw32
       obtain rfl := hsz2 (by rcases hk' with h | ⟨h, -⟩ <;> simp [szIdxOf] at h <;> omega)
@@ -637,7 +659,8 @@ theorem bitcast_fp_gpr_okT {p : Program} (hp : Data p) {F : BitVec 64 → Prop} 
     simp [LState.emit, LState.fresh, hd0]
   · intro fr cm ρ vals cm' _ hvals hdfg ho
     have ho' : Clif.evalInst fr cm (.bitcast ty fl x) = .ok (vals, cm') := ho
-    obtain ⟨a, hx, hwa, rfl, rfl⟩ := evalInst_bitcast_ok ho'
+    obtain ⟨a, hx, hwa, rfl, rfl⟩ := evalInst_bitcast_ok
+      (bitcast_src_scalar hdfg.2 ht (hctx.valTyM _ _ ht)) (bitcast_not_vec hctx hi hic) ho'
     have hat := width_of_ofClif_f (hdfg.2 x (.float wt) a ht hx)
     have hu : ∀ S : LState, UsesOk S fr [.movFromVec (.vreg d0 .int) (.vreg x .float) 0 sz] := by
       intro S

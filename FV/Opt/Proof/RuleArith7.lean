@@ -2,7 +2,7 @@ import FV.Opt.Proof.RuleRestEmbedSshr
 import FV.Opt.Proof.RuleRestEmbedRotl
 import FV.Opt.Proof.RuleRestEmbedRotr
 import FV.Opt.Proof.RuleInfraConst
-import FV.Opt.Proof.RuleIntSplit
+import FV.Opt.Proof.RuleFloatArms
 
 /-!
 # `opts/arithmetic.isle` (part 7): constants made at the rule's type variable
@@ -27,7 +27,7 @@ local macro "rule_auto_tvi " r:ident : tactic => `(tactic| (
   all_goals opt_split_i128
   all_goals opt_split_int
   all_goals (first | rule_no_iflets | rule_iflets)
-  all_goals rule_rhs_x [tyInt_ofClif_notInt]
+  rule_scalar_zero_rhs
   all_goals (opt_some_subst; (try opt_val_ty_subst); rule_finish_tv)))
 
 set_option maxHeartbeats 4000000 in

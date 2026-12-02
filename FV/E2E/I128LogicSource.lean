@@ -196,6 +196,8 @@ private theorem evalOp {s : Arm.ArmState} {regs : SymRegs} {fr : Clif.Frame} {me
     obtain ⟨_, hr, v, rfl, hv⟩ := hs x t hx
     refine ⟨⟨.i128, v⟩, ⟨v, rfl, hv⟩, ?_⟩
     simp [Op.inst, Clif.evalInst, Clif.Frame.get, hr, Clif.Res.ofOption, bind, Clif.Res.bind, pure]
+    have hb := Clif.Sem.bitcast_scalar (src := .i128) (dst := .i128) rfl rfl rfl flags.endianness v
+    exact congrArg (Clif.Val.mk .i128) hb
   | select m x y =>
     simp only [Op.eval, bind, Option.bind_eq_some_iff] at he
     obtain ⟨pm, hm, px, hx, py, hy, ho⟩ := he

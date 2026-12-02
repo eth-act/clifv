@@ -457,7 +457,7 @@ macro "skel_auto_dcs64 " r:ident : tactic => `(tactic| (
   all_goals (skel_rule_iflets; skel_iflets)
   all_goals skel_imm
   all_goals (try (simp at *; done))
-  rename_i dv _ _ _ _ hnz hc1 hc2
+  rename_i dv _ _ _ _ _ hnz hc1 hc2
   sdc_rest 64 sdc_iconst_s64 sdc_imm_toInt64 63))
 
 set_option hygiene false in
@@ -470,7 +470,7 @@ macro "skel_auto_dcs32 " r:ident : tactic => `(tactic| (
   all_goals (skel_rule_iflets; skel_iflets)
   all_goals skel_imm
   all_goals (try (simp at *; done))
-  rename_i dv _ _ _ _ hnz _ hc1 hc2
+  rename_i dv _ _ _ _ _ hnz _ hc1 hc2
   sdc_rest 32 sdc_iconst_s32 sdc_imm_toInt32 31))
 
 set_option maxHeartbeats 64000000 in
