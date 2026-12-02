@@ -738,6 +738,30 @@ theorem qMemFragmentB_sound {vb : VBlock} {k : Nat} {code : Array MInst}
   have hj : i < code.size := by simpa using hi
   simpa [Array.getElem?_eq_getElem hj] using fragmentMatches_at h.2 hj
 
+/-- Finalizing a block with the driver's register map preserves its checked
+statement offsets, including the bound on the continuation. -/
+theorem qMemFragmentB_mapRegs {vb : VBlock} {k : Nat} {code : Array MInst}
+    (h : qMemFragmentB vb k code = true) (g : Reg → Reg) :
+    qMemFragmentB
+      { vb with insts := vb.insts.map (MInst.mapRegs g), branchArgs := vb.branchArgs.map g }
+      k (code.map (MInst.mapRegs g)) = true := by
+  simp only [qMemFragmentB, Bool.and_eq_true, decide_eq_true_eq, Array.size_map] at h ⊢
+  refine ⟨h.1, ?_⟩
+  have hm : ∀ i < code.size,
+      (vb.insts.map (MInst.mapRegs g))[k + i]? = (code.map (MInst.mapRegs g))[i]? := by
+    intro i hi
+    simp only [Array.getElem?_map, fragmentMatches_at h.2 hi]
+  have aux : ∀ n ≤ code.size, fragmentMatches (vb.insts.map (MInst.mapRegs g))
+      (code.map (MInst.mapRegs g)) k n = true := by
+    intro n
+    induction n with
+    | zero => intro _; rfl
+    | succ n ih =>
+      intro hn
+      simp only [fragmentMatches, Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨hm n (by omega), ih (by omega)⟩
+  exact aux _ (by omega)
+
 /-- Execute a selected native memory statement at its actual block offset.
 The fragment premise ties the selector's output to the VCode being run. -/
 theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
