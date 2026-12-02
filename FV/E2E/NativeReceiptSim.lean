@@ -667,6 +667,34 @@ theorem NativeCheckedBody.statement_at {f : Clif.Function} (body : NativeChecked
     (nativeSourceAt hb (List.getElem?_eq_getElem hj))
   exact ⟨r, hr, hblock⟩
 
+/-- Attach original interpreter steps to their indexed receipts, without
+assuming that calls preserve the allocation footprint. -/
+theorem NativeCheckedBody.trace_of_suffixes {f : Clif.Function} (body : NativeCheckedBody f)
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {bi : Nat} {b : Clif.Block} {s : Nat → Clif.State}
+    (hb : f.blocks[bi]? = some b)
+    (hsuffix : ∀ j < b.body.length, (s j).frame.body = b.body.drop j)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (hfunc : ∀ j < b.body.length, (s j).frame.func = body.ctx.func)
+    (hread : ∀ j < b.body.length, InitIn Rd (s j).mem) :
+    ∃ r : Nat → LowerStmtReceipt,
+      (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
+      (∀ j < b.body.length, (r j).block = bi) ∧
+      (∀ j < b.body.length,
+        NativeTraceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1))) := by
+  classical
+  let r := fun j => if hj : j < b.body.length then
+    Classical.choose (body.statement_at hb hj) else ⟨0, 0, 0, body.state.st, body.state.st, [], []⟩
+  have hreceipt : ∀ j < b.body.length,
+      body.state.receipts[nativeBlockStart f bi + j]? = some (r j) ∧ (r j).block = bi := by
+    intro j hj
+    simpa only [r, dif_pos hj] using Classical.choose_spec (body.statement_at hb hj)
+  refine ⟨r, fun j hj => (hreceipt j hj).1, fun j hj => (hreceipt j hj).2, ?_⟩
+  intro j hj
+  refine ⟨⟨b.body[j], b.body.drop (j + 1), nativeSourceAt hb (List.getElem?_eq_getElem hj), ?_⟩,
+    hstep j hj, hfunc j hj, hread j hj⟩
+  rw [hsuffix j hj, List.drop_eq_getElem_cons hj]
+
 /-- A readable allocation footprint remains sufficient after stores
 initialize previously uninitialized bytes. -/
 theorem native_initIn_of_allocs {Rd : BitVec 64 → Prop} {cm cm' : Clif.Mem}
