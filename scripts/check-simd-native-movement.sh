@@ -69,6 +69,12 @@ def main (args : List String) : IO Unit := do
   let wrong := { jump.vcode with blocks := #[{ fromBlock with branchArgs := #[.vreg 1 .float] }, toBlock] }
   if E2E.nativeJumpB jf jump.ctx wrong resolve 0 1 then
     throw (IO.userError "accepted substituted vector jump argument")
+  let some target := jf.blocks[1]? | throw (IO.userError "missing source jump target")
+  let aliases := jump.state.alias
+  unless E2E.nativeEdgeAliasesB aliases (aliases.size + 1) target do
+    throw (IO.userError "rejected actual vector jump aliases")
+  if E2E.nativeEdgeAliasesB #[some 1, some 2, none] 4 target then
+    throw (IO.userError "accepted an alias chain capturing a destination parameter")
   let f ← checked ((Front.Raw.parseFunction [
     "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",
     "block0(v0: i64, v1: i8x16, v2: i8x16, v3: i64):", "v4 = select v0, v1, v2", "return v4", "}"]).mapError reprStr)

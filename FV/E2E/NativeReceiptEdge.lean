@@ -139,4 +139,98 @@ theorem nativeJump_step {V W : Type} {sem : ISem V W} {f : Clif.Function} {ctx :
   have hk := (getElem?_eq_some_iff.mp hi).1
   exact nativeEdge_step hv hvt hp hreg hi (by omega) hsucc ρ w (hsem label)
 
+/-- A source block entry agrees with the VCode parallel copy when no alias
+captures a destination parameter. -/
+theorem nativeEdge_enterHeld {fr fr' : Clif.Frame} {call : Clif.BlockCall}
+    {t : Clif.Block} {gn : Nat → Nat} {ρ : Nat → CV}
+    (he : Clif.enterBlock fr call = .ok fr')
+    (ht : fr.func.block? call.block = some t)
+    (hnd : (t.params.map Prod.fst).Nodup)
+    (halias : ∀ x p, p ∈ t.params.map Prod.fst → gn x = p → x = p)
+    (hparam : ∀ p ∈ t.params.map Prod.fst, gn p = p)
+    (hh : ValsHeld fr (ρ ∘ gn)) :
+    ValsHeld fr' ((parCopyEnv ρ (t.params.map Prod.fst) (call.args.map gn)) ∘ gn) := by
+  obtain ⟨target, args, regs, hb, ha, _, hset, rfl⟩ := Driver.enterBlock_spec he
+  rw [ht] at hb
+  cases hb
+  have ⟨hlen, hget⟩ := Driver.getMany_spec ha
+  intro x v hx
+  by_cases hm : x ∈ t.params.map Prod.fst
+  · obtain ⟨m, v', hp, hv, hreg⟩ := Driver.setMany_mem hset hnd x hm
+    change regs x = some v at hx
+    rw [hreg] at hx
+    cases hx
+    have hl : (t.params.map Prod.fst).length = call.args.length := by
+      simpa only [List.length_map] using (Driver.setMany_length hset).trans hlen.symm
+    have hi : m < call.args.length := hl ▸ (getElem?_eq_some_iff.mp hp).1
+    have harg : call.args[m]? = some call.args[m] := by simp
+    obtain ⟨w, hw, hvw⟩ := hget m _ harg
+    rw [hv] at hvw
+    cases hvw
+    change VHolds v (parCopyEnv ρ (t.params.map Prod.fst) (call.args.map gn) (gn x))
+    rw [hparam x hm, Driver.parCopyEnv_param hnd (by simpa using hl) m hp
+      (by simp [List.getElem?_map, harg] : (call.args.map gn)[m]? = some (gn call.args[m]))]
+    exact hh _ _ hw
+  · have hsafe : gn x ∉ t.params.map Prod.fst := fun h => hm (halias x (gn x) h rfl ▸ h)
+    change VHolds v (parCopyEnv ρ (t.params.map Prod.fst) (call.args.map gn) (gn x))
+    rw [Driver.parCopyEnv_other hsafe]
+    exact hh _ _ ((Driver.setMany_other hset hm).symm.trans hx)
+
+/-- A sufficient alias guard for the full-frame edge invariant. Only entries
+in the alias array can resolve to a different number. -/
+def nativeEdgeAliasesB (a : Array (Option Nat)) (fuel : Nat) (t : Clif.Block) : Bool :=
+  let ps := t.params.map Prod.fst
+  let gn := nativeResolvedNum a fuel
+  decide ps.Nodup && ps.all (fun p => decide (gn p = p)) &&
+    (List.range a.size).all (fun x => let p := gn x; p == x || !ps.contains p)
+
+theorem nativeEdgeAliasesB_sound {a : Array (Option Nat)} {fuel : Nat} {t : Clif.Block}
+    (h : nativeEdgeAliasesB a fuel t = true) :
+    let ps := t.params.map Prod.fst
+    let gn := nativeResolvedNum a fuel
+    ps.Nodup ∧ (∀ x p, p ∈ ps → gn x = p → x = p) ∧ (∀ p ∈ ps, gn p = p) := by
+  simp only [nativeEdgeAliasesB, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] at h
+  refine ⟨h.1.1, ?_, h.1.2⟩
+  intro x p hp he
+  by_cases hx : x < a.size
+  · have hf := h.2 x (List.mem_range.mpr hx)
+    rw [he] at hf
+    have hpx : p = x := by simpa [List.contains_iff_mem, hp] using hf
+    exact hpx.symm
+  · have hn : a[x]? = none := Array.getElem?_eq_none (Nat.le_of_not_gt hx)
+    have hi : nativeResolvedNum a fuel x = x := by
+      cases fuel <;> simp [nativeResolvedNum, lowerFunction.resolve, hn]
+    exact hi.symm.trans he
+
+/-- A checked direct jump reproduces a successful source block entry. -/
+theorem nativeJump_enter {W : Type} {sem : ISem CV W} {f : Clif.Function} {ctx : Ctx}
+    {vc : VCode} {a : Array (Option Nat)} {fuel : Nat} {bi ti : Nat}
+    {b t : Clif.Block} {vb vt : VBlock} {call : Clif.BlockCall}
+    {env : Clif.Env} {p : Clif.Program} {s s' : Clif.State}
+    (hb : f.blocks[bi]? = some b) (ht : f.blocks[ti]? = some t) (hs : b.term = .jump call)
+    (hv : vc.blocks[bi]? = some vb) (hvt : vc.blocks[ti]? = some vt)
+    (h : nativeJumpB f ctx vc (lowerFunction.resolve a fuel) bi ti = true)
+    (hreg : ∀ x r, ctx.valueReg? x = some r → ∃ c, r = .vreg x c)
+    (hbody : s.frame.body = []) (hterm : s.frame.term = .jump call)
+    (hstep : Clif.step env p s = .next s') (htgt : s.frame.func.block? call.block = some t)
+    (ha : nativeEdgeAliasesB a fuel t = true)
+    (ρ : Nat → CV) (w : W)
+    (hsem : ∀ label, sem (.jump label) [] w = some ([], w, .goto 0)) :
+    let gn := nativeResolvedNum a fuel
+    ValsHeld s.frame (ρ ∘ gn) →
+    ∃ ρ', VStep vc sem (.run ⟨bi, vb.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ', w⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ gn) ∧ s'.mem = s.mem ∧ s'.frame.slots = s.frame.slots := by
+  intro gn hh
+  obtain ⟨hnd, halias, hp⟩ := nativeEdgeAliasesB_sound ha
+  simp only [Clif.step, hbody, hterm, Clif.stepTerm] at hstep
+  cases he : Clif.enterBlock s.frame call with
+  | trap code => simp [he, Clif.StepResult.ofRes] at hstep
+  | stuck msg => simp [he, Clif.StepResult.ofRes] at hstep
+  | ok fr' =>
+    simp only [he, Clif.StepResult.ofRes_ok, Clif.StepResult.next.injEq] at hstep
+    subst s'
+    obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec he
+    exact ⟨_, nativeJump_step hb ht hs hv hvt h hreg ρ w hsem,
+      nativeEdge_enterHeld he htgt hnd halias hp hh, rfl, by simp [hframe]⟩
+
 end E2E

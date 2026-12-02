@@ -64,3 +64,5 @@ import FV.E2E.NativeReceiptEdge
 #print axioms E2E.NativeCheckedBody.entry_return
 #print axioms E2E.NativeCheckedBody.source_block_return
 #print axioms E2E.nativeJump_step
+#print axioms E2E.nativeEdge_enterHeld
+#print axioms E2E.nativeJump_enter
