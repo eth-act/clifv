@@ -904,4 +904,64 @@ theorem nativeEntryStack_held {F : BitVec 64 → Prop} {f : Clif.Function}
   rw [nativeStackSchedule_get_payload _ _ _ (nativeStackSchedule_nodup hnd) hq]
   exact (nativeStackArg_holds h hl q v hv hbytes hw).2
 
+/-- The stack part of entry leaves a register-passed parameter's virtual
+destination unchanged. The two schedules partition the same parameter list. -/
+theorem nativeEntryStack_preserves_pin {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} (hn : dests.Nodup) {d : Nat} {c : RegClass} {r : Reg}
+    (hp : (.vreg d c, r) ∈ nativeRegisterPins dests locs (args.map Clif.Val.ty))
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    (nativeStackSchedule dests locs args).foldl
+      (fun file (q, _) => upd file q.dst (q.payload w)) ρ d = ρ d := by
+  have onlyDests {ds : List Nat} {ls : List ArgLoc} {vs : List Clif.Val} :
+      ∀ (file : Nat → CV), d ∉ ds →
+        (nativeStackSchedule ds ls vs).foldl
+          (fun f (q, _) => upd f q.dst (q.payload w)) file d = file d := by
+    induction ds generalizing ls vs with
+    | nil => intro _ _; rfl
+    | cons j js ih =>
+      intro file h
+      obtain ⟨hneq, htail⟩ := not_or.mp (fun hm => h (List.mem_cons.mpr hm))
+      cases ls with
+      | nil => rfl
+      | cons l ls =>
+        cases vs with
+        | nil => rfl
+        | cons v vs =>
+          cases l with
+          | reg p => exact ih file htail
+          | stack off =>
+            change (nativeStackSchedule js ls vs).foldl _ (upd file j _) d = file d
+            rw [ih _ htail]
+            simp [upd, hneq]
+  induction dests generalizing locs args ρ with
+  | nil => cases hp
+  | cons j js ih =>
+    obtain ⟨hj, htail⟩ := List.nodup_cons.mp hn
+    cases locs with
+    | nil => cases hp
+    | cons l ls =>
+      cases args with
+      | nil => cases hp
+      | cons v vs =>
+        cases l with
+        | reg p =>
+          change (.vreg d c, r) ∈ (.vreg j (tyClass v.ty), p) ::
+            nativeRegisterPins js ls (vs.map Clif.Val.ty) at hp
+          rcases List.mem_cons.mp hp with he | hp
+          · cases he
+            exact onlyDests (ds := js) (ls := ls) (vs := vs) ρ hj
+          · exact ih htail hp ρ
+        | stack off =>
+          change (.vreg d c, r) ∈ nativeRegisterPins js ls (vs.map Clif.Val.ty) at hp
+          have hd : d ∈ js := by
+            obtain ⟨⟨k, l, t⟩, hz, he⟩ := List.mem_filterMap.mp hp
+            cases l with
+            | stack _ => cases he
+            | reg _ =>
+              cases he
+              exact (List.of_mem_zip hz).1
+          change (nativeStackSchedule js ls vs).foldl _ (upd ρ j _) d = ρ d
+          rw [ih htail hp]
+          simp [upd, show d ≠ j from fun he => hj (he ▸ hd)]
+
 end E2E

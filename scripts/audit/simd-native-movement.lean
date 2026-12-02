@@ -49,3 +49,4 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.nativeBitcastB_sound
 #print axioms E2E.nativeQEntry_steps
 #print axioms E2E.nativeEntryStack_held
+#print axioms E2E.nativeEntryStack_preserves_pin
