@@ -533,13 +533,16 @@ theorem nativeRunLoop_block_of_tail {env : Clif.Env} {p : Clif.Program} {s : Cli
     (hbody : s.frame.body = stmts)
     (htail : ∀ stmt ∈ stmts, ∀ {u : Clif.State} {rest : List Clif.Stmt} {n : Nat},
       u.frame.body = stmt :: rest → Clif.runLoop env p (n + 1) u = .returned vals cm →
-      ∃ t, Clif.step env p u = .next t ∧ t.frame.body = rest)
+      ∃ t, Clif.step env p u = .next t ∧ t.frame.body = rest ∧ t.frame.func = u.frame.func ∧
+        t.frame.slots = u.frame.slots ∧ t.frame.term = u.frame.term ∧ t.callers = u.callers)
     (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       fuel = stmts.length + remaining ∧
       (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
       (∀ j ≤ stmts.length, (trace j).frame.body = stmts.drop j ∧
-        Clif.runLoop env p (stmts.length - j + remaining) (trace j) = .returned vals cm) ∧
+        Clif.runLoop env p (stmts.length - j + remaining) (trace j) = .returned vals cm ∧
+        (trace j).frame.func = s.frame.func ∧ (trace j).frame.slots = s.frame.slots ∧
+        (trace j).frame.term = s.frame.term ∧ (trace j).callers = s.callers) ∧
       Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
   induction stmts generalizing s fuel with
   | nil =>
@@ -547,13 +550,14 @@ theorem nativeRunLoop_block_of_tail {env : Clif.Env} {p : Clif.Program} {s : Cli
     intro j hj
     have hj' : j = 0 := by simpa using hj
     subst j
-    simpa using And.intro hbody hrun
+    exact ⟨hbody, by simpa only [List.length_nil, Nat.zero_sub, Nat.zero_add] using hrun,
+      rfl, rfl, rfl, rfl⟩
   | cons stmt rest ih =>
     cases fuel with
     | zero => simp at hrun
     | succ fuel =>
       have hwhole := hrun
-      obtain ⟨t, he, hb⟩ := htail stmt List.mem_cons_self hbody hrun
+      obtain ⟨t, he, hb, hfn, hslots, hterm, hstack⟩ := htail stmt List.mem_cons_self hbody hrun
       rw [Clif.runLoop_succ, he] at hrun
       obtain ⟨trace, remaining, hstart, hfuel, hsteps, hpoints, hrest⟩ :=
         ih (s := t) hb (fun st hm => htail st (List.mem_cons_of_mem _ hm)) hrun
@@ -567,16 +571,18 @@ theorem nativeRunLoop_block_of_tail {env : Clif.Env} {p : Clif.Program} {s : Cli
       · intro j hj
         cases j with
         | zero =>
-          exact ⟨hbody, by simpa only [Nat.sub_zero, ← hsum] using hwhole⟩
+          exact ⟨hbody, by simpa only [Nat.sub_zero, ← hsum] using hwhole, rfl, rfl, rfl, rfl⟩
         | succ j =>
-          obtain ⟨hbody', hrun'⟩ := hpoints j (by simpa using hj)
-          exact ⟨hbody', by simpa only [List.length_cons, Nat.succ_sub_succ_eq_sub] using hrun'⟩
+          obtain ⟨hbody', hrun', hfn', hslots', hterm', hstack'⟩ := hpoints j (by simpa using hj)
+          exact ⟨hbody', by simpa only [List.length_cons, Nat.succ_sub_succ_eq_sub] using hrun',
+            hfn'.trans hfn, hslots'.trans hslots, hterm'.trans hterm, hstack'.trans hstack⟩
 
 private theorem nativeNonCall_step_tail {env : Clif.Env} {p : Clif.Program} {u : Clif.State}
     {stmt : Clif.Stmt} {rest : List Clif.Stmt} {n : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
     (hb : u.frame.body = stmt :: rest) (hnon : nativeNonCallB stmt.inst = true)
     (hret : Clif.runLoop env p (n + 1) u = .returned vals cm) :
-    ∃ t, Clif.step env p u = .next t ∧ t.frame.body = rest := by
+    ∃ t, Clif.step env p u = .next t ∧ t.frame.body = rest ∧ t.frame.func = u.frame.func ∧
+      t.frame.slots = u.frame.slots ∧ t.frame.term = u.frame.term ∧ t.callers = u.callers := by
   have heq := Clif.step_inst env p u stmt rest hb
     (fun fn args he => by simp [he, nativeNonCallB] at hnon)
     (fun sig callee args he => by simp [he, nativeNonCallB] at hnon)
@@ -589,7 +595,7 @@ private theorem nativeNonCall_step_tail {env : Clif.Env} {p : Clif.Program} {u :
     obtain ⟨vs, cm'⟩ := pair
     simp only [he, Clif.StepResult.ofRes_ok, Clif.continueWith] at hret ⊢
     cases hset : u.frame.regs.setMany stmt.results vs with
-    | some regs => exact ⟨_, rfl, rfl⟩
+    | some regs => exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl⟩
     | none => simp [hset] at hret
 
 /-- Segment a successful interpreter run at the end of its non-call block
@@ -879,10 +885,11 @@ theorem nativeAtomicDirectCall_step {env : Clif.Env} {p : Clif.Program} {s : Cli
     (hlocal : ∀ ext, s.frame.func.extern? fn = some ext → p.func? ext.name = none)
     (hrun : Clif.runLoop env p (fuel + 1) s = .returned vals cm) :
     ∃ t, Clif.step env p s = .next t ∧
-      t.frame.body = rest ∧ t.frame.func = s.frame.func ∧ t.callers = s.callers := by
+      t.frame.body = rest ∧ t.frame.func = s.frame.func ∧ t.frame.slots = s.frame.slots ∧
+      t.frame.term = s.frame.term ∧ t.callers = s.callers := by
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, hs⟩ :=
     nativeAtomicDirectCall_result hbody hlocal hrun
-  exact ⟨_, hs, rfl, rfl, rfl⟩
+  exact ⟨_, hs, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Segment the body of a returning atomic activation, including ordinary
 direct calls resolved through the environment. The block terminator is
@@ -897,7 +904,9 @@ theorem nativeRunLoop_block_atomicDirect {env : Clif.Env} {p : Clif.Program} {s 
       fuel = stmts.length + remaining ∧
       (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
       (∀ j ≤ stmts.length, (trace j).frame.body = stmts.drop j ∧
-        Clif.runLoop env p (stmts.length - j + remaining) (trace j) = .returned vals cm) ∧
+        Clif.runLoop env p (stmts.length - j + remaining) (trace j) = .returned vals cm ∧
+        (trace j).frame.func = s.frame.func ∧ (trace j).frame.slots = s.frame.slots ∧
+        (trace j).frame.term = s.frame.term ∧ (trace j).callers = s.callers) ∧
       Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
   refine nativeRunLoop_block_of_tail hbody ?_ hrun
   rintro ⟨results, inst⟩ hm u rest n hb hr
@@ -905,8 +914,7 @@ theorem nativeRunLoop_block_atomicDirect {env : Clif.Env} {p : Clif.Program} {s 
   · exact nativeNonCall_step_tail hb hnc hr
   · change inst = .call fn args at he
     subst inst
-    obtain ⟨t, ht, hb', _, _⟩ := nativeAtomicDirectCall_step hb (fun ext _ => hlocal ext.name) hr
-    exact ⟨t, ht, hb'⟩
+    exact nativeAtomicDirectCall_step hb (fun ext _ => hlocal ext.name) hr
 
 /-- Every original statement in a checked block takes the interpreter's
 non-call path. This is obtained from the actual indexed receipt. -/

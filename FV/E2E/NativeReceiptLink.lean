@@ -189,7 +189,9 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       (∀ j < s.frame.body.length, Clif.step env P.bare (trace j) = .next (trace (j + 1))) ∧
       (∀ j ≤ s.frame.body.length, (trace j).frame.body = s.frame.body.drop j ∧
-        Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm) ∧
+        Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm ∧
+        (trace j).frame.func = s.frame.func ∧ (trace j).frame.slots = s.frame.slots ∧
+        (trace j).frame.term = s.frame.term ∧ (trace j).callers = s.callers) ∧
       (∀ j results fn args, s.frame.body[j]? = some { results, inst := .call fn args } →
         ∃ ext fext inputs outputs,
           (trace j).frame.func.extern? fn = some ext ∧
@@ -209,7 +211,7 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
   refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest⟩
   intro j results fn args hj
   obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hj
-  obtain ⟨hbody, hrun'⟩ := hpoints j (Nat.le_of_lt hlt)
+  obtain ⟨hbody, hrun', _⟩ := hpoints j (Nat.le_of_lt hlt)
   rw [List.drop_eq_getElem_cons hlt, hget] at hbody
   rw [show s.frame.body.length - j + remaining =
     (s.frame.body.length - (j + 1) + remaining) + 1 by omega] at hrun'
