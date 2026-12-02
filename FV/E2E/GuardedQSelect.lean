@@ -310,4 +310,27 @@ theorem nativeSelectRunB_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base :
     exact ⟨_, ms, rss, h, he, ho, hs⟩
   · cases hc
 
+/-- One statement contract for either a checked native memory trace or a
+checked direct select receipt, in the same virtual machine semantics. -/
+theorem nativeQStmt_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hb : Refines F base)
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {lctx : Ctx}
+    (hMR : MRStable F MR) (hctx : nativeQCtxCheck f lctx = true)
+    (hMRo : MemRelOk F ctx.slotBase syms f MR)
+    {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    {st st' : LState} {tr : List Isle.RuleId} {out : V}
+    (hvb : ValsBelow lctx st)
+    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
+    (hc : qMemTraceB lctx inst tr = true ∨ nativeSelectRunB lctx ii st st' out = true) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p lctx inst info.results st rss st' ms := by
+  rcases hc with hc | hc
+  · exact qMemRun_guarded (withQSelect_refines hb) hMR hctx hMRo hi hic hvb hc hrun
+  · obtain ⟨inst', ms, rss, hi', he, ho, hs⟩ :=
+      nativeSelectRunB_sound (Rd := Rd) (ctx := ctx) (env := env) (p := p) hb hMR hi hc
+    rw [hic] at hi'
+    cases hi'
+    exact ⟨ms, rss, he, ho, hs.toR⟩
+
 end E2E
