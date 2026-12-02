@@ -543,13 +543,6 @@ def sigArgLocs (s : Clif.Signature) : Except String (List ArgLoc × Nat) := do
   let bytes ← sigArgs s
   paramLocs s.params bytes
 
-/-- Select the argument layout for opt-in Q lowering without widening the scalar ABI. -/
-def sigArgLocsWithQMem (allowQMem : Bool) (s : Clif.Signature) : Except String (List ArgLoc × Nat) :=
-  if allowQMem then do
-    let bytes ← s.params.mapM nativeQArgBytes
-    paramLocs s.params bytes
-  else sigArgLocs s
-
 /-- The locations of the parameters of `s` (`sigArgLocs`: x0..x7, an `sret` parameter in x8,
 then the outgoing stack area; empty where `sigArgLocs` fails). -/
 def locsOf (s : Clif.Signature) : List ArgLoc :=
@@ -574,6 +567,30 @@ def stackSlots (locs : List ArgLoc) (bytes : List Nat) : List (Nat × Nat) :=
 def slotsOk : List (Nat × Nat) → Nat → Nat → Bool
   | [], _, _ => true
   | (off, b) :: rest, lo, S => decide (lo ≤ off ∧ off + b ≤ S) && slotsOk rest (off + b) S
+
+/-- Native argument pins exclude control registers and include x8 for sret. -/
+def nativeQArgLocB : ArgLoc → Bool
+  | .reg (.x n) => n < 9
+  | .reg (.v n) => n < 8
+  | .stack _ => true
+  | _ => false
+
+/-- Check native argument arity, stack separation and physical pins. -/
+def nativeQLayoutB (s : Clif.Signature) (bytes : List Nat) (locs : List ArgLoc) (area : Nat) : Bool :=
+  locs.length == s.params.length && bytes.length == s.params.length &&
+    area % 16 == 0 && slotsOk (stackSlots locs bytes) 0 area && locs.all nativeQArgLocB
+
+def nativeQParamLocs (s : Clif.Signature) (bytes : List Nat) : Except String (List ArgLoc × Nat) := do
+  let (locs, area) ← paramLocs s.params bytes
+  if nativeQLayoutB s bytes locs area then pure (locs, area)
+  else throw "invalid native Q argument layout"
+
+/-- Select the checked argument layout for opt-in Q lowering without widening the scalar ABI. -/
+def sigArgLocsWithQMem (allowQMem : Bool) (s : Clif.Signature) : Except String (List ArgLoc × Nat) :=
+  if allowQMem then do
+    let bytes ← s.params.mapM nativeQArgBytes
+    nativeQParamLocs s bytes
+  else sigArgLocs s
 
 /-- No parameter of `s` is an `f16` (#35, interim: the lowering of an `f16` call argument is not
 proven yet; `stackArgStore` has no 2-byte float store). -/
@@ -1679,7 +1696,7 @@ def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String
     let mut code : Array MInst := #[]
     -- gen_arg_setup
     if bi == 0 then
-      let (locs, _) ← if allowQMem then paramLocs f.sig.params paramBytes else sigArgLocs f.sig
+      let (locs, _) ← if allowQMem then nativeQParamLocs f.sig paramBytes else sigArgLocs f.sig
       let mut pairs : Array (Reg × Reg) := #[]
       for (((v, _), loc), bytes) in (b.params.zip locs).zip paramBytes do
         let some r := ctx.valueReg? v | throw s!"unknown value v{v}"
