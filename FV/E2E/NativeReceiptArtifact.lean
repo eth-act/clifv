@@ -90,6 +90,36 @@ def PreparedNativeReceipt.emit {f : Clif.Function} (r : PreparedNativeReceipt f)
     | .ok bin => pure ⟨bin, h⟩
   pure ⟨r, checked.down, a.1, a.2, hf, s.1, s.2, b.1, b.2⟩
 
+/-- Contract for replay against an externally supplied function artifact.
+The instruction list in `FnBin` is a decoded view, not input to execution. -/
+structure NativeBinaryMatch (actual checked : FnBin) : Prop where
+  name : actual.name = checked.name
+  words : actual.words = checked.words
+  relocs : actual.relocs = checked.relocs
+  traps : actual.traps = checked.traps
+
+/-- Check an artifact supplied by the production pipeline against the
+receipt's exact words and metadata, without re-encoding either one. -/
+def NativeReceiptArtifact.checkBinary {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) (actual : FnBin) :
+    Except String (PLift (NativeBinaryMatch actual r.bin)) := do
+  let ⟨hn⟩ ← requireNative (decide (actual.name = r.bin.name)) "native SIMD artifact name differs"
+  let ⟨hw⟩ ← requireNative (decide (actual.words = r.bin.words)) "native SIMD artifact words differ"
+  let ⟨hr⟩ ← requireNative (decide (actual.relocs = r.bin.relocs)) "native SIMD artifact relocations differ"
+  let ⟨ht⟩ ← requireNative (decide (actual.traps = r.bin.traps)) "native SIMD artifact trap metadata differs"
+  pure ⟨⟨of_decide_eq_true hn, of_decide_eq_true hw, of_decide_eq_true hr, of_decide_eq_true ht⟩⟩
+
+/-- ABI installation depends on the words actually installed, not the
+encoder's list of model instructions. -/
+theorem NativeBinaryMatch.abiCall {actual checked : FnBin} (h : NativeBinaryMatch actual checked)
+    {base ra : BitVec 64} {s : Arm.ArmState} (he : AbiCall actual base ra s) :
+    AbiCall checked base ra s := by
+  refine ⟨?_, ?_, he.pc, he.err, he.lr, he.spAligned, ?_⟩
+  · simpa only [FnBin.program, h.words] using he.program
+  · intro k w hk
+    exact he.code k w (by rwa [h.words])
+  · simpa only [h.words] using he.fits
+
 /-- The checked layout index agrees with the schedule for typed runtime arguments. -/
 theorem NativeReceiptArtifact.projectedLayout {f : Clif.Function} {k : Nat} {rf : RFunc}
     (r : NativeReceiptArtifact f k rf) {F : BitVec 64 → Prop} {args : List Clif.Val}
@@ -145,10 +175,11 @@ and prepared-code premises come from the receipt, not the caller. -/
 theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf : RFunc}
     (r : NativeReceiptArtifact f k rf) {base ra : BitVec 64} {entry w₀ : Arm.ArmState}
     {X : ExtSem} {H : ArmHooks} {K : Nat} {G Y : BitVec 64 → Prop}
-    (hent : AbiCall r.bin base ra entry) (hroom : StackAvail K r.af entry)
+    {actual : FnBin} (hmatch : NativeBinaryMatch actual r.bin)
+    (hinstalled : AbiCall actual base ra entry) (hroom : StackAvail K r.af entry)
     (hG : ∀ a, G a → ¬ StackBelow (frameDrop r.af + K) (spv entry) a)
     (hYF : ∀ a, r.frameMask entry K G a → Y a)
-    (hbe : BodyEntryW (r.frameMask entry K G) r.vc.EntryArg r.af entry w₀)
+    (hbe : BodyEntry r.af entry w₀)
     (hC : CalleeOkGP (fun _ => True) (r.frameMask entry K G) K G entry
       (CallAt r.asm base) X H r.vc.CallSite (fun _ _ => False))
     (hT : r.vc.hasTryCall = true → CalleeTryOkGP (fun _ => True) (r.frameMask entry K G) K G entry
@@ -166,10 +197,9 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
     (hhidden : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u →
       ∀ vs mem, Clif.step env p u = .done vs mem → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
     (hsource : Clif.runWith env p name args cm fuel = .returned vals resultMem)
-    (hargs : NativeQArgsAtEntry (r.frameMask entry K G) f.sig args w₀)
-    (hstack : ∀ (q : NativeStackArg) (v : Clif.Val),
-      (q, v) ∈ nativeStackSchedule r.dests r.locs args →
-      q.bytes = 16 → ∀ i < 16, ¬ Y (q.addr w₀ + BitVec.ofNat 64 i))
+    (hargs : NativeQArgsIn f.sig args entry)
+    (hStackAvoid : ∀ off v, (.stack off, v) ∈ r.locs.zip args →
+      Avoids Y v.ty.bytes (spv entry + BitVec.ofNat 64 off))
     (hm : MR fr.slots cm' w₀) :
     ∃ (n b k' : Nat) (vb : VBlock) (pins : List (Reg × Reg))
       (world : Arm.ArmState) (shadow : List Clif.Val) (final : Clif.State),
@@ -179,20 +209,33 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv entry ∧ xreg 29 t = xreg 29 entry ∧
       (∀ reg ∈ r.af.saves, slotVal t reg = slotVal entry reg) ∧
       (∀ addr, ¬ r.frameMask entry K G addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
+      world.program = r.bin.program base ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
         ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by
+  have hent := hmatch.abiCall hinstalled
   obtain ⟨lm, ps, hwf⟩ := r.activation_wf X H hent hroom hG
   obtain ⟨_, _, _, hk⟩ := emitFunc_ok r.emitted
+  have hbody := hbe.w (r.frameMask entry K G) (A := r.vc.EntryArg)
+    (fun reg ⟨_, _, hvb, hi, _, hv⟩ => ((ctlCheck_args hwf.alloc.ok.2.2 hvb hi).2.2 _ hv).2)
+  have hframe := lowerRFunc_frame r.lowered
+  have hloc := (nativeEntryStaticB_sound r.entryOk).1
+  have hargsBody : NativeQArgsAtEntry (r.frameMask entry K G) f.sig args w₀ :=
+    nativeQArgsAtEntry_of_body_avoids (nativeQStackLayoutB_complete hloc) hloc hargs hbe hroom hframe
+      (fun off v hv i hi hf => hStackAvoid off v hv i hi (hYF _ hf))
+  have hstack (q : NativeStackArg) (v : Clif.Val) (hv : (q, v) ∈ nativeStackSchedule r.dests r.locs args)
+      (hb : q.bytes = 16) : ∀ i < 16, ¬ Y (q.addr w₀ + BitVec.ofNat 64 i) := by
+    have ha := nativeStackSchedule_caller_avoids hbe hframe hStackAvoid hv
+    simpa only [Avoids, hb] using ha
   have hcov : formsCoveredNativeQB (r.activation lm ps base entry X H K G).ctx r.vc = true := by
     change formsCoveredNativeQB ⟨r.asm.k, r.af.slotBase⟩ r.vc = true
     rw [hk]
     exact r.formsOk
   obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, _, h⟩ :=
-    r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbe
+    r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbody
       rfl hsym hMR r.ctxOk hMRo r.bodyReady r.bodyDefs r.prepOk (allocChecked_of_checkAlloc r.allocOk)
-      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargs) r.noEntry
-      hread hhidden hsource hargs hstack hm
+      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargsBody) r.noEntry
+      hread hhidden hsource hargsBody hstack hm
   exact ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, h⟩
 
 end E2E
