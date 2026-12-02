@@ -52,3 +52,4 @@ import FV.Backend.Proof.NativeQContext
 #print axioms E2E.nativeEntryStack_preserves_pin
 #print axioms E2E.nativeEntryReg_held
 #print axioms E2E.nativeEntryParams_held
+#print axioms E2E.nativeQEntry_held_steps

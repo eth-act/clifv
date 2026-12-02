@@ -113,6 +113,27 @@ theorem nativeQEntry_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem
   nativeEntrySchedule_steps (base := withQSelect base) hM hFP dests pins ρ w h hr
     (withQSelect_driver hd) hcheck
 
+/-- Run the mixed ABI entry and establish the value relation needed to
+simulate the first source statement. -/
+theorem nativeQEntry_held_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    {f : Clif.Function} {lctx : Ctx} {rename : Reg → Reg} {vc : VCode}
+    {args : List Clif.Val} {locs : List ArgLoc} {area : Nat}
+    {dests : List Nat} {pins : List (Reg × Reg)} {ρ : Nat → CV} {w : Arm.ArmState}
+    {fr : Clif.Frame} (hregs : Clif.Regs.empty.setMany dests args = some fr.regs)
+    (h : NativeQArgsAtEntry F f.sig args w)
+    (hr : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hd : Driver.DriverSem base)
+    (hcheck : nativeEntryStaticB f lctx rename vc locs area dests pins = true) :
+    ∃ ρ' w', ValsHeld fr ρ' ∧ SameWorld F w' w ∧
+      Star (VStep vc (nativeQSem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
+        (.run ⟨0, 1 + (nativeStackSchedule dests locs args).length, ρ', w'⟩) := by
+  obtain ⟨ops, w', hop, hw, hstep⟩ :=
+    nativeQEntry_steps hM hFP dests pins ρ w h hr hd hcheck
+  exact ⟨_, w', nativeEntryValsHeld h hcheck hop hregs, hw, hstep⟩
+
 private theorem assignedQLoad_notSelect {d : Nat} {am : AMode} {fl : Clif.MemFlags}
     {regs : Array Reg} {rd rn rm : Reg} {cond : Cond}
     (h : (MInst.load .fpuLoad128 (.vreg d .float) am fl).assign regs =

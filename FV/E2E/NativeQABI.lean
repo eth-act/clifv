@@ -1127,4 +1127,28 @@ theorem nativeEntryParams_held {F : BitVec 64 → Prop} {f : Clif.Function}
           List.getElem?_zip_eq_some.mpr ⟨(List.getElem?_eq_getElem hi).trans (congrArg some hloc), hv⟩⟩⟩, rfl⟩
     exact nativeEntryStack_held h hc hrow
 
+/-- The checked ABI entry establishes the source frame's value relation,
+not just an indexed property about the stack and register schedules. -/
+theorem nativeEntryValsHeld {F : BitVec 64 → Prop} {f : Clif.Function}
+    {ctx : Ctx} {rename : Reg → Reg} {vc : VCode} {dests : List Nat} {locs : List ArgLoc}
+    {area : Nat} {args : List Clif.Val} {pins : List (Reg × Reg)} {ops : Array Operand}
+    {w : Arm.ArmState} {ρ : Nat → CV} {fr : Clif.Frame}
+    (h : NativeQArgsAtEntry F f.sig args w)
+    (hc : nativeEntryStaticB f ctx rename vc locs area dests pins = true)
+    (hop : (MInst.args pins).operands = .ok ops)
+    (hregs : Clif.Regs.empty.setMany dests args = some fr.regs) :
+    ValsHeld fr ((nativeStackSchedule dests locs args).foldl
+      (fun file (q, _) => upd file q.dst (q.payload w))
+      (vdefUpd ops (pins.map fun p => regVal w p.2) ρ)) := by
+  obtain ⟨_, _, hnd, _, _, _, _, _, _, _⟩ := nativeEntryStaticB_sound hc
+  intro d v hv
+  by_cases hd : d ∈ dests
+  · obtain ⟨i, a, hdi, hai, hreg⟩ := Driver.setMany_mem hregs hnd d hd
+    rw [hv] at hreg
+    cases hreg
+    exact nativeEntryParams_held h hc hop hdi hai
+  · have he := Driver.setMany_other hregs hd
+    rw [hv] at he
+    cases he
+
 end E2E
