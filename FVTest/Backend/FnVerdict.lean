@@ -73,6 +73,8 @@ structure Facts where
   optProven : Bool := true
   /-- `i128`-legalised (`Opt.Legal.checkW` accepted) -/
   legal : Bool := false
+  /-- A checked 128-bit vector retyping ran before legalization. -/
+  retypeVec : Bool := false
   /-- constant-phi removal changed it (`Opt.ConstPhi.keeps`) -/
   cp : Bool := false
   /-- the source function before constant-phi removal is in the scope too (`unverifiedReason?`) -/
@@ -205,11 +207,21 @@ def verdict (x : Facts) : Verdict :=
     if !x.record then some "no allocation record (an allocator without lowerRFunc's allocation): no theorem names its code"
     else if !x.alloc then some "checkAlloc rejects the allocation lowered (the spill fallback)"
     else if !x.covered then some "formsCoveredB fails on the prepared code"
+    else if x.retypeVec && (x.path != .stock || x.scope != .integer || !x.legal || !x.cpSrcE) then
+      some "vector retyping requires checked i128 legalization and the Stock integer return-pin path"
     else if x.scope != .integer then x.typed.map (s!"typed: {·}")
     else none
   match fail? with
   | some f => { thm := none, fail := some f }
   | none =>
+    if x.retypeVec then
+      let pass := if x.cp then x.cpT else "id"
+      { thm := some s!"E2E.backend_correct_retype_legal_pass_wide_semantic_return_pins (T := {pass})",
+        about := "the original vector source function",
+        checks := ["Opt.Retype.useVec128", "Opt.Legal.checkW", "unverifiedReason? (InSubset)",
+          s!"SemanticABI.checkCalls (the route's validator: {stockCallsThm})", "prepCheck"] ++
+          common ++ (if x.cp then ["Opt.ConstPhi.keeps"] else []) }
+    else
     match x.scope, x.path with
     | .integer, .legacy =>
       if x.d0 then

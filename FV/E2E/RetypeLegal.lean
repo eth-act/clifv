@@ -68,6 +68,37 @@ theorem retype_entry_refines {σ : TyMap} {f : Clif.Function} (hok : okB σ f = 
   obtain ⟨n', hn, -⟩ := Opt.runLoop_refinesX hE hP fuel cs (retypeEntry σ f cs) hSR
   exact ⟨n', hn⟩
 
+/-- Entry state for the same checked retyping decision used on the function. -/
+def prepareVec128Entry (f : Clif.Function) (cs : Clif.State) : Clif.State :=
+  if useVec128 f then retypeEntry vec128 f cs else cs
+
+/-- Preparing a linked program preserves returned values and traps at the original entry,
+including calls between prepared and untouched functions. -/
+theorem prepareVec128_entry_refines {env : Clif.Env} (hE : Opt.EnvKeepsSymbols env)
+    (p : Clif.Program) {f : Clif.Function} {args : List Clif.Val} {cs : Clif.State}
+    (hcs : ClifEntry f args cs) (fuel : Nat) :
+    let cs' := prepareVec128Entry f cs
+    ClifEntry (prepareVec128 f) args cs' ∧ cs'.frame.slots = cs.frame.slots ∧
+    cs'.mem = cs.mem ∧ ∃ fuel', Opt.OutcomeRefines (Clif.runLoop env p fuel cs)
+      (Clif.runLoop env { p with funcs := p.funcs.map prepareVec128 } fuel' cs') := by
+  have hentry : ClifEntry (prepareVec128 f) args (prepareVec128Entry f cs) ∧
+      Opt.SRX cs.mem.symbols cs (prepareVec128Entry f cs) ∧
+      (prepareVec128Entry f cs).frame.slots = cs.frame.slots ∧
+      (prepareVec128Entry f cs).mem = cs.mem := by
+    by_cases h : useVec128 f = true
+    · rw [prepareVec128, prepareVec128Entry, if_pos h, if_pos h]
+      simp only [useVec128, Bool.and_eq_true] at h
+      exact clifEntry_retype h.2 hcs
+    · rw [prepareVec128, prepareVec128Entry, if_neg h, if_neg h]
+      refine ⟨hcs, ⟨rfl, rfl, Opt.GRX.of (Opt.IsSimX.eq _) rfl, ?_⟩, rfl, rfl⟩
+      rw [hcs.callers]
+      exact .nil _
+  obtain ⟨hentry, hstate, hslots, hmem⟩ := hentry
+  obtain ⟨fuel', hrun, -⟩ :=
+    Opt.runLoop_refinesX hE (p := p) (q := { p with funcs := p.funcs.map prepareVec128 })
+      (prepareVec128_funsSimX p.funcs) fuel cs _ hstate
+  exact ⟨hentry, hslots, hmem, fuel', hrun⟩
+
 theorem armRefinesLegal_of_outcome {rg : List (List Opt.Legalize128.SlotEl)} {fb : FnBin}
     {base ra : BitVec 64} {step : Arm.ArmState → Arm.ArmState} {s : Arm.ArmState}
     {o o' : Clif.Outcome} (h : Opt.OutcomeRefines o o')
