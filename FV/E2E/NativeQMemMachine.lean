@@ -26,33 +26,81 @@ theorem linesOk_assignedQStore {ctx : FnCtx} {am : AMode} {d : Nat} {fl : Clif.M
     exact ⟨linesOk_store _ _ _ _ _ (fun _ h => AMode.noConfusion h),
       fun _ h => MInst.noConfusion h, fun _ h => MInst.noConfusion h⟩
 
-/-- The source read guard covers all reads of a checked unscaled Q load. -/
-theorem qLoad_unscaled_reads {ctx : FnCtx} {Rd : BitVec 64 → Prop} {d n : Nat} {off : Int}
-    {fl : Clif.MemFlags} {c : CheckCtx} {wh : String} {ops : Array Operand} {regs : Array Reg}
+/-- The guarded virtual address of every native Q load covers the reads
+of its allocated line sequence. -/
+theorem qLoad_reads {ctx : FnCtx} {F Rd : BitVec 64 → Prop} {d : Nat} {am : AMode}
+    {fl : Clif.MemFlags} {ops : Array Operand} {regs : Array Reg}
     {i' : MInst} {s w : Arm.ArmState} {a : BitVec 64} {ps ps' : PState} {ls : List Line}
-    (hops : (MInst.load .fpuLoad128 (.vreg d .float) (.unscaled (.vreg n .int) off) fl).operands = .ok ops)
-    (hst : c.checkStatic wh ops (regs.map .reg) [] = .ok ())
-    (hasg : (MInst.load .fpuLoad128 (.vreg d .float) (.unscaled (.vreg n .int) off) fl).assign regs = .ok i')
-    (hlo : -256 ≤ off) (hhi : off < 256)
-    (ha : amodeAddr ctx.slotBase (.unscaled (.vreg n .int) off) 16 (useVals ops regs s) w = some a)
+    (hops : (MInst.load .fpuLoad128 (.vreg d .float) am fl).operands = .ok ops)
+    (hok : AllocOk ops regs)
+    (hasg : (MInst.load .fpuLoad128 (.vreg d .float) am fl).assign regs = .ok i')
+    (hw : SameWorld F s w)
+    (ha : amodeAddr ctx.slotBase am 16 (useVals ops regs s) w = some a)
     (hr : ∀ k < 16, Rd (a + BitVec.ofNat 64 k))
     (hl : i'.lines ctx ps = .ok (ls, ps')) (env : Env) : LinesReads env ls s Rd := by
-  have hops' : ops = #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .int, .use, .early, .reg⟩] :=
-    Except.ok.inj hops.symm
-  subst ops
-  have hok := allocOk_of_checkStatic hst
-  obtain ⟨rd, rn, rfl⟩ := regs2 hok.size
-  have hf := hok.fits
-  simp [RegFits] at hf
-  obtain ⟨⟨D, rfl, _⟩, ⟨N, rfl, hN⟩⟩ := hf
-  have he : i' = .load .fpuLoad128 (.v D) (.unscaled (.x N) off) fl :=
-    (Except.ok.inj hasg).symm
-  subst i'
-  have haddr : (AMode.unscaled (.x N) off).addr ctx LoadOp.fpuLoad128.bytes s = a := by
-    simpa [amodeAddr, hlo, show off ≤ 255 by omega, useVals, Operand.isUse, regVal, lo64,
-      AMode.addr, regX, LoadOp.bytes] using ha
-  refine (mload_reads_all ctx (mm_unscaled hlo hhi N hN.1) hl env s).mono ?_
-  rintro _ ⟨k, hk, rfl⟩
-  simpa only [haddr] using hr k hk
+  have hsp : spOf s = spOf w := hw.1 (.GPR 31#5) (by simp [Masked])
+  have hfp := hw.1 (.GPR 29#5) (by simp [Masked])
+  have ext {e : ExtendOp} (he : e = .uxtw ∨ e = .sxtw) : extOk e := by
+    rcases he with rfl | rfl <;> decide
+  have finish {m : AMode} {r : Reg}
+      (hm : MemMode LoadOp.fpuLoad128.bytes m)
+      (haddr : m.addr ctx LoadOp.fpuLoad128.bytes s = a)
+      (he : (MInst.load .fpuLoad128 r m fl).lines ctx ps = .ok (ls, ps')) :
+      LinesReads env ls s Rd := by
+    refine (mload_reads_all ctx hm he env s).mono ?_
+    rintro _ ⟨k, hk, rfl⟩
+    simpa only [haddr] using hr k hk
+  cases qMemAddr_of_amodeAddr ha <;> cases hops
+  all_goals
+    have hs := hok.size
+    have hf := hok.fits
+    first
+    | (obtain ⟨rd, rfl⟩ := regs1 hs
+       simp [RegFits, OpSpec.def_] at hf
+       obtain ⟨D, rfl, _⟩ := hf)
+    | (obtain ⟨rd, rn, rfl⟩ := regs2 hs
+       simp [RegFits, OpSpec.def_, OpSpec.use] at hf
+       obtain ⟨⟨D, rfl, _⟩, ⟨N, rfl, hN⟩⟩ := hf)
+    | (obtain ⟨rd, rn, rm, rfl⟩ := regs3 hs
+       simp [RegFits, OpSpec.def_, OpSpec.use] at hf
+       obtain ⟨⟨D, rfl, _⟩, ⟨N, rfl, hN⟩, ⟨M, rfl, hM⟩⟩ := hf)
+    cases hasg
+    refine finish ?_ ?_ hl
+    · first
+      | trivial
+      | exact mm_unscaled (by assumption) (by assumption) _ (by omega)
+      | exact mm_uoff (by assumption) (by assumption) _ (by omega)
+      | exact mm_regReg _ _ (by omega) (by omega)
+      | exact mm_regScaled _ _ (by omega) (by omega)
+      | exact mm_regExtended (ext (by assumption)) _ _ (by omega) (by omega)
+      | exact mm_regScaledExtended (ext (by assumption)) _ _ (by omega) (by omega)
+    · have hfp' : Arm.r (.GPR (rnum 29)) s = Arm.r (.GPR 29#5) w := hfp
+      (try rcases ‹_ = ExtendOp.uxtw ∨ _ = ExtendOp.sxtw› with rfl | rfl) <;>
+        simp (config := {decide := true}) [AMode.addr, regX, hsp, hfp', LoadOp.bytes, ExtendOp.bits,
+          Arm.extend_reg, Arm.decode_reg_extend, Arm.ExtendType.unsigned_len, log2] <;>
+        simp [amodeAddr, useVals, Operand.isUse, OpSpec.def_, OpSpec.use, regVal, lo64,
+          extendVal, log2] at ha <;>
+        first | exact ha | exact ha.2
+
+/-- A successful guarded Q load authorizes every read of the allocated code
+and rules out reads from the protected frame. -/
+theorem withQMem_load_linesReads {ctx : FnCtx} {F Rd : BitVec 64 → Prop} {base : Sem}
+    {d : Nat} {am : AMode} {fl : Clif.MemFlags} {ops : Array Operand} {regs : Array Reg}
+    {i' : MInst} {s w : Arm.ArmState} {r : List CV × Arm.ArmState × Ctl}
+    {ps ps' : PState} {ls : List Line}
+    (hops : (MInst.load .fpuLoad128 (.vreg d .float) am fl).operands = .ok ops)
+    (hok : AllocOk ops regs)
+    (hasg : (MInst.load .fpuLoad128 (.vreg d .float) am fl).assign regs = .ok i')
+    (hw : SameWorld F s w)
+    (hs : E2E.withQMem F Rd ctx base (.load .fpuLoad128 (.vreg d .float) am fl)
+      (useVals ops regs s) w = some r)
+    (hl : i'.lines ctx ps = .ok (ls, ps')) (env : Env) :
+    LinesReads env ls s (fun a => Rd a ∧ ¬ F a) := by
+  cases ha : amodeAddr ctx.slotBase am 16 (useVals ops regs s) w with
+  | none => simp [E2E.withQMem, ha] at hs
+  | some a =>
+    by_cases hg : Avoids F 16 a ∧ (∀ k < 16, Rd (a + BitVec.ofNat 64 k))
+    · exact qLoad_reads hops hok hasg hw ha (fun k hk => ⟨hg.2 k hk, hg.1 k hk⟩) hl env
+    · simp [E2E.withQMem, ha, hg] at hs
 
 end Backend.Proof
