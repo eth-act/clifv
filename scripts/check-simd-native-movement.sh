@@ -50,9 +50,9 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "accepted i64 select condition for the wrong argument")
   let (some out, selected, _) ← checked (runTerm ctx "lower" [.inst 0] st)
     | throw (IO.userError "no i64 vector select lowering")
-  unless E2E.nativeSelect64B ctx st selected 0 1 2 out do
+  unless E2E.nativeSelectDirectB .size64 ctx st selected 0 1 2 out do
     throw (IO.userError "rejected actual i64 vector select lowering")
-  if E2E.nativeSelect64B ctx st selected 0 2 1 out then
+  if E2E.nativeSelectDirectB .size64 ctx st selected 0 2 1 out then
     throw (IO.userError "accepted swapped vector select sources")
   let tys := String.intercalate ", " (List.replicate 9 "i8x16")
   let decls := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}: i8x16")
@@ -63,8 +63,17 @@ def main (args : List String) : IO Unit := do
   let caller ← checked (prepared [s!"function %qcaller({tys}) -> i8x16 " ++ "{",
     s!"fn0 = %qcallee({tys}) -> i8x16 system_v", s!"block0({decls}):",
     s!"v9 = call fn0({vs})", "return v9", "}"])
-  let sel ← checked (prepared ["function %qselect(i32, i8x16, i8x16) -> i8x16 {",
-    "block0(v0: i32, v1: i8x16, v2: i8x16):", "v3 = select v0, v1, v2", "return v3", "}"])
+  let selSrc := ["function %qselect(i32, i8x16, i8x16) -> i8x16 {",
+    "block0(v0: i32, v1: i8x16, v2: i8x16):", "v3 = select v0, v1, v2", "return v3", "}"]
+  let f32 ← checked ((Front.Raw.parseFunction selSrc).mapError reprStr)
+  let (ctx32, _, st32) ← checked (buildCtx f32 true)
+  let (some out32, selected32, _) ← checked (runTerm ctx32 "lower" [.inst 0] st32)
+    | throw (IO.userError "no i32 vector select lowering")
+  unless E2E.nativeSelectDirectB .size32 ctx32 st32 selected32 0 1 2 out32 do
+    throw (IO.userError "rejected actual i32 vector select lowering")
+  if E2E.nativeSelectDirectB .size64 ctx32 st32 selected32 0 1 2 out32 then
+    throw (IO.userError "accepted wrong comparison width for i32 select")
+  let sel ← checked (prepared selSrc)
   let vcs := #[callee, caller, sel]
   let rs ← match args with
     | ["spill"] => pure (vcs.map spillAlloc)
