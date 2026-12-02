@@ -15,6 +15,7 @@ import FV.E2E.NativeQCover
 import FV.E2E.NativeQDispatch
 import FV.E2E.NativeReceiptMachine
 import FV.E2E.NativeReceiptArtifact
+import FV.E2E.NativeReceiptLink
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -217,3 +218,4 @@ import FV.E2E.NativeReceiptArtifact
 #print axioms E2E.nativeQArgsAtEntry_of_body_avoids
 #print axioms E2E.nativeStackSchedule_caller_avoids
 #print axioms E2E.NativeBinaryMatch.abiCall
+#print axioms E2E.NativeReceiptArtifact.linked_entry
