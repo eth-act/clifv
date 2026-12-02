@@ -126,4 +126,67 @@ theorem NativeReceiptArtifact.activation_wf {f : Clif.Function} {k : Nat} {rf : 
     rw [hk]
     exact hplan
 
+/-- Addresses excluded from the abstract body world for this artifact. -/
+def NativeReceiptArtifact.frameMask {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) (entry : Arm.ArmState) (K : Nat)
+    (G : BitVec 64 → Prop) : BitVec 64 → Prop :=
+  let fr := RAFrame.compute r.vc rf
+  frameWG K fr.intBase fr.size r.af G entry
+
+/-- A checked artifact realizes returns of its original CLIF function on
+the machine whose installed entry binary is that artifact. Source layout
+and prepared-code premises come from the receipt, not the caller. -/
+theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) {base ra : BitVec 64} {entry w₀ : Arm.ArmState}
+    {X : ExtSem} {H : ArmHooks} {K : Nat} {G Y : BitVec 64 → Prop}
+    (hent : AbiCall r.bin base ra entry) (hroom : StackAvail K r.af entry)
+    (hG : ∀ a, G a → ¬ StackBelow (frameDrop r.af + K) (spv entry) a)
+    (hYF : ∀ a, r.frameMask entry K G a → Y a)
+    (hbe : BodyEntryW (r.frameMask entry K G) r.vc.EntryArg r.af entry w₀)
+    (hC : CalleeOkGP (fun _ => True) (r.frameMask entry K G) K G entry
+      (CallAt r.asm base) X H r.vc.CallSite (fun _ _ => False))
+    (hT : r.vc.hasTryCall = true → CalleeTryOkGP (fun _ => True) (r.frameMask entry K G) K G entry
+      (CallAt r.asm base) X H r.vc.TrySite (fun _ _ => False))
+    (hTls : r.vc.hasTls = true → TlsOk (r.frameMask entry K G) K X H)
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {syms : String → Option Nat}
+    (hsym : ∀ sym b, syms sym = some b → X.sym sym 0 = BitVec.ofNat 64 b)
+    (hMR : MRStable (r.frameMask entry K G) MR)
+    (hMRo : MemRelOk (r.frameMask entry K G) r.af.slotBase syms f MR)
+    {name : String} {args vals : List Clif.Val} {cm cm' resultMem : Clif.Mem}
+    {fr : Clif.Frame} {fuel : Nat}
+    (hfun : p.func? name = some f) (henter : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (hread : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u →
+      InitIn (fun a => ¬ Y a) u.mem)
+    (hhidden : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u →
+      ∀ vs mem, Clif.step env p u = .done vs mem → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
+    (hsource : Clif.runWith env p name args cm fuel = .returned vals resultMem)
+    (hargs : NativeQArgsAtEntry (r.frameMask entry K G) f.sig args w₀)
+    (hstack : ∀ (q : NativeStackArg) (v : Clif.Val),
+      (q, v) ∈ nativeStackSchedule r.dests r.locs args →
+      q.bytes = 16 → ∀ i < 16, ¬ Y (q.addr w₀ + BitVec.ofNat 64 i))
+    (hm : MR fr.slots cm' w₀) :
+    ∃ (n b k' : Nat) (vb : VBlock) (pins : List (Reg × Reg))
+      (world : Arm.ArmState) (shadow : List Clif.Val) (final : Clif.State),
+      let t := iterN (ArmStepX X H r.asm) n entry
+      r.vc.blocks[b]? = some vb ∧ vb.insts[k']? = some (.rets pins) ∧
+      pins.length = (vals ++ shadow).length ∧
+      Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv entry ∧ xreg 29 t = xreg 29 entry ∧
+      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal entry reg) ∧
+      (∀ addr, ¬ r.frameMask entry K G addr → t.mem addr = world.mem addr) ∧ t.program = world.program ∧
+      MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
+      ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+        ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by
+  obtain ⟨lm, ps, hwf⟩ := r.activation_wf X H hent hroom hG
+  obtain ⟨_, _, _, hk⟩ := emitFunc_ok r.emitted
+  have hcov : formsCoveredNativeQB (r.activation lm ps base entry X H K G).ctx r.vc = true := by
+    change formsCoveredNativeQB ⟨r.asm.k, r.af.slotBase⟩ r.vc = true
+    rw [hk]
+    exact r.formsOk
+  obtain ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, _, h⟩ :=
+    r.body.machine_refines_runWith hwf hYF (fun _ _ => trivial) trivial hC hT hTls hcov hent hbe
+      rfl hsym hMR r.ctxOk hMRo r.bodyReady r.bodyDefs r.prepOk (allocChecked_of_checkAlloc r.allocOk)
+      r.exactOk hfun henter r.entryOk r.destsFixed r.cfgOk (r.projectedLayout hargs) r.noEntry
+      hread hhidden hsource hargs hstack hm
+  exact ⟨n, b, k', vb, pins, world, shadow, final, hb, hi, hlen, h⟩
+
 end E2E
