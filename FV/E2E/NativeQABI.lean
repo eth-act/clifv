@@ -556,4 +556,47 @@ theorem nativeStackArgs_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Se
     refine ⟨w₂, hw₂.trans hw₁, ?_⟩
     simp only [List.map_cons, List.foldl_cons, hr₁, hv, hr₂, Option.map_some, SeqEnd.succ]
 
+/-- A checked stack placement reads a payload that holds the source argument,
+including the upper half of a Q argument. -/
+theorem nativeStackArg_holds {F : BitVec 64 → Prop} {sig : Clif.Signature}
+    {args : List Clif.Val} {w : Arm.ArmState} {locs : List ArgLoc} {area : Nat}
+    (h : NativeQArgsAtEntry F sig args w)
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (q : NativeStackArg) (v : Clif.Val) (hm : (.stack q.off, v) ∈ locs.zip args)
+    (hb : q.bytes = v.ty.bytes) (hok : q.WidthOk) :
+    Avoids F q.bytes (q.addr w) ∧ VHolds v (q.payload w) := by
+  obtain ⟨ls, a, hl', _, _, ha⟩ := h
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  have hv := ha _ _ hm
+  change Avoids F v.ty.bytes (q.addr w) ∧
+    (Arm.read_mem_bytes v.ty.bytes (q.addr w) w).setWidth v.ty.width = v.bits at hv
+  rw [← hb] at hv
+  refine ⟨hv.1, ?_⟩
+  have hwidth : v.ty.width ≤ q.bytes * 8 := by
+    rw [hb]
+    cases v.ty <;> decide
+  cases hc : q.cls with
+  | float =>
+    have hn : q.bytes ≤ 16 := by
+      rcases hok with ⟨_, he⟩ | ⟨_, hs⟩
+      · omega
+      · have := hs hc
+        omega
+    simpa only [VHolds, NativeStackArg.payload, hc,
+      BitVec.setWidth_setWidth_of_le _ (show v.ty.width ≤ 128 by omega)] using hv.2
+  | int =>
+    have hn : q.bytes = 1 ∨ q.bytes = 2 ∨ q.bytes = 4 ∨ q.bytes = 8 := by
+      rcases hok with ⟨he, _⟩ | hs
+      · simp [hc] at he
+      · exact hs.1
+    have hw : v.ty.width ≤ 64 := by omega
+    have he : (loadOpOfBytes q.bytes).bytes = q.bytes ∧ loadSigned (loadOpOfBytes q.bytes) = false := by
+      rcases hn with ht | ht | ht | ht <;> rw [ht] <;> decide
+    have hread := hv.2
+    rw [← he.1] at hread
+    simpa only [VHolds, NativeStackArg.payload, hc, ofX, loadVal, he.2,
+      Bool.false_eq_true, ↓reduceIte, BitVec.setWidth_setWidth_of_le _ (show v.ty.width ≤ 128 by omega),
+      BitVec.setWidth_setWidth_of_le _ hw] using hread
+
 end E2E
