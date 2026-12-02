@@ -527,22 +527,15 @@ private theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
     · obtain ⟨d, hd, hdc⟩ := ih he
       exact ⟨d, .step hab hd, hdc⟩
 
-/-- Recover the final instruction pins and pre-return world from the
-allocated receipt trace. -/
-theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
+/-- Invert the terminal allocated return independently of the prefix. -/
+theorem nativeReceipt_return_step {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
     {start : MConf CV Arm.ArmState} {vals : List CV} {m' : Loc → CV} {w' : Arm.ArmState}
-    (run : Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
-      start (.ret vals m' w')) (hne : start ≠ .ret vals m' w') :
-    ∃ b k a its m vb pins,
-      Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
-        start (.run ⟨b, .op k a :: its, m, w'⟩) ∧
+    (hlast : MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf
+      start (.ret vals m' w')) :
+    ∃ b k a its vb pins,
+      start = .run ⟨b, .op k a :: its, m', w'⟩ ∧
       R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
-      pins.length = vals.length ∧
-      m = m' ∧
-      MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf
-        (.run ⟨b, .op k a :: its, m, w'⟩) (.ret vals m' w') := by
-  obtain ⟨pred, hp, hlast⟩ := native_star_last run hne
-  have hs := hlast
+      pins.length = vals.length := by
   cases hlast with
   | @op b k a its m w vb i ops outs outs' ww ctl m2 c' hb hi hop hsz hsem hl hho hcl hn =>
     cases hn with
@@ -568,10 +561,28 @@ theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
         obtain ⟨_, _, he⟩ := List.mem_map.mp hmem
         rw [← he]
         rfl
-      refine ⟨b, k, a, its, m, vb, _, hp, hb, hi, ?_, hmret, hs⟩
+      refine ⟨b, k, a, its, vb, _, by rw [hmret], hb, hi, ?_⟩
       have hlen : a.toList.length = ns.length := by simpa [retOpsC] using hsz
       rw [hpins, List.length_map, hfilter, Array.toList_zip, List.length_zip, hlen]
       simp [argPairsC, retOpsC]
+
+/-- Recover the final instruction pins and pre-return world from the
+allocated receipt trace. -/
+theorem nativeReceipt_last_return {R : RL} (hR : R.Wf) {Rd : BitVec 64 → Prop}
+    {start : MConf CV Arm.ArmState} {vals : List CV} {m' : Loc → CV} {w' : Arm.ArmState}
+    (run : Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
+      start (.ret vals m' w')) (hne : start ≠ .ret vals m' w') :
+    ∃ b k a its m vb pins,
+      Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
+        start (.run ⟨b, .op k a :: its, m, w'⟩) ∧
+      R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      pins.length = vals.length ∧
+      m = m' ∧
+      MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf
+        (.run ⟨b, .op k a :: its, m, w'⟩) (.ret vals m' w') := by
+  obtain ⟨pred, hp, hlast⟩ := native_star_last run hne
+  obtain ⟨b, k, a, its, vb, pins, rfl, hb, hi, hlen⟩ := nativeReceipt_return_step hR hlast
+  exact ⟨b, k, a, its, m', vb, pins, hp, hb, hi, hlen, rfl, hlast⟩
 
 open E2E in
 /-- Compose a complete allocated receipt with concrete return execution.
