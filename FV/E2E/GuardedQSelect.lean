@@ -81,4 +81,15 @@ theorem nativeQSem_driver {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     (hb : Driver.DriverSem base) : Driver.DriverSem (nativeQSem F Rd ctx base) :=
   withQMem_driver (withQSelect_driver hb)
 
+/-- Mixed scalar/vector argument setup uses one memory model in the native
+driver; scalar access results and footprints are not weakened. -/
+theorem nativeQSem_scalarMem {F Rd Rdf : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat}
+    (hm : MemRefines F ctx.slotBase syms base) (hf : MemRefinesFP Rdf F ctx.slotBase base) :
+    MemRefines F ctx.slotBase syms (nativeQSem F Rd ctx base) ∧
+      MemRefinesFP Rdf F ctx.slotBase (nativeQSem F Rd ctx base) := by
+  have hm' : MemRefines F ctx.slotBase syms (withQSelect base) := hm
+  have hf' : MemRefinesFP Rdf F ctx.slotBase (withQSelect base) := hf
+  exact ⟨withQMem_memRefines hm', withQMem_memRefinesFP hf'⟩
+
 end E2E
