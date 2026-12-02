@@ -397,4 +397,163 @@ theorem nativeQEntryLoads_run (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : 
     simp only [List.map_cons, List.foldl_cons, seqRun, hops, hu, hl]
     simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, htail, SeqEnd.succ]
 
+/-- Scalar stack arguments in a native function use the original typed load
+and bind the same VCode value, with the Q guard active for the continuation. -/
+theorem nativeScalarEntryLoad_seq {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    (d off n : Nat) (c : RegClass) (ρ : Nat → CV) (w : Arm.ArmState)
+    (hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8) (hc : c = .float → n = 4 ∨ n = 8)
+    (hav : Avoids F n (xreg 29 w + BitVec.ofInt 64 (16 + (off : Int)))) :
+    ∃ w', SameWorld F w' w ∧ ∀ tail,
+      seqRun (withQMem F Rd ctx base)
+        (stackArgLoad (.vreg d c) n (.fpOffset (16 + (off : Int))) :: tail) ρ w =
+      (seqRun (withQMem F Rd ctx base) tail
+        (upd ρ d (match c with
+          | .int => ofX (loadVal (loadOpOfBytes n) (xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))) w)
+          | .float => (Arm.read_mem_bytes n (xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))) w).setWidth 128)) w').map
+        SeqEnd.succ := by
+  let a := xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))
+  cases c with
+  | int =>
+    have hb : (loadOpOfBytes n).bytes = n := by rcases hn with rfl | rfl | rfl | rfl <;> rfl
+    have hop : loadOpOfBytes n ≠ .fpuLoad128 := by rcases hn with rfl | rfl | rfl | rfl <;> decide
+    obtain ⟨w', hs, hw⟩ := hM.1 (loadOpOfBytes n) d (.fpOffset (16 + (off : Int)))
+      trustedFlags [] w a hop rfl (by rw [hb]; exact hav)
+    refine ⟨w', hw, fun tail => ?_⟩
+    have hsem := hs
+    rw [← withQMem_intLoad (F := F) (Rd := Rd) (ctx := ctx) (base := base)
+      (loadOpOfBytes n) d (.fpOffset (16 + (off : Int))) trustedFlags [] w] at hsem
+    have hops : (MInst.load (loadOpOfBytes n) (.vreg d .int)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .int, .def, .late, .reg⟩] := rfl
+    have hu : vuses #[(⟨d, .int, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    simp only [stackArgLoad, Reg.homeCls, seqRun, hops, hu, hsem]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, a]
+  | float =>
+    have h48 := hc rfl
+    let sz : ScalarSize := if n == 4 then .size32 else .size64
+    have hsz : sz = .size32 ∨ sz = .size64 := by simp only [sz]; split <;> simp
+    have hb : sz.bytes = n := by rcases h48 with rfl | rfl <;> rfl
+    obtain ⟨w', hs, hw⟩ := hFP.1 sz d (.fpOffset (16 + (off : Int)))
+      trustedFlags [] w a hsz rfl (by rw [hb]; exact hav) (fun _ _ => trivial)
+    refine ⟨w', hw, fun tail => ?_⟩
+    have hsem := hs
+    rw [← withQMem_scalarLoad (F := F) (Rd := Rd) (ctx := ctx) (base := base)
+      sz d (.fpOffset (16 + (off : Int))) trustedFlags [] w, hb] at hsem
+    have hops : (MInst.fpuLoad sz (.vreg d .float)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .float, .def, .late, .reg⟩] := rfl
+    have hu : vuses #[(⟨d, .float, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    change seqRun (withQMem F Rd ctx base)
+        (.fpuLoad sz (.vreg d .float) (.fpOffset (16 + (off : Int))) trustedFlags :: tail) ρ w = _
+    simp only [seqRun, hops, hu, hsem]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, a]
+
+/-- One stack placement in the native entry schedule. -/
+structure NativeStackArg where
+  dst : Nat
+  cls : RegClass
+  off : Nat
+  bytes : Nat
+
+def NativeStackArg.addr (q : NativeStackArg) (w : Arm.ArmState) : BitVec 64 :=
+  xreg 29 w + BitVec.ofInt 64 (16 + (q.off : Int))
+
+def NativeStackArg.inst (q : NativeStackArg) : MInst :=
+  let am := AMode.fpOffset (16 + (q.off : Int))
+  if q.bytes == 16 then .load .fpuLoad128 (.vreg q.dst q.cls) am trustedFlags
+  else stackArgLoad (.vreg q.dst q.cls) q.bytes am
+
+def NativeStackArg.payload (q : NativeStackArg) (w : Arm.ArmState) : CV :=
+  match q.cls with
+  | .int => ofX (loadVal (loadOpOfBytes q.bytes) (q.addr w) w)
+  | .float => (Arm.read_mem_bytes q.bytes (q.addr w) w).setWidth 128
+
+def NativeStackArg.WidthOk (q : NativeStackArg) : Prop :=
+  (q.cls = .float ∧ q.bytes = 16) ∨
+  ((q.bytes = 1 ∨ q.bytes = 2 ∨ q.bytes = 4 ∨ q.bytes = 8) ∧
+    (q.cls = .float → q.bytes = 4 ∨ q.bytes = 8))
+
+private theorem nativeStackArg_payload_world {F : BitVec 64 → Prop} {s t : Arm.ArmState}
+    (q : NativeStackArg) (hw : SameWorld F s t) (hok : q.WidthOk) (hav : Avoids F q.bytes (q.addr t)) :
+    q.payload s = q.payload t := by
+  have hf : xreg 29 s = xreg 29 t := hw.1 (.GPR 29#5) (by simp [Masked])
+  have ha : q.addr s = q.addr t := by simp [NativeStackArg.addr, hf]
+  cases hc : q.cls with
+  | int =>
+    have hn : q.bytes = 1 ∨ q.bytes = 2 ∨ q.bytes = 4 ∨ q.bytes = 8 := by
+      rcases hok with ⟨hc', _⟩ | hs
+      · simp [hc] at hc'
+      · exact hs.1
+    have hb : (loadOpOfBytes q.bytes).bytes = q.bytes := by
+      rcases hn with h | h | h | h <;> rw [h] <;> rfl
+    simp only [NativeStackArg.payload, hc, ha]
+    have hr := read_mem_bytes_sameWorld hw hav
+    rw [← hb] at hr
+    simp only [loadVal, hr]
+  | float =>
+    simp only [NativeStackArg.payload, hc, ha, read_mem_bytes_sameWorld hw hav]
+
+private theorem nativeStackArg_step {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    (q : NativeStackArg) (ρ : Nat → CV) (w : Arm.ArmState)
+    (hok : q.WidthOk) (hav : Avoids F q.bytes (q.addr w))
+    (hrd : q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k)) :
+    ∃ w', SameWorld F w' w ∧ ∀ tail,
+      seqRun (withQMem F Rd ctx base) (q.inst :: tail) ρ w =
+        (seqRun (withQMem F Rd ctx base) tail (upd ρ q.dst (q.payload w)) w').map SeqEnd.succ := by
+  obtain ⟨d, c, off, n⟩ := q
+  rcases hok with ⟨hc, hn⟩ | ⟨hn, hc⟩
+  · change c = .float at hc
+    change n = 16 at hn
+    subst c
+    subst n
+    obtain ⟨w', hl, hw⟩ := withQMem_load F Rd ctx base d (.fpOffset (16 + (off : Int)))
+      trustedFlags [] w _ rfl hav (hrd rfl)
+    refine ⟨w', hw, fun tail => ?_⟩
+    have hops : (MInst.load .fpuLoad128 (.vreg d .float)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .float, .def, .late, .reg⟩] := rfl
+    have hu : vuses #[(⟨d, .float, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    change seqRun (withQMem F Rd ctx base)
+        (.load .fpuLoad128 (.vreg d .float) (.fpOffset (16 + (off : Int))) trustedFlags :: tail) ρ w = _
+    simp only [seqRun, hops, hu, hl]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV,
+      NativeStackArg.payload, NativeStackArg.addr, xreg]
+  · have h16 : n ≠ 16 := by
+      change n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8 at hn
+      omega
+    cases c <;>
+      simpa [NativeStackArg.inst, NativeStackArg.addr, NativeStackArg.payload, h16] using
+        (nativeScalarEntryLoad_seq (Rd := Rd) hM hFP d off n _ ρ w hn hc hav)
+
+/-- Run a list of mixed scalar and Q stack loads in its emitted order. The
+register updates use the payloads at body entry, not a later world. -/
+theorem nativeStackArgs_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    (rows : List (NativeStackArg × CV)) (ρ : Nat → CV) (w : Arm.ArmState)
+    (h : ∀ p ∈ rows, p.1.WidthOk ∧ Avoids F p.1.bytes (p.1.addr w) ∧
+      (p.1.bytes = 16 → ∀ k < 16, Rd (p.1.addr w + BitVec.ofNat 64 k)) ∧ p.1.payload w = p.2) :
+    ∃ w', SameWorld F w' w ∧
+      seqRun (withQMem F Rd ctx base) (rows.map (·.1.inst)) ρ w =
+        some (.fall (rows.foldl (fun regs (q, v) => upd regs q.dst v) ρ) w') := by
+  induction rows generalizing ρ w with
+  | nil => exact ⟨w, SameWorld.refl F w, rfl⟩
+  | cons pair rest ih =>
+    obtain ⟨q, v⟩ := pair
+    obtain ⟨hok, hav, hrd, hv⟩ := h (q, v) (by simp)
+    obtain ⟨w₁, hw₁, hr₁⟩ := nativeStackArg_step hM hFP q ρ w hok hav hrd
+    have hf : xreg 29 w₁ = xreg 29 w := hw₁.1 (.GPR 29#5) (by simp [Masked])
+    obtain ⟨w₂, hw₂, hr₂⟩ := ih (upd ρ q.dst v) w₁ (by
+      intro pair hm
+      obtain ⟨p, u⟩ := pair
+      obtain ⟨hp, ha, hr, hu⟩ := h (p, u) (List.mem_cons_of_mem _ hm)
+      have he : p.addr w₁ = p.addr w := by simp [NativeStackArg.addr, hf]
+      exact ⟨hp, he ▸ ha, he ▸ hr, (nativeStackArg_payload_world p hw₁ hp ha).trans hu⟩)
+    refine ⟨w₂, hw₂.trans hw₁, ?_⟩
+    simp only [List.map_cons, List.foldl_cons, hr₁, hv, hr₂, Option.map_some, SeqEnd.succ]
+
 end E2E
