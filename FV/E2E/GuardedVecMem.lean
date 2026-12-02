@@ -587,6 +587,37 @@ theorem withQMem_refines_base {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : 
   · simp [ispec, ispecFP] at h
   · exact hb i us w outs w' h
 
+/-- Adding full-width Q transfers leaves integer and scalar FP entry loads
+unchanged, so one entry sequence can use both kinds of argument load. -/
+theorem withQMem_intLoad {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (op : LoadOp) (d : Nat) (am : AMode) (fl : Clif.MemFlags)
+    (us : List CV) (w : Arm.ArmState) :
+    withQMem F Rd ctx base (.load op (.vreg d .int) am fl) us w =
+      base (.load op (.vreg d .int) am fl) us w := by
+  cases op <;> rfl
+
+theorem withQMem_scalarLoad {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (sz : ScalarSize) (d : Nat) (am : AMode) (fl : Clif.MemFlags)
+    (us : List CV) (w : Arm.ArmState) :
+    withQMem F Rd ctx base (.fpuLoad sz (.vreg d .float) am fl) us w =
+      base (.fpuLoad sz (.vreg d .float) am fl) us w := rfl
+
+/-- The scalar memory contracts remain available in the same execution model
+as Q loads and stores. -/
+theorem withQMem_memRefines {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (h : MemRefines F ctx.slotBase syms base) :
+    MemRefines F ctx.slotBase syms (withQMem F Rd ctx base) := by
+  obtain ⟨hload, hstore, ha, hg, har, hrel, hrmw, hcas, htls⟩ := h
+  refine ⟨?_, ?_, ha, hg, har, hrel, hrmw, hcas, htls⟩
+  · intro op d am fl us w a hop haddr hav
+    simpa only [withQMem_intLoad] using hload op d am fl us w a hop haddr hav
+  · intro op d am fl v us w a hop haddr hav
+    cases op <;> exact hstore _ d am fl v us w a hop haddr hav
+
+theorem withQMem_memRefinesFP {F Rd Rdf : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (h : MemRefinesFP Rdf F ctx.slotBase base) :
+    MemRefinesFP Rdf F ctx.slotBase (withQMem F Rd ctx base) := h
+
 /-- Extend the existing guarded scalar semantics and compose the selected Q root through
 the original CLIF memory instruction to the canonical Arm execution. -/
 theorem qMemRootInst_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
