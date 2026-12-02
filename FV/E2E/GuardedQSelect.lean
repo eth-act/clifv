@@ -76,4 +76,9 @@ theorem withQSelect_driver {base : Sem} (hb : Driver.DriverSem base) :
       ⟨_, _, _, _, _, _, _, rfl, rfl, _⟩ | ⟨_, _, _, rfl, rfl, _, _⟩
     all_goals exact hb.retarget _ _ _ h
 
+/-- The common native model satisfies the typed driver's structural laws. -/
+theorem nativeQSem_driver {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hb : Driver.DriverSem base) : Driver.DriverSem (nativeQSem F Rd ctx base) :=
+  withQMem_driver (withQSelect_driver hb)
+
 end E2E
