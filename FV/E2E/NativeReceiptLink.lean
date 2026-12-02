@@ -155,6 +155,50 @@ noncomputable def nativeCanon (L : LinkSys) (locs : List ArgLoc)
   Arm.w .PC (L.raStar - 4)
     (placeArgs (locs.filterMap fun | .reg r => some r | .stack _ => none) uses (L.withImg w))
 
+private theorem placeArgs_mixed_at :
+    ∀ (rs : List Reg) (us : List CV) (s : Arm.ArmState) {i : Nat} {r : Reg} {v : CV},
+      rs.Nodup → (∀ q ∈ rs, PlainReg q) → rs[i]? = some r → us[i]? = some v →
+      regVal (placeArgs rs us s) r = normVal r v
+  | [], _, _, _, _, _, _, _, hr, _ => by simp at hr
+  | _ :: _, [], _, _, _, _, _, _, _, hu => by simp at hu
+  | q :: rs, u :: us, s, i, r, v, hnd, hp, hr, hu => by
+    rw [placeArgs_cons]
+    have htail : ∀ q ∈ rs, PlainReg q := fun q hq => hp q (List.mem_cons_of_mem _ hq)
+    cases i with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hr hu
+      subst r v
+      change regVal ((rs.zip us).foldl (fun s p => setReg s p.1 p.2) (setReg s q u)) q = _
+      have hq := hp q List.mem_cons_self
+      rw [regVal_foldl_other hq _ _ _ htail (List.nodup_cons.mp hnd).1,
+        regVal_setReg_self hq]
+    | succ i =>
+      exact placeArgs_mixed_at rs us _ (List.nodup_cons.mp hnd).2 htail hr hu
+
+/-- Every register row of the canonical caller contains its indexed operand.
+X registers expose their low 64 bits; V registers preserve all 128 bits. -/
+theorem nativeCanon_arg {L : LinkSys} {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState}
+    {i : Nat} {r : Reg} {v : CV}
+    (hnd : (locs.filterMap fun | .reg q => some q | .stack _ => none).Nodup)
+    (hp : ∀ q ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none), PlainReg q)
+    (hr : (locs.filterMap fun | .reg q => some q | .stack _ => none)[i]? = some r)
+    (hu : uses[i]? = some v) :
+    regVal (nativeCanon L locs uses w) r = normVal r v := by
+  have h := placeArgs_mixed_at _ _ (L.withImg w) hnd hp hr hu
+  have hplain := hp r (List.mem_iff_getElem?.mpr ⟨i, hr⟩)
+  rcases hplain with ⟨n, _, rfl⟩ | ⟨n, _, rfl⟩
+  · simpa [nativeCanon, regVal, Arm.r_of_w_different
+      (by simp : Arm.StateField.GPR (rnum n) ≠ .PC)] using h
+  · simpa [nativeCanon, regVal, Arm.r_of_w_different
+      (by simp : Arm.StateField.SFP (rnum n) ≠ .PC)] using h
+
+/-- The canonical caller leaves outgoing stack bytes outside the code
+image unchanged. -/
+theorem nativeCanon_mem {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
+    {w : Arm.ArmState} {a : BitVec 64} (ha : ¬ L.Img a) :
+    (nativeCanon L locs uses w).mem a = w.mem a := by
+  rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, if_neg ha]
+
 /-- Interpret direct program calls with the existing linked machine runner
 but with the mixed GPR/SIMD signature layout. The activation's call premises
 are supplied by `ready`; this does not discharge them. -/

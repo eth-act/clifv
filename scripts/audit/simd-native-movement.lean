@@ -225,6 +225,8 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeAtomicCall_project
 #print axioms E2E.nativeLinkedReturn_direct_sem
 #print axioms E2E.nativeDirectExt_refines_return
+#print axioms E2E.nativeCanon_arg
+#print axioms E2E.nativeCanon_mem
 #print axioms E2E.NativeReceiptArtifact.linked_return
 #print axioms E2E.NativeReceiptArtifact.linked_refines_runWith
 #print axioms Backend.MInst.call_vreg_def_or_clobber
