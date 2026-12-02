@@ -469,4 +469,41 @@ theorem nativeReceipt_last_return {R : RL} {Rd : BitVec 64 → Prop}
       cases hew
       exact ⟨b, k, a, its, m, vb, _, hp, hb, hi, hs⟩
 
+open E2E in
+/-- Compose a complete allocated receipt with concrete return execution.
+No independently supplied return item or final world is needed. -/
+theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a) (hFrame : ∀ w, Ok w R.F)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc) (hPstep : ∀ s, P s → P (R.step s))
+    {ra : BitVec 64} (hent : AbiCall R.fb R.base ra R.s0)
+    {start : MConf CV Arm.ArmState} {s w : Arm.ArmState} {j : Nat}
+    {ps : PState} {T : List Line} {m : Loc → CV} {vals : List CV}
+    (run : Star (MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem) ckeep R.rf)
+      start (.ret vals m w)) (hne : start ≠ .ret vals m w)
+    (hops : ∀ c, Star (MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem)
+      ckeep R.rf) start c →
+      ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
+        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+        (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [] ∧ (IsQMemForm i → Ok w Y))
+    (hq : QWA R s j ps T start) (hp : P s)
+    (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0) :
+    ∃ (n b k : Nat) (vb : VBlock) (pins : List (Reg × Reg)), let t := iterN R.step n s
+      R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      (∀ i < n, R.GoodX (iterN R.step i s)) ∧
+      Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
+      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
+  obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hret⟩ :=
+    nativeReceipt_last_return run hne
+  rw [nativeReceipt_sem_eq_of_frame hFrame] at hprefix hret hops
+  obtain ⟨n, h⟩ :=
+    realizes_run_returnNativeQ hR Ok hYF hC hT hTls hcov hPstep hent hprefix hops hq hp hLeaf hb hi hret
+  exact ⟨n, b, k, vb, pins, hb, hi, h⟩
+
 end Backend.Proof
