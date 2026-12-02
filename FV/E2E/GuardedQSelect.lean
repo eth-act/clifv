@@ -1,5 +1,6 @@
 import FV.Backend.Proof.IselFloatSelect
 import FV.Backend.Proof.NativeQSelect
+import FV.E2E.GuardedVecMem
 
 namespace E2E
 
@@ -38,5 +39,19 @@ theorem os_withQSelect (F : BitVec 64 → Prop) (ctx : FnCtx) (env : Env) (base 
   refine ⟨t, ?_, hW, hF, hD, hO, hC⟩
   cases i'
   all_goals first | exact he | simp [execQSelectInst] at he
+
+/-- A single semantics for the native movement body: guarded Q memory,
+bit-exact Q select, and the original semantics for other operations. -/
+noncomputable def nativeQSem (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : Sem) : Sem :=
+  withQMem F Rd ctx (withQSelect base)
+
+theorem nativeQSem_refines {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hb : Refines F base) :
+    Refines F (nativeQSem F Rd ctx base) ∧
+      QLoadRefines Rd F ctx.slotBase (nativeQSem F Rd ctx base) ∧
+      QStoreRefines F ctx.slotBase (nativeQSem F Rd ctx base) ∧
+      QSelectRefines F (nativeQSem F Rd ctx base) := by
+  obtain ⟨hl, hs⟩ := withQMem_refines F Rd ctx (withQSelect base)
+  exact ⟨withQMem_refines_base (withQSelect_refines hb), hl, hs, withQSelect_refines_q F base⟩
 
 end E2E
