@@ -28,6 +28,9 @@ HARNESS = ["scripts/stock-compiler-compare.py", "scripts/stock-comparison-ci.py"
            "FVTest/Backend/StockConfig.lean", "FVTest/Backend/Main.lean",
            ".github/workflows/stock-compiler-comparison.yml",
            # which build of the Lean executables is measured
+           ".github/workflows/stock-comparison-shard.yml", ".github/actions/fv-lean/action.yml",
+           ".github/scripts/stock-comparison-plan.sh", ".github/scripts/full-gate-shard.sh",
+           "scripts/ci-build-plan.py", "scripts/lake-unstage.py",
            "scripts/stock-comparison-lean-build.py", ".github/scripts/stock-comparison-lean.sh"]
 LISTED = 200  # gained/lost entries kept in the summary; the counts are always complete
 FILE_STATUSES = {"binary_test", "non_binary_test", "no_lean_target", "stock_parser_warning_skip"}

@@ -1,0 +1,75 @@
+name: Stock comparison Lean shard
+
+on:
+  workflow_call:
+    inputs:
+      epoch:
+        description: Attempt that produced the plan (unchanged on a failed-job rerun)
+        type: string
+        required: true
+      wave:
+        type: number
+        required: true
+      shard:
+        type: number
+        required: true
+      stages:
+        description: Prepared inputs and staged outputs from earlier waves
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: shard ${{ inputs.shard }}
+    # This also runs for pull requests, including forks. Never use the Full gate's
+    # configurable self-hosted runners here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      # A failed-job rerun keeps the plan epoch and may reuse this shard's
+      # partial stage. A pattern (not a required name) also handles lost runners.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: github.run_attempt != inputs.epoch
+        with:
+          pattern: stock-stage-${{ inputs.epoch }}-w${{ inputs.wave }}-${{ inputs.shard }}
+          path: ${{ runner.temp }}/lake-stages/previous
+      - uses: ./.github/actions/fv-lean
+        with:
+          swap-gb: '24'
+          stages: ${{ inputs.stages }}
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: stock-lean-plan-${{ inputs.epoch }}
+          path: target
+      - name: Build
+        env:
+          WAVE: ${{ inputs.wave }}
+          SHARD: ${{ inputs.shard }}
+        run: .github/scripts/full-gate-shard.sh target/ci-lean/ci-plan.json "$WAVE" "$SHARD" "$RUNNER_TEMP/shard"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        with:
+          name: stock-stage-${{ inputs.epoch }}-w${{ inputs.wave }}-${{ inputs.shard }}
+          path: ${{ runner.temp }}/shard/stage
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+          if-no-files-found: ${{ job.status == 'success' && 'error' || 'ignore' }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: stock-lean-shard-logs-${{ github.run_attempt }}-w${{ inputs.wave }}-${{ inputs.shard }}
+          path: |
+            ${{ runner.temp }}/shard/modules.txt
+            ${{ runner.temp }}/shard/peaks.tsv
+            ${{ runner.temp }}/shard/no-build.log
+            ${{ runner.temp }}/shard/sched
+          retention-days: 7
+          if-no-files-found: ignore

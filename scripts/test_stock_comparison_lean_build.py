@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -119,7 +120,7 @@ class Repo(unittest.TestCase):
 
 
 class ConeTests(Repo):
-    def test_cone_is_the_imports_of_the_four_executables(self):
+    def test_cone_is_the_imports_of_the_comparison_executables(self):
         tree = BUILD.Tree(self.root)
         self.assertEqual(tree.cone, CONE)
         self.assertEqual(BUILD.exe_roots(self.root), [EXE_MODULES[e] for e in BUILD.EXES])
@@ -310,11 +311,13 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(bad, [])
         self.assertGreater(len(tree.cone), 300)
 
-    def test_workflow_takes_no_cold_build(self):
+    def test_workflow_preserves_prebuilt_measurement_and_ratchet(self):
         workflow = (ROOT / ".github/workflows/stock-compiler-comparison.yml").read_text()
         self.assertIn("FV_COMPARE_PREBUILT: '1'", workflow)
         self.assertIn("scripts/stock-comparison-lean-build.py --head", workflow)
         self.assertIn(".github/scripts/stock-comparison-lean.sh", workflow)
+        self.assertIn("needs: [plan, wave1, wave2, wave3]", workflow)
+        self.assertIn("uses: ./.github/workflows/stock-comparison-shard.yml", workflow)
         self.assertIn("MEASURE_RESULT: ${{ needs.measure.result }}", workflow)
         # the ratchet job reports a missing measurement instead of being skipped, also after a
         # cancellation (review finding CiGate4Review 1: `!cancelled()` left it skipped at the
@@ -328,6 +331,81 @@ class RepositoryTests(unittest.TestCase):
         job = int(re.search(r"name: Build and compare\n(?:.*\n)*?    timeout-minutes: (\d+)", workflow)[1])
         self.assertEqual(set(limits), {"STOCK_LEAN_LIMIT_S", "STOCK_COMPARE_LIMIT_S"})
         self.assertLessEqual(sum(limits.values()) / 60 + 60, job)
+
+    def test_measurement_rejects_failed_or_missing_shards(self):
+        workflow = (ROOT / ".github/workflows/stock-compiler-comparison.yml").read_text()
+        job = workflow.split("      - name: Check Lean build jobs\n")[1].split("\n      - name:")[0]
+        command = "\n".join(line[10:] for line in job.split("        run: |\n", 1)[1].splitlines())
+        for plan, waves, ok in [
+            ("success", ["skipped"] * 3, True),
+            ("success", ["success", "success", "skipped"], True),
+            ("success", ["failure", "skipped", "skipped"], False),
+            ("success", ["cancelled", "skipped", "skipped"], False),
+            ("success", ["skipped", "success", "skipped"], False),
+            ("failure", ["skipped"] * 3, False),
+        ]:
+            with self.subTest(plan=plan, waves=waves):
+                outputs = {f"wave{i}": "[0]" if i <= 2 and waves != ["skipped"] * 3 else "[]"
+                           for i in range(1, 4)}
+                needs = {f"wave{i}": {"result": result} for i, result in enumerate(waves, 1)}
+                needs["plan"] = {"result": plan, "outputs": outputs}
+                r = subprocess.run(["bash", "-c", command], env={**os.environ, "NEEDS": json.dumps(needs)},
+                                   capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
+
+
+class PlanScriptTests(Repo):
+    def setUp(self):
+        super().setUp()
+        for path in ("stock-comparison-lean-build.py", "ci-build-plan.py"):
+            (self.root / "scripts" / path).symlink_to(HERE / path)
+        self.write({"bin/lake": '''#!/usr/bin/env bash
+if [[ $1 == cache ]]; then
+  mkdir -p "$4"
+  cp "$3" "$4/outputs.jsonl"
+elif [[ $LAST_RESTORE ]]; then
+  if [[ " $* " == *" -o "* ]]; then
+    printf '"header"\\n' > "${@: -1}"
+  fi
+  printf '%s\\n' "$LAST_RESTORE"
+  exit 1
+else
+  printf '"header"\\n' > "${@: -1}"
+fi
+'''})
+        (self.root / "bin/lake").chmod(0o755)
+
+    def plan(self, log=""):
+        output = self.root / "out"
+        return subprocess.run(
+            ["bash", ROOT / ".github/scripts/stock-comparison-plan.sh", "logs", "stage"], cwd=self.root,
+            env={**os.environ, "PATH": f"{self.root / 'bin'}:{os.environ['PATH']}",
+                 "GITHUB_OUTPUT": str(output), "LAST_RESTORE": log},
+            capture_output=True, text=True)
+
+    def test_warm_and_small_incremental_builds_do_not_get_shards(self):
+        for log in ("", "✖ [1/2] Building FV.B"):
+            with self.subTest(log=log):
+                r = self.plan(log)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                out = self.root / "out"
+                self.assertEqual(out.read_text().splitlines(), ["wave1=[]", "wave2=[]", "wave3=[]"])
+                self.assertTrue((self.root / "stage/outputs.jsonl").exists())
+                out.unlink()
+
+    def test_large_independent_rebuilds_get_shards(self):
+        roots = list(EXE_MODULES.values())[1:]
+        # Two 9 GiB modules cannot share one runner's 15 GiB build budget.
+        self.write({"scripts/lake-module-peaks.tsv": "".join(f"{m}\t{9 * 1024}\t2000\n" for m in roots)})
+        r = self.plan("\n".join(f"✖ [1/2] Building {m}" for m in roots))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("wave1=[0,1]", (self.root / "out").read_text().splitlines())
+
+    def test_unknown_lake_failure_does_not_publish_a_plan(self):
+        r = self.plan("error: Lake failed to load the package")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("Lake failed to list stale", r.stdout)
+        self.assertFalse((self.root / "out").exists())
 
 
 LAKE_STUB = r'''#!/usr/bin/env bash
