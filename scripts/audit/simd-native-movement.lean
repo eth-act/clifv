@@ -236,3 +236,6 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeLinkedReturn_prefixHold
 #print axioms E2E.CallReturnPins.allHold_defs
 #print axioms E2E.nativeLinkedReturn_allHold_defs
+#print axioms E2E.nativeQArgsIn_of_call_rows
+#print axioms E2E.stackArgAt_of_slot_bytes
+#print axioms E2E.qStackArg_store_keeps_disjoint
