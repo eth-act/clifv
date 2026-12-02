@@ -8,6 +8,7 @@ import FV.E2E.RegLevelAtomic
 import FV.E2E.RegLevelOpReads
 import FV.E2E.RegLevelPool
 import FV.E2E.RegLevelLeafKeep
+import FV.E2E.NativeQSelectMachine
 
 /-!
 # The register-level theorem (M6): `RegLevelCorrect` for the backend's code
@@ -86,6 +87,9 @@ theorem mspec_ctl {sb : Nat} {i : MInst} {uses : List CV} {w : Arm.ArmState} {ou
     · simp only [Option.map_eq_some_iff, Option.some.injEq, Prod.mk.injEq]
       rintro ⟨_, -, -, -, rfl⟩; exact .inl rfl
     · simp
+  · intro h
+    cases h
+    exact Or.inl rfl
   · exact ispec_ctl
 
 /-- A non-control form falls through. -/
@@ -213,12 +217,21 @@ theorem rets_mstep {R : RL} {b k : Nat} {a : Array Loc} {its : List RItem} {m : 
     cases hn with
     | ret _ => exact ⟨_, _, _, rfl⟩
 
-/-- **One step of the allocated code from `Q ∧ AInv`** that is not a restore move: the machine
-realises it and reaches `Q ∧ AInv` (`realizes_all`'s non-restore case). -/
-theorem realizes_step {R : RL} (hR : R.Wf) (hC : CalleeOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+/-- Native select is handled separately from the straight-line form checker. -/
+def IsQSelectForm (i : MInst) : Prop :=
+  ∃ d n m cond, i = .vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond
+
+/-- Register-level coverage with a native select alternative. -/
+def FormsCoveredQSelect (ctx : FnCtx) (vc : VCode) : Prop :=
+  ∀ (b : Nat) (vb : VBlock) (k : Nat) (i : MInst), vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+    i.isCtl = true ∨ FormOk ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i
+
+
+/-- One step of the allocated code, including the native select diamond. -/
+theorem realizes_stepQSelect {R : RL} (hR : R.Wf) (hC : CalleeOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
     (hT : R.vc.hasTryCall = true → CalleeTryOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
     (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
-    (hcov : FormsCovered R.ctx R.vc) :
+    (hcov : FormsCoveredQSelect R.ctx R.vc) :
     ∀ s c c', Q R s c → AInv R c → MStep R.vc R.sem ckeep R.rf c c' →
       (∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) →
       ∃ n c'', MStep R.vc R.sem ckeep R.rf c c'' ∧ (Q R (iterN R.step n s) c'' ∧ AInv R c'') ∧
@@ -242,25 +255,30 @@ theorem realizes_step {R : RL} (hR : R.Wf) (hC : CalleeOkG R.F R.K R.G R.s0 (Cal
       have hst := q_stRel hq
       rw [← hst.world.1 .ERR (by simp [Masked]), hst.err]
     cases hct : i.isCtl
-    · rcases (hcov b vb k i hvb hi).resolve_left (by simp [hct]) with hfo | hpl
-      rotate_left
-      · -- the literal-pool load (#565)
+    · rcases (hcov b vb k i hvb hi).resolve_left (by simp [hct]) with hfo | hpl | hqsel
+      · obtain ⟨hOS, hL⟩ := formOk_sound (F := R.F) (X := R.X) hfo
+        obtain rfl := csem_ctl hct (R.sem_csem hsem)
+        cases hn with
+        | next hk =>
+          have hnc : ∀ info, i ≠ .call info := by rintro info rfl; simp [MInst.isCtl] at hct
+          obtain ⟨n, c'', hm, hq', ht⟩ := realizes_op_next hR hq hvb hi hops hsz hsem hlen hk hOS hL
+            (fun ha hasg hl hw he hal hs env => formOk_reads hfo hops ha hasg hl hw he hal hs env)
+            (csem_next_world' (R.sem_csem hsem) hnc herrw)
+          exact fin n c'' hm hq' ht
+      · -- The literal-pool load (#565).
         obtain ⟨sz, d, v, fl, rfl, -⟩ := isPoolLoad_form hpl
         obtain ⟨-, rfl⟩ := pool_world hsem
         cases hn with
         | next hk =>
           obtain ⟨n, c'', hm, hq', ht⟩ := realizes_poolLoad hR hq hvb hi hpl hops hsz hsem hlen hk
           exact fin n c'' hm hq' ht
-      -- a covered straight-line form
-      obtain ⟨hOS, hL⟩ := formOk_sound (F := R.F) (X := R.X) hfo
-      obtain rfl := csem_ctl hct (R.sem_csem hsem)
-      cases hn with
-      | next hk =>
-        have hnc : ∀ info, i ≠ .call info := by rintro info rfl; simp [MInst.isCtl] at hct
-        obtain ⟨n, c'', hm, hq', ht⟩ := realizes_op_next hR hq hvb hi hops hsz hsem hlen hk hOS hL
-          (fun ha hasg hl hw he hal hs env => formOk_reads hfo hops ha hasg hl hw he hal hs env)
-          (csem_next_world' (R.sem_csem hsem) hnc herrw)
-        exact fin n c'' hm hq' ht
+      · obtain ⟨d, n, m', cond, rfl⟩ := hqsel
+        obtain rfl := csem_ctl hct (R.sem_csem hsem)
+        cases hn with
+        | next hk =>
+          have hw' := csem_next_world' (R.sem_csem hsem) (by intro _ h; cases h) herrw
+          obtain ⟨steps, c'', hm, hq', ht⟩ := realizes_qSelect hR hq hvb hi hops hsz hsem hlen hk hw'
+          exact fin steps c'' hm hq' ht
     · cases i <;> simp only [MInst.isCtl, reduceCtorEq] at hct
       case call info =>
         have hc : ctl = .next := by
@@ -353,6 +371,28 @@ theorem realizes_step {R : RL} (hR : R.Wf) (hC : CalleeOkG R.F R.K R.G R.s0 (Cal
           obtain ⟨n, c'', hm, hq', ht⟩ := realizes_tls hR (hTls (hasTls_of_mem hvb hi)) hq hvb hi
             hops hsz hsem hlen hk
           exact fin n c'' hm hq' ht
+
+/-- Original scalar coverage is a specialization of native-select coverage. -/
+theorem realizes_step {R : RL} (hR : R.Wf) (hC : CalleeOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true → CalleeTryOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCovered R.ctx R.vc) :
+    ∀ s c c', Q R s c → AInv R c → MStep R.vc R.sem ckeep R.rf c c' →
+      (∀ b src dst its m w, c = .run ⟨b, .move src dst :: its, m, w⟩ → src.isSave = false) →
+      ∃ n c'', MStep R.vc R.sem ckeep R.rf c c'' ∧ (Q R (iterN R.step n s) c'' ∧ AInv R c'') ∧
+        ∀ i < n, R.GoodX (iterN R.step i s) :=
+  realizes_stepQSelect hR hC hT hTls fun b vb k i hb hi =>
+    (hcov b vb k i hb hi).imp_right (Or.imp_right Or.inl)
+
+theorem realizes_allQSelect {R : RL} (hR : R.Wf)
+    (hC : CalleeOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true → CalleeTryOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredQSelect R.ctx R.vc) :
+    Realizes R.vc R.rf R.sem ckeep R.step (QA R) R.GoodX :=
+  realizesQA hR (realizes_stepQSelect hR hC hT hTls hcov)
+    (fun _ _ _ _ _ _ _ hq hs => realizes_move hR hq hs)
+    (fun _ _ _ _ _ _ _ _ _ hvb hi h => rets_mstep hvb hi h)
 
 /-- **The machine realises the allocated code** under `QA` (`Q ∧ AInv`, or a return tail whose
 restores emit no code): every item case. -/

@@ -617,6 +617,8 @@ def mspec (sb : Nat) : Sem := fun i uses w =>
       (amodeAddr sb am sz.bytes us w).map fun a =>
         ([], Arm.write_mem_bytes sz.bytes a (v.setWidth (sz.bytes * 8)) w, .next)
     else none
+  | .vecCSel _ _ _ cond, [a, b] =>
+    some ([if Arm.ConditionHolds cond.bits w then a else b], w, .next)
   | i, us => ispec i us w
 
 open Classical in
@@ -747,6 +749,18 @@ theorem csem_straight {F : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem} {i : M
         straightSem F ctx i uses w
       else mspec ctx.slotBase i uses w := by
   cases i <;> first | rfl | cases h
+
+/-- Native Q-select uses its branch-independent value specification, not
+straight-line execution of the internal branch diamond. -/
+theorem csem_qSelect (F : BitVec 64 → Prop) (ctx : FnCtx) (X : ExtSem)
+    (d n m : Reg) (cond : Cond) (uses : List CV) (w : Arm.ArmState) :
+    csem F ctx X (.vecCSel d n m cond) uses w =
+      match uses with
+      | [a, b] => some ([if Arm.ConditionHolds cond.bits w then a else b], w, .next)
+      | _ => none := by
+  rw [csem_straight rfl]
+  simp only [csemWF, FormOk, Bool.false_and, Bool.false_eq_true, false_and, ite_false]
+  rcases uses with _ | ⟨a, _ | ⟨b, _ | ⟨c, cs⟩⟩⟩ <;> rfl
 
 /-- **`csem` of the literal-pool load** (#565): `mspec`'s, defined only on a float vreg with no
 use at 32/64 bits, where it gives the entry's value (`poolVal`), the world unchanged, `next`. -/

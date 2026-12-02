@@ -85,6 +85,9 @@ theorem mspec_world {sb : Nat} {i : MInst} {uses : List CV} {w : Arm.ArmState} {
       rintro ⟨_, -, -, rfl, -⟩
       exact ⟨Arm.r_of_write_mem_bytes, Arm.write_mem_bytes_program _ _⟩
     · simp
+  · intro h
+    cases h
+    exact ⟨rfl, rfl⟩
   · exact ispec_world
 
 /-- An LL/SC loop's run ends without error, with the program unchanged, falling through. -/
