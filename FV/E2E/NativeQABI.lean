@@ -622,6 +622,23 @@ private theorem nativeStackSchedule_row {dests : List Nat} {locs : List ArgLoc}
     obtain ⟨rfl, rfl⟩ := he
     exact ⟨hr, rfl, rfl⟩
 
+/-- With one destination per source argument, the layout-derived schedule
+includes every stack-passed argument; neither zip can truncate a stack row. -/
+theorem nativeStackSchedule_complete {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} {off : Nat} {v : Clif.Val}
+    (hlen : dests.length = args.length) (hv : (ArgLoc.stack off, v) ∈ locs.zip args) :
+    ∃ (i d : Nat), dests[i]? = some d ∧ locs[i]? = some (ArgLoc.stack off) ∧ args[i]? = some v ∧
+      (⟨d, tyClass v.ty, off, v.ty.bytes⟩, v) ∈ nativeStackSchedule dests locs args := by
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hv
+  obtain ⟨hl, ha⟩ := List.getElem?_zip_eq_some.mp hi
+  have hd : i < dests.length := by
+    rw [hlen]
+    exact (List.getElem?_eq_some_iff.mp ha).1
+  let d := dests[i]'hd
+  have he : dests[i]? = some d := List.getElem?_eq_getElem hd
+  refine ⟨i, d, he, hl, ha, List.mem_filterMap.mpr ⟨(d, .stack off, v), ?_, rfl⟩⟩
+  exact List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨he, hi⟩⟩
+
 /-- The stack schedule derived from ABI locations reads the source payloads
 and executes under the scalar and Q load contracts. -/
 theorem nativeStackSchedule_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
