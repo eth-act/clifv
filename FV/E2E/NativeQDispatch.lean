@@ -434,4 +434,39 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
   exact ⟨hpc, herr, hsp, hfp, hsave, fun addr ha => by rw [hmem]; exact hw.2.1 addr ha,
     hprog.trans hw.2.2, hvals⟩
 
+private theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
+    (h : Star r a c) (hne : a ≠ c) : ∃ b, Star r a b ∧ r b c := by
+  induction h with
+  | refl => exact (hne rfl).elim
+  | @step a b c hab _ ih =>
+    by_cases he : b = c
+    · cases he
+      exact ⟨a, .refl a, hab⟩
+    · obtain ⟨d, hd, hdc⟩ := ih he
+      exact ⟨d, .step hab hd, hdc⟩
+
+/-- Recover the final instruction pins and pre-return world from the
+allocated receipt trace. -/
+theorem nativeReceipt_last_return {R : RL} {Rd : BitVec 64 → Prop}
+    {start : MConf CV Arm.ArmState} {vals : List CV} {m' : Loc → CV} {w' : Arm.ArmState}
+    (run : Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
+      start (.ret vals m' w')) (hne : start ≠ .ret vals m' w') :
+    ∃ b k a its m vb pins,
+      Star (MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf)
+        start (.run ⟨b, .op k a :: its, m, w'⟩) ∧
+      R.vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+      MStep R.vc (E2E.nativeQSem R.F Rd R.ctx R.sem) ckeep R.rf
+        (.run ⟨b, .op k a :: its, m, w'⟩) (.ret vals m' w') := by
+  obtain ⟨pred, hp, hlast⟩ := native_star_last run hne
+  have hs := hlast
+  cases hlast with
+  | @op b k a its m w vb i ops outs outs' ww ctl m2 c' hb hi hop hsz hsem hl hho hcl hn =>
+    cases hn with
+    | ret he =>
+      subst i
+      change some (([] : List CV), w, Ctl.ret) = _ at hsem
+      have hew := congrArg (fun x : List CV × Arm.ArmState × Ctl => x.2.1) (Option.some.inj hsem)
+      cases hew
+      exact ⟨b, k, a, its, m, vb, _, hp, hb, hi, hs⟩
+
 end Backend.Proof
