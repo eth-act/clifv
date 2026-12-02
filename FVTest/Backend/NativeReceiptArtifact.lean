@@ -16,6 +16,14 @@ private def buildFixture (allocate : VCode → IO RFunc) (src : String) : IO FnB
   let prepared ← IO.ofExcept (prepareNativeReceipt f)
   let rf ← allocate prepared.vc
   let receipt ← IO.ofExcept (prepared.emit 0 rf)
+  let bin := receipt.bin
+  let words := bin.words.set! 0 (bin.words[0]! ^^^ 1)
+  if (receipt.checkBinary { bin with words }).isOk then
+    throw (IO.userError "native receipt accepted a modified encoded instruction")
+  if (receipt.checkBinary { bin with relocs := ⟨0, .call26, "other", 0⟩ :: bin.relocs }).isOk then
+    throw (IO.userError "native receipt accepted modified relocation metadata")
+  if (receipt.checkBinary { bin with traps := ⟨0, .heapOob⟩ :: bin.traps }).isOk then
+    throw (IO.userError "native receipt accepted modified trap metadata")
   pure receipt.bin
 
 private def runEncoded (bin : FnBin) (input : Arm.ArmState) : IO Arm.ArmState := do

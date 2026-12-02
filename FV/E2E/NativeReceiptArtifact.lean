@@ -90,6 +90,36 @@ def PreparedNativeReceipt.emit {f : Clif.Function} (r : PreparedNativeReceipt f)
     | .ok bin => pure ⟨bin, h⟩
   pure ⟨r, checked.down, a.1, a.2, hf, s.1, s.2, b.1, b.2⟩
 
+/-- Contract for replay against an externally supplied function artifact.
+The instruction list in `FnBin` is a decoded view, not input to execution. -/
+structure NativeBinaryMatch (actual checked : FnBin) : Prop where
+  name : actual.name = checked.name
+  words : actual.words = checked.words
+  relocs : actual.relocs = checked.relocs
+  traps : actual.traps = checked.traps
+
+/-- Check an artifact supplied by the production pipeline against the
+receipt's exact words and metadata, without re-encoding either one. -/
+def NativeReceiptArtifact.checkBinary {f : Clif.Function} {k : Nat} {rf : RFunc}
+    (r : NativeReceiptArtifact f k rf) (actual : FnBin) :
+    Except String (PLift (NativeBinaryMatch actual r.bin)) := do
+  let ⟨hn⟩ ← requireNative (decide (actual.name = r.bin.name)) "native SIMD artifact name differs"
+  let ⟨hw⟩ ← requireNative (decide (actual.words = r.bin.words)) "native SIMD artifact words differ"
+  let ⟨hr⟩ ← requireNative (decide (actual.relocs = r.bin.relocs)) "native SIMD artifact relocations differ"
+  let ⟨ht⟩ ← requireNative (decide (actual.traps = r.bin.traps)) "native SIMD artifact trap metadata differs"
+  pure ⟨⟨of_decide_eq_true hn, of_decide_eq_true hw, of_decide_eq_true hr, of_decide_eq_true ht⟩⟩
+
+/-- ABI installation depends on the words actually installed, not the
+encoder's list of model instructions. -/
+theorem NativeBinaryMatch.abiCall {actual checked : FnBin} (h : NativeBinaryMatch actual checked)
+    {base ra : BitVec 64} {s : Arm.ArmState} (he : AbiCall actual base ra s) :
+    AbiCall checked base ra s := by
+  refine ⟨?_, ?_, he.pc, he.err, he.lr, he.spAligned, ?_⟩
+  · simpa only [FnBin.program, h.words] using he.program
+  · intro k w hk
+    exact he.code k w (by rwa [h.words])
+  · simpa only [h.words] using he.fits
+
 /-- The checked layout index agrees with the schedule for typed runtime arguments. -/
 theorem NativeReceiptArtifact.projectedLayout {f : Clif.Function} {k : Nat} {rf : RFunc}
     (r : NativeReceiptArtifact f k rf) {F : BitVec 64 → Prop} {args : List Clif.Val}
@@ -145,7 +175,8 @@ and prepared-code premises come from the receipt, not the caller. -/
 theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf : RFunc}
     (r : NativeReceiptArtifact f k rf) {base ra : BitVec 64} {entry w₀ : Arm.ArmState}
     {X : ExtSem} {H : ArmHooks} {K : Nat} {G Y : BitVec 64 → Prop}
-    (hent : AbiCall r.bin base ra entry) (hroom : StackAvail K r.af entry)
+    {actual : FnBin} (hmatch : NativeBinaryMatch actual r.bin)
+    (hinstalled : AbiCall actual base ra entry) (hroom : StackAvail K r.af entry)
     (hG : ∀ a, G a → ¬ StackBelow (frameDrop r.af + K) (spv entry) a)
     (hYF : ∀ a, r.frameMask entry K G a → Y a)
     (hbe : BodyEntry r.af entry w₀)
@@ -181,6 +212,7 @@ theorem NativeReceiptArtifact.refines_runWith {f : Clif.Function} {k : Nat} {rf 
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
         ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin) := by
+  have hent := hmatch.abiCall hinstalled
   obtain ⟨lm, ps, hwf⟩ := r.activation_wf X H hent hroom hG
   obtain ⟨_, _, _, hk⟩ := emitFunc_ok r.emitted
   have hbody := hbe.w (r.frameMask entry K G) (A := r.vc.EntryArg)
