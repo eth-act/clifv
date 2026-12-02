@@ -11,6 +11,7 @@ import FV.Backend.Asm
 import FV.Backend.Regalloc
 import FV.E2E.NativeQABI
 import FV.E2E.NativeReceiptSim
+import FV.E2E.NativeReceiptEdge
 import FV.Front.Raw
 
 open Backend
@@ -55,6 +56,19 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "accepted a tampered memory selector trace")
   if E2E.nativeNextBoundB body sel { cast with before := { cast.before with nextVreg := sel.before.nextVreg } } then
     throw (IO.userError "accepted a freshness bound overlapping the previous result")
+  let jf ← checked ((Front.Raw.parseFunction [
+    "function %qjump(i8x16, i8x16) -> i8x16 {",
+    "block0(v0: i8x16, v1: i8x16):", "jump block1(v0)",
+    "block1(v2: i8x16):", "return v2", "}"]).mapError reprStr)
+  let jump ← checked (E2E.lowerNativeCheckedBody jf)
+  let resolve := lowerFunction.resolve jump.state.alias (jump.state.alias.size + 1)
+  unless E2E.nativeJumpB jf jump.ctx jump.vcode resolve 0 1 do
+    throw (IO.userError "rejected actual vector jump")
+  let #[fromBlock, toBlock] := jump.vcode.blocks
+    | throw (IO.userError "missing direct jump blocks")
+  let wrong := { jump.vcode with blocks := #[{ fromBlock with branchArgs := #[.vreg 1 .float] }, toBlock] }
+  if E2E.nativeJumpB jf jump.ctx wrong resolve 0 1 then
+    throw (IO.userError "accepted substituted vector jump argument")
   let f ← checked ((Front.Raw.parseFunction [
     "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",
     "block0(v0: i64, v1: i8x16, v2: i8x16, v3: i64):", "v4 = select v0, v1, v2", "return v4", "}"]).mapError reprStr)
