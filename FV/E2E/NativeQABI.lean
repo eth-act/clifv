@@ -778,4 +778,28 @@ theorem nativeStackSchedule_get_payload (rows : List (NativeStackArg × Clif.Val
       simp [upd]
     · exact ih _ hn.2 htail
 
+/-- Compute the entry stack code from types alone, before any argument values
+exist. The verifier does not need to inspect run-time values to check the prefix. -/
+def nativeStackCode (dests : List Nat) (locs : List ArgLoc) (tys : List Clif.Ty) : List MInst :=
+  (dests.zip (locs.zip tys)).filterMap fun (d, loc, ty) =>
+    match loc with
+    | .reg _ => none
+    | .stack off => some (NativeStackArg.inst ⟨d, tyClass ty, off, ty.bytes⟩)
+
+theorem nativeStackSchedule_code (dests : List Nat) (locs : List ArgLoc) (args : List Clif.Val) :
+    (nativeStackSchedule dests locs args).map (·.1.inst) =
+      nativeStackCode dests locs (args.map Clif.Val.ty) := by
+  induction dests generalizing locs args with
+  | nil => rfl
+  | cons d dests ih =>
+    cases locs with
+    | nil => rfl
+    | cons loc locs =>
+      cases args with
+      | nil => rfl
+      | cons v args =>
+        have h := ih locs args
+        cases loc <;>
+          simp [nativeStackSchedule, nativeStackCode] at h ⊢ <;> rw [h]
+
 end E2E
