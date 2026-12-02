@@ -1031,4 +1031,100 @@ theorem nativeEntryReg_held {dests : List Nat} {locs : List ArgLoc}
   rw [nativeEntryStack_preserves_pin hn hp, nativeArgsLookup hop hns hq]
   exact hv
 
+private def nativeRegisterRows (ds : List Nat) (ls : List ArgLoc) (ts : List Clif.Ty) :
+    List (Nat × RegClass × Reg) :=
+  (ds.zip (ls.zip ts)).filterMap fun (d, l, t) =>
+    match l with
+    | .reg r => some (d, tyClass t, r)
+    | .stack _ => none
+
+private theorem nativeRegisterRows_pins (ds : List Nat) (ls : List ArgLoc) (ts : List Clif.Ty) :
+    argPairsC (nativeRegisterRows ds ls ts) = nativeRegisterPins ds ls ts := by
+  unfold argPairsC nativeRegisterRows nativeRegisterPins
+  rw [List.map_filterMap]
+  congr 1
+  funext ⟨d, l, t⟩
+  cases l <;> rfl
+
+private theorem nativeRegisterRows_nodup {ds : List Nat} (ls : List ArgLoc) (ts : List Clif.Ty)
+    (hn : ds.Nodup) : ((nativeRegisterRows ds ls ts).map (·.1)).Nodup := by
+  induction ds generalizing ls ts with
+  | nil => simp [nativeRegisterRows]
+  | cons d ds ih =>
+    obtain ⟨hd, ht⟩ := List.nodup_cons.mp hn
+    cases ls with
+    | nil => simp [nativeRegisterRows]
+    | cons l ls =>
+      cases ts with
+      | nil => simp [nativeRegisterRows]
+      | cons t ts =>
+        cases l with
+        | stack _ => exact ih ls ts ht
+        | reg r =>
+          change (d :: (nativeRegisterRows ds ls ts).map (·.1)).Nodup
+          refine List.nodup_cons.mpr ⟨?_, ih ls ts ht⟩
+          intro hm
+          obtain ⟨q, hq, he⟩ := List.mem_map.mp hm
+          obtain ⟨⟨d', l, t⟩, hz, hr⟩ := List.mem_filterMap.mp hq
+          cases l with
+          | stack _ => cases hr
+          | reg _ =>
+            cases hr
+            exact hd (he ▸ (List.of_mem_zip hz).1)
+
+theorem nativeEntryReg_held_at {F : BitVec 64 → Prop} {f : Clif.Function}
+    {ctx : Ctx} {rename : Reg → Reg} {vc : VCode} {dests : List Nat} {locs : List ArgLoc}
+    {area : Nat} {args : List Clif.Val} {pins : List (Reg × Reg)} {ops : Array Operand}
+    {w : Arm.ArmState} {ρ : Nat → CV} (h : NativeQArgsAtEntry F f.sig args w)
+    (hc : nativeEntryStaticB f ctx rename vc locs area dests pins = true)
+    (hop : (MInst.args pins).operands = .ok ops)
+    {i d : Nat} {r : Reg} {v : Clif.Val}
+    (hd : dests[i]? = some d) (hloc : locs[i]? = some (.reg r))
+    (hv : args[i]? = some v) :
+    VHolds v ((nativeStackSchedule dests locs args).foldl
+      (fun file (q, _) => upd file q.dst (q.payload w))
+      (vdefUpd ops (pins.map fun p => regVal w p.2) ρ) d) := by
+  obtain ⟨hl, _, hn, _, hp, _, _, _, _, _⟩ := nativeEntryStaticB_sound hc
+  obtain ⟨ls, bytes, hl', ht, _, hval⟩ := h
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj (hl.symm.trans hl'))
+  have hz : (.reg r, v) ∈ locs.zip args :=
+    List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨hloc, hv⟩⟩
+  rw [← ht, ← nativeRegisterRows_pins] at hp
+  subst pins
+  have hrow : (d, tyClass v.ty, r) ∈ nativeRegisterRows dests locs (args.map Clif.Val.ty) := by
+    apply List.mem_filterMap.mpr
+    refine ⟨(d, .reg r, v.ty), List.mem_iff_getElem?.mpr ⟨i, ?_⟩, rfl⟩
+    exact List.getElem?_zip_eq_some.mpr ⟨hd,
+      List.getElem?_zip_eq_some.mpr ⟨hloc, by simp [hv]⟩⟩
+  exact nativeEntryReg_held hn (nativeRegisterRows_nodup _ _ hn) (nativeRegisterRows_pins _ _ _)
+    hop hrow ρ w (hval (.reg r) v hz)
+
+/-- The checked final entry register file holds every indexed source
+parameter, regardless of whether the ABI placed it in a register or on the stack. -/
+theorem nativeEntryParams_held {F : BitVec 64 → Prop} {f : Clif.Function}
+    {ctx : Ctx} {rename : Reg → Reg} {vc : VCode} {dests : List Nat} {locs : List ArgLoc}
+    {area : Nat} {args : List Clif.Val} {pins : List (Reg × Reg)} {ops : Array Operand}
+    {w : Arm.ArmState} {ρ : Nat → CV} (h : NativeQArgsAtEntry F f.sig args w)
+    (hc : nativeEntryStaticB f ctx rename vc locs area dests pins = true)
+    (hop : (MInst.args pins).operands = .ok ops)
+    {i d : Nat} {v : Clif.Val} (hd : dests[i]? = some d) (hv : args[i]? = some v) :
+    VHolds v ((nativeStackSchedule dests locs args).foldl
+      (fun file (q, _) => upd file q.dst (q.payload w))
+      (vdefUpd ops (pins.map fun p => regVal w p.2) ρ) d) := by
+  obtain ⟨hl, _, _, _, _, _, _, _, _, _⟩ := nativeEntryStaticB_sound hc
+  have hlen : locs.length = args.length := by
+    obtain ⟨ls, bytes, hl', _, hn, _⟩ := h
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj (hl.symm.trans hl'))
+    exact hn
+  have hi : i < locs.length := hlen ▸ (List.getElem?_eq_some_iff.mp hv).1
+  cases hloc : locs[i] with
+  | reg r =>
+    exact nativeEntryReg_held_at h hc hop hd ((List.getElem?_eq_getElem hi).trans (congrArg some hloc)) hv
+  | stack off =>
+    have hrow : (⟨d, tyClass v.ty, off, v.ty.bytes⟩, v) ∈ nativeStackSchedule dests locs args :=
+      List.mem_filterMap.mpr ⟨(d, .stack off, v), List.mem_iff_getElem?.mpr ⟨i,
+        List.getElem?_zip_eq_some.mpr ⟨hd,
+          List.getElem?_zip_eq_some.mpr ⟨(List.getElem?_eq_getElem hi).trans (congrArg some hloc), hv⟩⟩⟩, rfl⟩
+    exact nativeEntryStack_held h hc hrow
+
 end E2E
