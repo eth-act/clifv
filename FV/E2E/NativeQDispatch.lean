@@ -71,6 +71,25 @@ theorem nativeReceipt_step_guarded {R : RL} {Y : BitVec 64 → Prop}
     · exact hs
     · contradiction
 
+/-- When the guard accepts the frame footprint, it does not exclude any
+successful base step. The native memory wrapper still checks its own `Y`
+footprint; this equation does not establish `Ok w Y` for its reads. -/
+theorem nativeReceipt_sem_eq_of_frame {R : RL} {Rd : BitVec 64 → Prop}
+    {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop} (hOk : ∀ w, Ok w R.F) :
+    E2E.nativeQSem R.F Rd R.ctx R.sem = E2E.withQMem R.F Rd R.ctx (R.semGS Ok) := by
+  have hsem : R.semGS Ok = R.sem := by
+    funext i us w
+    unfold RL.semGS csemVGS RL.sem
+    split
+    · rfl
+    · rename_i hn
+      cases hs : csemV R.gv R.F R.ctx R.X i us w with
+      | none => rfl
+      | some r =>
+        exact False.elim (hn ⟨R.F, fun _ hf => hf, hOk w,
+          fun _ => .inl ⟨r, csemV_sub hs⟩⟩)
+  rw [hsem, E2E.nativeQSem, withQSelect_sem]
+
 /-- Preserve the complete allocated receipt trace when the read guard holds
 at each reachable instruction. Endpoints, including return values and the
 outgoing world, are unchanged. -/
