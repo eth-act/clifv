@@ -517,6 +517,91 @@ theorem foldl_argStep_gen : ∀ (L : List ((ArgLoc × Reg) × Nat)) (acc : Array
     cases st
     simp [argRegPairs, argStores, LState.emit]
 
+/-- Native outgoing stores, with the full-width Q store for 16-byte rows. -/
+def nativeArgStores (rows : List ((ArgLoc × Reg) × Nat)) : List MInst :=
+  rows.filterMap fun ((loc, r), bytes) => match loc with
+    | .reg _ => none
+    | .stack off =>
+      if bytes = 16 then some (.store .fpuStore128 r (.spOffset off) trustedFlags)
+      else some (stackArgStore r bytes (.spOffset off))
+
+/-- A generated outgoing Q store writes a 16-byte slot in the same layout
+that is checked by `slotsOk`. Register operands do not contribute slots. -/
+theorem nativeArgStores_q_slot {locs : List ArgLoc} {regs : List Reg} {bytes : List Nat}
+    {r : Reg} {off : Nat}
+    (h : .store .fpuStore128 r (.spOffset off) trustedFlags ∈ nativeArgStores ((locs.zip regs).zip bytes)) :
+    (off, 16) ∈ stackSlots locs bytes := by
+  obtain ⟨⟨⟨loc, src⟩, width⟩, hm, hstore⟩ := List.mem_filterMap.mp h
+  cases loc with
+  | reg p => cases hstore
+  | stack dst =>
+    change (if width = 16 then some (.store .fpuStore128 src (.spOffset dst) trustedFlags)
+      else some (stackArgStore src width (.spOffset dst))) = _ at hstore
+    by_cases he : width = 16
+    · subst width
+      have hoff : dst = off := by
+        simp only [ite_true, Option.some.injEq, MInst.store.injEq, AMode.spOffset.injEq,
+          and_true, true_and] at hstore
+        omega
+      subst dst
+      obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
+      obtain ⟨hlr, hw⟩ := List.getElem?_zip_eq_some.mp hi
+      have hl := (List.getElem?_zip_eq_some.mp hlr).1
+      exact List.mem_filterMap.mpr ⟨(.stack off, 16),
+        List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨hl, hw⟩⟩, rfl⟩
+    · simp only [he, ite_false, Option.some.injEq] at hstore
+      unfold stackArgStore at hstore
+      split at hstore
+      · cases hstore
+      · simp only [MInst.store.injEq] at hstore
+        have hb := hstore.1
+        unfold storeOpOfBytes at hb
+        split at hb <;> cases hb
+
+private theorem foldl_nativeArgStores : ∀ (rows : List ((ArgLoc × Reg) × Nat))
+    (acc : Array (Reg × Reg)) (st : LState),
+    rows.foldl (fun (a, s) ((loc, r), bytes) => match loc with
+      | .reg p => (a.push (r, p), s)
+      | .stack off =>
+        (a, s.emit (if true && bytes == 16 then .store .fpuStore128 r (.spOffset off) trustedFlags
+          else stackArgStore r bytes (.spOffset off)))) (acc, st) =
+      (acc ++ (argRegPairs rows).toArray, { st with emitted := st.emitted ++ (nativeArgStores rows).toArray })
+  | [], acc, st => by simp [argRegPairs, nativeArgStores]
+  | ((.reg p, r), b) :: rows, acc, st => by
+    simp only [List.foldl_cons, foldl_nativeArgStores rows]
+    simp [argRegPairs, nativeArgStores]
+  | ((.stack off, r), b) :: rows, acc, st => by
+    simp only [List.foldl_cons, foldl_nativeArgStores rows]
+    cases st
+    by_cases h : b = 16 <;> simp [argRegPairs, nativeArgStores, LState.emit, h]
+
+/-- The native generated call-argument extern emits exactly the layout's
+ordered stores and keeps only the register rows in its call operands. -/
+theorem externCtor_native_gen_call_args {ctx : Ctx} {s : Clif.Signature}
+    {rss : List (List Reg)} {st : LState} {locs : List ArgLoc} {area : Nat}
+    {regs : List Reg} {bytes : List Nat}
+    (hl : sigArgLocsWithQMem true s = .ok (locs, area))
+    (hr : rss.mapM (fun | [r] => some r | _ => none) = some regs)
+    (hb : s.params.mapM nativeQArgBytes = .ok bytes) :
+    let rows := (locs.zip regs).zip bytes
+    externCtor ctx T.gen_call_args [.op (.sig s), .regsVec rss] st true =
+      .ok (.op (.callArgs (argRegPairs rows)), { st with emitted := st.emitted ++ (nativeArgStores rows).toArray }) := by
+  change (match sigArgLocsWithQMem true s, rss.mapM (fun | [r] => some r | _ => none) with
+    | .ok (ls, _), some rs =>
+      let bs := match s.params.mapM nativeQArgBytes with | .ok b => b | _ => []
+      let r : Array (Reg × Reg) × LState := ((ls.zip rs).zip bs).foldl (init := (#[], st))
+        fun (a, q) ((loc, reg), b) => match loc with
+          | ArgLoc.reg p => (a.push (reg, p), q)
+          | ArgLoc.stack off =>
+            (a, q.emit (if true && b == 16 then .store .fpuStore128 reg (.spOffset off) trustedFlags
+              else stackArgStore reg b (.spOffset off)))
+      ExtResult.ok (V.op (.callArgs r.1.toList), r.2)
+    | .error e, _ => ExtResult.unmodeled s!"gen_call_args: {e}"
+    | _, none => ExtResult.unmodeled "gen_call_args: multi-register value") = _
+  rw [hl, hr]
+  simp only [hb, foldl_nativeArgStores]
+  simp
+
 /-- The register-passed arguments of a call's (location, argument value, byte size) triples,
 with their argument registers. -/
 def regPairsOf (T : List ((ArgLoc × Nat) × Nat)) : List (Nat × Reg) :=
@@ -540,6 +625,35 @@ theorem zip3_map (g : Nat → Reg) : ∀ (locs : List ArgLoc) (args bytes : List
   | _ :: _, [], _ => by simp
   | _ :: _, _ :: _, [] => by simp
   | l :: locs, a :: args, b :: bytes => by simp [zip3_map g locs args bytes]
+
+/-- Project the emitted native stores to the same ordered stack entries used
+by the symbolic outgoing-area proof, without dropping any stack row. -/
+theorem nativeArgStores_map (cls : Nat → RegClass) :
+    ∀ (rows : List ((ArgLoc × Nat) × Nat)),
+      nativeArgStores (rows.map fun q => ((q.1.1, Reg.vreg q.1.2 (cls q.1.2)), q.2)) =
+        nativeArgStores ((stackEnts rows).map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b))
+  | [] => rfl
+  | ((.reg p, x), b) :: rows => by
+    exact nativeArgStores_map cls rows
+  | ((.stack off, x), b) :: rows => by
+    have ih := nativeArgStores_map cls rows
+    by_cases h : b = 16 <;>
+      simpa only [List.map_cons, nativeArgStores, stackEnts, List.filterMap_cons, h,
+        ite_true, ite_false] using congrArg (List.cons
+          (if b = 16 then .store .fpuStore128 (.vreg x (cls x)) (.spOffset off) trustedFlags
+            else stackArgStore (.vreg x (cls x)) b (.spOffset off))) ih
+
+/-- The stack entries used by the native store fold have the exact offsets
+and widths checked by the ABI, when there is one value per location. -/
+theorem stackEnts_slots_of_length :
+    ∀ (locs : List ArgLoc) (args bytes : List Nat), locs.length = args.length →
+      (stackEnts ((locs.zip args).zip bytes)).map (fun e => (e.1, e.2.2)) = stackSlots locs bytes
+  | [], _, _, _ => by simp [stackEnts, stackSlots]
+  | _ :: _, [], _, h => by simp at h
+  | _ :: _, _ :: _, [], _ => by simp [stackEnts, stackSlots]
+  | loc :: locs, x :: args, b :: bytes, h => by
+    have ih := stackEnts_slots_of_length locs args bytes (by simpa using h)
+    cases loc <;> simp [stackEnts, stackSlots] at ih ⊢ <;> exact ih
 
 theorem argRegPairs_map : ∀ (T : List ((ArgLoc × Nat) × Nat)),
     argRegPairs (T.map fun q => ((q.1.1, Reg.vreg q.1.2 .int), q.2)) = retPairs (regPairsOf T)

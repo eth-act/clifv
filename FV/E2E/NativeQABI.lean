@@ -179,6 +179,295 @@ theorem qStackArg_store_keeps_disjoint (ctx : FnCtx) (env : Env)
       Arm.read_mem_bytes_of_write_mem_bytes_different (n2 := 16) hwidth (by decide) hsep]
     cases tmp <;> simpa only [x16w, Arm.read_mem_bytes_of_w] using harg.bytes
 
+/-- Ordered, nonempty stack slots fitting above SP denote disjoint machine
+ranges. The upper bound prevents address wrap before the inclusive endpoint. -/
+theorem outgoingSlots_mem_separate (sp : BitVec 64) {lo hi n m : Nat}
+    (hn : 0 < n) (hm : 0 < m) (horder : lo + n ≤ hi)
+    (hfit : sp.toNat + hi + m ≤ 2 ^ 64) :
+    Arm.mem_separate (sp + BitVec.ofNat 64 lo)
+      (sp + BitVec.ofNat 64 lo + BitVec.ofNat 64 (n - 1))
+      (sp + BitVec.ofNat 64 hi)
+      (sp + BitVec.ofNat 64 hi + BitVec.ofNat 64 (m - 1)) := by
+  have readOffset (i : Nat) (h : sp.toNat + i < 2 ^ 64) :
+      (sp + BitVec.ofNat 64 i).toNat = sp.toNat + i := by
+    have hmod := Nat.mod_eq_of_lt (show i < 2 ^ 64 by omega)
+    have hi : (BitVec.ofNat 64 i).toNat = i := by rw [BitVec.toNat_ofNat, hmod]
+    rw [BitVec.toNat_add_of_lt (by rwa [hi]), hi]
+  rw [BitVec.add_assoc, BitVec.add_assoc, ← BitVec.ofNat_add, ← BitVec.ofNat_add]
+  apply Arm.mem_separate_of_lt_or_gt_of_mem_legal_of_mem_legal
+  · left
+    rw [BitVec.lt_def, readOffset (lo + (n - 1)) (by omega), readOffset hi (by omega)]
+    omega
+  · simp only [Arm.mem_legal, decide_eq_true_eq, BitVec.le_def]
+    rw [readOffset lo (by omega), readOffset (lo + (n - 1)) (by omega)]
+    omega
+  · simp only [Arm.mem_legal, decide_eq_true_eq, BitVec.le_def]
+    rw [readOffset hi (by omega), readOffset (hi + (m - 1)) (by omega)]
+    omega
+
+/-- The layout check orders every later outgoing slot after the first one.
+A fitting outgoing area therefore supplies physical byte separation. -/
+theorem outgoingSlots_head_separate (sp : BitVec 64) {off bytes lo area : Nat}
+    {rest : List (Nat × Nat)} (hl : slotsOk ((off, bytes) :: rest) lo area = true)
+    (hfit : sp.toNat + area ≤ 2 ^ 64) (hbytes : 0 < bytes)
+    {dst width : Nat} (hm : (dst, width) ∈ rest) (hwidth : 0 < width) :
+    Arm.mem_separate (sp + BitVec.ofNat 64 off)
+      (sp + BitVec.ofNat 64 off + BitVec.ofNat 64 (bytes - 1))
+      (sp + BitVec.ofNat 64 dst)
+      (sp + BitVec.ofNat 64 dst + BitVec.ofNat 64 (width - 1)) := by
+  simp only [slotsOk, Bool.and_eq_true, decide_eq_true_eq] at hl
+  obtain ⟨horder, hend⟩ := slotsOk_bound rest (off + bytes) area hl.2 (dst, width) hm
+  exact outgoingSlots_mem_separate sp hbytes hwidth horder (by omega)
+
+/-- Preserve a prepared argument through a suffix of emitted, disjoint
+outgoing Q stores. Each edge is an execution of the existing machine form. -/
+theorem qStackArg_store_suffix_keeps (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off : Nat}
+    (harg : StackArgAt v off s)
+    (hrun : Star (fun u w : Arm.ArmState =>
+      ∃ dst d : Nat, d < 32 ∧ Arm.CheckSPAlignment u ∧
+        Arm.mem_separate (spv u + BitVec.ofNat 64 off)
+          (spv u + BitVec.ofNat 64 off + BitVec.ofNat 64 (v.ty.bytes - 1))
+          (spv u + BitVec.ofNat 64 dst) (spv u + BitVec.ofNat 64 dst + 15#64) ∧
+        execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags) u = some w) s t) :
+    StackArgAt v off t := by
+  induction hrun with
+  | refl => exact harg
+  | step hstep _ ih =>
+    obtain ⟨dst, d, hd, halign, hsep, hexec⟩ := hstep
+    have hfit := harg.fits
+    exact ih (qStackArg_store_keeps_disjoint ctx env halign hd harg (by omega) hsep hexec)
+
+/-- When the remaining Q stores come from the checked outgoing layout,
+separation for the already written head slot follows from `slotsOk`. -/
+theorem qStackArg_checked_suffix_keeps (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off lo area : Nat} {rest : List (Nat × Nat)}
+    (harg : StackArgAt v off s) (hbytes : 0 < v.ty.bytes)
+    (hl : slotsOk ((off, v.ty.bytes) :: rest) lo area = true)
+    (hrun : Star (fun u w : Arm.ArmState =>
+      ∃ dst d : Nat, (dst, 16) ∈ rest ∧ d < 32 ∧ Arm.CheckSPAlignment u ∧
+        (spv u).toNat + area ≤ 2 ^ 64 ∧
+        execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags) u = some w) s t) :
+    StackArgAt v off t := by
+  apply qStackArg_store_suffix_keeps ctx env harg
+  clear harg
+  induction hrun with
+  | refl => exact .refl _
+  | @step u w z hstep _ ih =>
+    obtain ⟨dst, d, hm, hd, ha, hf, he⟩ := hstep
+    have hs := outgoingSlots_head_separate (spv u) hl hf hbytes hm (by decide : 0 < 16)
+    refine .step ⟨dst, d, hd, ha, ?_, he⟩ ih
+    simpa only [Nat.reduceSub] using hs
+
+/-- A Q-store suffix emitted for the remaining argument rows cannot alter
+the prepared head argument. The offset membership comes from the emitted
+instruction, not a separately supplied set of write addresses. -/
+theorem qStackArg_emitted_suffix_keeps (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off lo area : Nat}
+    {locs : List ArgLoc} {regs : List Reg} {bytes : List Nat}
+    (harg : StackArgAt v off s) (hbytes : 0 < v.ty.bytes)
+    (hl : slotsOk ((off, v.ty.bytes) :: stackSlots locs bytes) lo area = true)
+    (hrun : Star (fun u w : Arm.ArmState =>
+      ∃ dst d : Nat, d < 32 ∧ Arm.CheckSPAlignment u ∧ (spv u).toNat + area ≤ 2 ^ 64 ∧
+        let i := MInst.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags
+        i ∈ nativeArgStores ((locs.zip regs).zip bytes) ∧ execMInst ctx env i u = some w) s t) :
+    StackArgAt v off t := by
+  apply qStackArg_checked_suffix_keeps ctx env harg hbytes hl
+  clear harg
+  induction hrun with
+  | refl => exact .refl _
+  | step hstep _ ih =>
+    obtain ⟨dst, d, hd, ha, hf, hm, he⟩ := hstep
+    exact .step ⟨dst, d, nativeArgStores_q_slot hm, hd, ha, hf, he⟩ ih
+
+/-- The generated stack row chooses its store width before allocation. All
+supported scalar branches and the Q branch write the low `bytes * 8` bits. -/
+theorem nativeArgStore_step {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefinesR Rd F ctx.slotBase syms base)
+    (hFP : MemRefinesFP Rd F ctx.slotBase base) {off x bytes : Nat} {cls : RegClass}
+    (hwidth : (cls = .int ∧ (bytes = 1 ∨ bytes = 2 ∨ bytes = 4 ∨ bytes = 8)) ∨
+      (cls = .float ∧ (bytes = 4 ∨ bytes = 8 ∨ bytes = 16)))
+    (v : CV) (w : Arm.ArmState) (hav : Avoids F bytes (spOf w + BitVec.ofNat 64 off)) :
+    ∃ w', (∀ i ∈ nativeArgStores [((.stack off, .vreg x cls), bytes)],
+      withQMem F Rd ctx base i [v] w = some ([], w', .next)) ∧
+      SameWorld F w'
+        (Arm.write_mem_bytes bytes (spOf w + BitVec.ofNat 64 off) (v.setWidth (bytes * 8)) w) := by
+  have ha : amodeAddr ctx.slotBase (.spOffset (off : Int)) bytes [] w =
+      some (spOf w + BitVec.ofNat 64 off) := by simp [amodeAddr]
+  rcases hwidth with ⟨rfl, hb⟩ | ⟨rfl, hb⟩
+  · have hsmall : bytes * 8 ≤ 64 := by rcases hb with rfl | rfl | rfl | rfl <;> decide
+    have hlo : (lo64 v).setWidth (bytes * 8) = v.setWidth (bytes * 8) := by
+      simp only [lo64]; rw [BitVec.setWidth_setWidth_of_le _ hsmall]
+    have hs : (storeOpOfBytes bytes).bytes = bytes := by
+      rcases hb with rfl | rfl | rfl | rfl <;> rfl
+    obtain ⟨w', hstep, hworld⟩ := hM.2.1 (storeOpOfBytes bytes) x (.spOffset (off : Int))
+      trustedFlags v [] w _ (by rcases hb with rfl | rfl | rfl | rfl <;> simp [storeOpOfBytes])
+      (by simpa only [hs] using ha) (by simpa only [hs] using hav)
+    rw [hs, hlo] at hworld
+    refine ⟨w', ?_, hworld⟩
+    rcases hb with rfl | rfl | rfl | rfl <;>
+      simp [nativeArgStores, stackArgStore, Reg.homeCls, storeOpOfBytes, withQMem] at hstep ⊢ <;> exact hstep
+  · rcases hb with rfl | rfl | rfl
+    · obtain ⟨w', hs, hw⟩ := hFP.2 .size32 x (.spOffset off) trustedFlags v [] w _ (.inl rfl) ha hav
+      refine ⟨w', ?_, hw⟩
+      simpa [nativeArgStores, stackArgStore, Reg.homeCls, withQMem] using hs
+    · obtain ⟨w', hs, hw⟩ := hFP.2 .size64 x (.spOffset off) trustedFlags v [] w _ (.inr rfl) ha hav
+      refine ⟨w', ?_, hw⟩
+      simpa [nativeArgStores, stackArgStore, Reg.homeCls, withQMem] using hs
+    · obtain ⟨w', hs, hw⟩ := withQMem_store F Rd ctx base x (.spOffset off) trustedFlags v [] w _ ha hav
+      refine ⟨w', ?_, by simpa only [BitVec.setWidth_eq] using hw⟩
+      simpa [nativeArgStores] using hs
+
+/-- Execute an emitted mixed-width stack row before the remaining fragment.
+Only memory changes: the virtual register environment is passed through. -/
+theorem seqRun_nativeArgStore_cons {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefinesR Rd F ctx.slotBase syms base)
+    (hFP : MemRefinesFP Rd F ctx.slotBase base) {off x bytes : Nat} {cls : RegClass}
+    (hwidth : (cls = .int ∧ (bytes = 1 ∨ bytes = 2 ∨ bytes = 4 ∨ bytes = 8)) ∨
+      (cls = .float ∧ (bytes = 4 ∨ bytes = 8 ∨ bytes = 16)))
+    (ρ : Nat → CV) (w : Arm.ArmState) (rest : List MInst)
+    (hav : Avoids F bytes (spOf w + BitVec.ofNat 64 off)) :
+    ∃ w', SameWorld F w' (Arm.write_mem_bytes bytes (spOf w + BitVec.ofNat 64 off)
+        ((ρ x).setWidth (bytes * 8)) w) ∧
+      seqRun (withQMem F Rd ctx base)
+        (nativeArgStores [((.stack off, .vreg x cls), bytes)] ++ rest) ρ w =
+      (seqRun (withQMem F Rd ctx base) rest ρ w').map SeqEnd.succ := by
+  let i := if bytes = 16 then
+      MInst.store .fpuStore128 (.vreg x cls) (.spOffset off) trustedFlags
+    else stackArgStore (.vreg x cls) bytes (.spOffset off)
+  have hi : nativeArgStores [((.stack off, .vreg x cls), bytes)] = [i] := by
+    by_cases h : bytes = 16 <;> simp [nativeArgStores, i, h]
+  obtain ⟨w', hs, hw⟩ := nativeArgStore_step hM hFP (x := x) hwidth (ρ x) w hav
+  have hstep := hs i (by simp [hi])
+  have hop : i.operands = .ok #[(⟨x, cls, .use, .early, .reg⟩ : Operand)] := by
+    by_cases h : bytes = 16
+    · simp only [i, h, ite_true]; rfl
+    · simp only [i, h, ite_false, stackArgStore]
+      cases cls <;> rfl
+  have huse : vuses #[(⟨x, cls, .use, .early, .reg⟩ : Operand)] ρ = [ρ x] := rfl
+  refine ⟨w', hw, ?_⟩
+  simp only [hi, List.cons_append, List.nil_append, seqRun, hop, huse, hstep]
+  simp [Operand.isDef, vdefUpd, writeV]
+
+/-- Execute the ordered outgoing stack rows, writing every argument's exact
+payload and retaining the caller's non-outgoing memory relation. -/
+theorem nativeArgStores_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR) (cls : Nat → RegClass) (ρ : Nat → CV) :
+    ∀ (rows : List (Nat × Nat × Nat)) (lo : Nat) (sl : List (Clif.SlotId × Nat))
+      (cm : Clif.Mem) (w : Arm.ArmState),
+      slotsOk (rows.map fun e => (e.1, e.2.2)) lo area = true →
+      (∀ e ∈ rows, (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+        (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16))) →
+      MR sl cm w →
+      ∃ w', seqRun (withQMem F Rd ctx base)
+          (nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b))) ρ w =
+          some (.fall ρ w') ∧ MR sl cm w' ∧ spOf w' = spOf w ∧
+        (∀ e ∈ rows, Arm.read_mem_bytes e.2.2 (spOf w + BitVec.ofNat 64 e.1) w' =
+          (ρ e.2.1).setWidth (e.2.2 * 8)) ∧
+        (∀ k, k < lo → k < area →
+          w'.mem (spOf w + BitVec.ofNat 64 k) = w.mem (spOf w + BitVec.ofNat 64 k))
+  | [], _, _, _, w, _, _, hmem => ⟨w, rfl, hmem, rfl, by simp, fun _ _ _ => rfl⟩
+  | (off, x, b) :: rows, lo, sl, cm, w, hl, hw, hmem => by
+    simp only [List.map_cons, slotsOk, Bool.and_eq_true, decide_eq_true_eq] at hl
+    obtain ⟨⟨hlo, hend⟩, htail⟩ := hl
+    have hform := hw (off, x, b) List.mem_cons_self
+    change (cls x = .int ∧ (b = 1 ∨ b = 2 ∨ b = 4 ∨ b = 8)) ∨
+      (cls x = .float ∧ (b = 4 ∨ b = 8 ∨ b = 16)) at hform
+    have hpos : 0 < b := by
+      rcases hform with ⟨_, h | h | h | h⟩ | ⟨_, h | h | h⟩ <;> omega
+    obtain ⟨h64, hav, hW⟩ := hOut sl cm w hmem
+    have havoid : Avoids F b (spOf w + BitVec.ofNat 64 off) := fun k hk => by
+      rw [add_ofNat_add]
+      exact hav (off + k) (by omega)
+    let tail := nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b))
+    obtain ⟨w1, hw1, hstep⟩ := seqRun_nativeArgStore_cons hM hFP (x := x) hform ρ w tail havoid
+    have hmem1 : MR sl cm w1 := hMR _ _ _ _ (SameWorld.nf hw1) (hW off b _ hend)
+    have hsp1 : spOf w1 = spOf w := by
+      simp only [spOf]
+      rw [hw1.1 (.GPR 31#5) (by simp [Masked]), Arm.r_of_write_mem_bytes]
+    obtain ⟨w', hrun, hmem', hsp', hreads, hbelow⟩ :=
+      nativeArgStores_run hM hFP hMR hOut cls ρ rows (off + b) sl cm w1 htail
+        (fun e he => hw e (List.mem_cons_of_mem _ he)) hmem1
+    rw [hsp1] at hreads hbelow
+    have hw1m : ∀ k, k < area → w1.mem (spOf w + BitVec.ofNat 64 k) =
+        (Arm.write_mem_bytes b (spOf w + BitVec.ofNat 64 off) ((ρ x).setWidth (b * 8)) w).mem
+          (spOf w + BitVec.ofNat 64 k) := fun k hk => hw1.2.1 _ (hav k hk)
+    refine ⟨w', ?_, hmem', hsp'.trans hsp1, ?_, ?_⟩
+    · have hsplit : nativeArgStores (((.stack off, .vreg x (cls x)), b) ::
+          rows.map (fun (o, y, n) => ((.stack o, .vreg y (cls y)), n))) =
+          nativeArgStores [((.stack off, .vreg x (cls x)), b)] ++ tail := by
+        unfold tail nativeArgStores
+        rw [← List.filterMap_append]
+        rfl
+      simp only [List.map_cons]
+      rw [hsplit, hstep, show seqRun (withQMem F Rd ctx base) tail ρ w1 = _ from hrun]
+      rfl
+    · intro e he
+      rcases List.mem_cons.mp he with rfl | he
+      · show Arm.read_mem_bytes b (spOf w + BitVec.ofNat 64 off) w' = (ρ x).setWidth (b * 8)
+        rw [← Arm.read_mem_bytes_of_write_mem_bytes_same (n := b) (addr := spOf w + BitVec.ofNat 64 off)
+          (v := (ρ x).setWidth (b * 8)) (s := w) (by omega)]
+        apply read_mem_bytes_congr
+        intro k hk
+        rw [add_ofNat_add, hbelow (off + k) (by omega) (by omega), hw1m (off + k) (by omega)]
+      · exact hreads e he
+    · intro k hk hka
+      rw [hbelow k (by omega) hka, hw1m k hka]
+      apply writeBytes_mem_ne
+      intro j hj he
+      rw [add_ofNat_add] at he
+      exact add_ofNat_ne (k := k) (k' := off + j) (by omega) (by omega) (by omega) he
+
+/-- Run exactly the stores selected by the native call-argument constructor,
+using its checked layout rather than a separately chosen store schedule. -/
+theorem nativeArgStores_run_layout {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR) (cls : Nat → RegClass) (ρ : Nat → CV)
+    (locs : List ArgLoc) (args bytes : List Nat) (hlen : locs.length = args.length)
+    (hl : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hform : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    {sl : List (Clif.SlotId × Nat)} {cm : Clif.Mem} {w : Arm.ArmState} (hm : MR sl cm w) :
+    ∃ w', seqRun (withQMem F Rd ctx base)
+        (nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes)) ρ w =
+        some (.fall ρ w') ∧ MR sl cm w' ∧ spOf w' = spOf w ∧
+      ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+        Arm.read_mem_bytes e.2.2 (spOf w + BitVec.ofNat 64 e.1) w' =
+          (ρ e.2.1).setWidth (e.2.2 * 8) := by
+  obtain ⟨w', hr, hm', hs, hbytes, _⟩ :=
+    nativeArgStores_run hM hFP hMR hOut cls ρ (stackEnts ((locs.zip args).zip bytes))
+      0 sl cm w (by rwa [stackEnts_slots_of_length _ _ _ hlen]) hform hm
+  refine ⟨w', ?_, hm', hs, hbytes⟩
+  rw [zip3_map, nativeArgStores_map]
+  exact hr
+
+/-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
+does not define a register, and passes the updated world to the rest of the
+call fragment. -/
+theorem seqRun_nativeQArgStore_cons {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (off x : Nat) (ρ : Nat → CV) (w : Arm.ArmState) (rest : List MInst)
+    (hav : Avoids F 16 (spOf w + BitVec.ofNat 64 off)) :
+    ∃ w', SameWorld F w' (Arm.write_mem_bytes 16 (spOf w + BitVec.ofNat 64 off) (ρ x) w) ∧
+      seqRun (withQMem F Rd ctx base)
+        (nativeArgStores [((.stack off, .vreg x .float), 16)] ++ rest) ρ w =
+      (seqRun (withQMem F Rd ctx base) rest ρ w').map SeqEnd.succ := by
+  let i := MInst.store .fpuStore128 (.vreg x .float) (.spOffset off) trustedFlags
+  have ha : amodeAddr ctx.slotBase (.spOffset (off : Int)) 16 [] w =
+      some (spOf w + BitVec.ofNat 64 off) := by simp [amodeAddr]
+  obtain ⟨w', hs, hw⟩ := withQMem_store F Rd ctx base x (.spOffset off)
+    trustedFlags (ρ x) [] w _ ha hav
+  have hop : i.operands = .ok #[(⟨x, .float, .use, .early, .reg⟩ : Operand)] := rfl
+  have huse : vuses #[(⟨x, .float, .use, .early, .reg⟩ : Operand)] ρ = [ρ x] := rfl
+  refine ⟨w', hw, ?_⟩
+  change seqRun (withQMem F Rd ctx base) (i :: rest) ρ w = _
+  change withQMem F Rd ctx base i [ρ x] w = some ([], w', .next) at hs
+  simp only [seqRun, hop, huse, hs]
+  simp [Operand.isDef, vdefUpd, writeV]
+
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
 theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
@@ -274,6 +563,49 @@ theorem nativeQArgsIn_of_call_rows {sig : Clif.Signature} {args : List Clif.Val}
     · simp only [List.getElem?_map, hi, Option.map_some]
     · simp only [List.getElem?_map, hi, Option.map_some]
   | stack off => exact hstack off v hm
+
+/-- Interpret the symbolic outgoing store image as the callee's ABI input.
+The argument IDs, byte widths and source values must agree at the same
+indices; the checked layout supplies each slot's bounds. -/
+theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif.Val}
+    {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat} {ids bytes : List Nat} {ρ : Nat → CV}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hlen : locs.length = args.length) (hids : ids.length = args.length)
+    (hbytes : bytes = args.map (fun v => v.ty.bytes))
+    (hplace : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hfit : (spv s).toNat + area ≤ 2 ^ 64)
+    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
+    (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
+      VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
+    (hcode : ∀ off v, (.stack off, v) ∈ locs.zip args →
+      ∀ k < v.ty.bytes, ¬ CodeAddr s (spv s + BitVec.ofNat 64 (off + k)))
+    (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
+      Arm.read_mem_bytes e.2.2 (spv s + BitVec.ofNat 64 e.1) s =
+        (ρ e.2.1).setWidth (e.2.2 * 8)) :
+    NativeQArgsIn sig args s := by
+  apply nativeQArgsIn_of_call_rows hl ht hlen huses
+  intro off v hm
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
+  obtain ⟨hlo, hv⟩ := List.getElem?_zip_eq_some.mp hi
+  have hid : i < ids.length := by rw [hids]; exact (List.getElem?_eq_some_iff.mp hv).1
+  let x := ids[i]'hid
+  have hx : ids[i]? = some x := List.getElem?_eq_getElem hid
+  have hb : bytes[i]? = some v.ty.bytes := by rw [hbytes, List.getElem?_map, hv]; rfl
+  have hrow : (off, x, v.ty.bytes) ∈ stackEnts ((locs.zip ids).zip bytes) :=
+    List.mem_filterMap.mpr ⟨((.stack off, x), v.ty.bytes),
+      List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr
+        ⟨List.getElem?_zip_eq_some.mpr ⟨hlo, hx⟩, hb⟩⟩, rfl⟩
+  have hslot : (off, v.ty.bytes) ∈ stackSlots locs bytes :=
+    List.mem_filterMap.mpr ⟨(.stack off, v.ty.bytes),
+      List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨hlo, hb⟩⟩, rfl⟩
+  have hend := (slotsOk_bound _ _ _ hplace _ hslot).2
+  obtain ⟨hval, hwidth⟩ := hvals i x v hx hv
+  refine ⟨by omega, hcode off v hm, ?_⟩
+  rw [hreads _ hrow, BitVec.setWidth_setWidth_of_le _ hwidth]
+  exact hval
 
 /-- The entry-state effect of a direct or indirect call preserves every argument
 in a checked native signature, including full V registers and all stack bytes. -/
