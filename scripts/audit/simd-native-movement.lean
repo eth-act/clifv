@@ -38,3 +38,7 @@ import FV.Backend.Proof.NativeQContext
 #print axioms Backend.Proof.nativeQEntryCheck_steps
 #print axioms E2E.withQMem_memRefines
 #print axioms E2E.withQMem_memRefinesFP
+#print axioms E2E.nativeEntrySchedule_steps
+#print axioms E2E.qMemRun_steps
+#print axioms E2E.qMemFragment_trap
+#print axioms E2E.nativeQSem_refines

@@ -649,9 +649,8 @@ theorem qMemRootInst_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtS
 
 /-- A checked context and the actual generated selector receipt supply
 the source-to-VCode contract for a native vector load or store. -/
-theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
-    {syms : String → Option Nat} {exts : List Clif.ExtFunc} {sigs : List Clif.Signature}
-    {sp0 : BitVec 64} {Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop}
+theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hb : Refines F base)
     {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {lctx : Ctx}
     (hMR : MRStable F MR) (hctx : nativeQCtxCheck f lctx = true)
     (hMRo : MemRelOk F ctx.slotBase syms f MR)
@@ -661,10 +660,8 @@ theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
     (hvb : ValsBelow lctx st) (hc : qMemTraceB lctx inst tr = true)
     (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr)) :
     ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
-      LowerInstOkR Rd (withQMem F Rd ctx (csemGF F ctx X Rd syms exts sigs sp0 Pc))
+      LowerInstOkR Rd (withQMem F Rd ctx base)
         MR env cp lctx inst info.results st rss st' ms := by
-  let base := csemGF F ctx X Rd syms exts sigs sp0 Pc
-  have hb : Refines F base := refines_csemGF
   obtain ⟨hL, hS⟩ := withQMem_refines F Rd ctx base
   exact qMemRun_ok (withQMem_refines_base hb) hMR hL hS (nativeQCtxCheck_sound hctx)
     hMRo hi hic hvb hc hrun
@@ -724,9 +721,8 @@ theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
   · simpa using hbody
 
 /-- Compose a checked selector run with execution at its certified block offset. -/
-theorem qMemRun_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
-    {syms : String → Option Nat} {exts : List Clif.ExtFunc} {sigs : List Clif.Signature}
-    {sp0 : BitVec 64} {Pc : String → Clif.Signature → List Clif.Val → Clif.Mem → Prop}
+theorem qMemRun_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hb : Refines F base)
     {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program} {f : Clif.Function} {lctx : Ctx}
     (hMR : MRStable F MR) (hctx : nativeQCtxCheck f lctx = true)
     (hMRo : MemRelOk F ctx.slotBase syms f MR)
@@ -742,14 +738,13 @@ theorem qMemRun_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
     (hm : MR fr.slots cm w) (hr : InitIn Rd cm)
     {vals : List Clif.Val} {cm' : Clif.Mem}
     (hs : instOutcome env cp fr cm inst = .ok (vals, cm')) :
-    let isem := withQMem F Rd ctx (csemGF F ctx X Rd syms exts sigs sp0 Pc)
+    let isem := withQMem F Rd ctx base
     ∃ rss ρ' w', out = .regsVec rss ∧
       Star (VStep vc isem) (.run ⟨b, k, ρ, w⟩)
         (.run ⟨b, k + st'.emitted.size, ρ', w'⟩) ∧
       (info.results = [] ∨ ResultsHeld st.nextVreg fr rss vals ρ') ∧ MR fr.slots cm' w' := by
-  obtain ⟨ms, rss, hemit, hout, hinst⟩ := qMemRun_guarded
-    (Rd := Rd) (X := X) (exts := exts) (sigs := sigs) (sp0 := sp0) (Pc := Pc)
-    hMR hctx hMRo hi hic hvb hc hrun
+  obtain ⟨ms, rss, hemit, hout, hinst⟩ :=
+    qMemRun_guarded (Rd := Rd) hb hMR hctx hMRo hi hic hvb hc hrun
   obtain ⟨ρ', w', hsteps, hres, hmem⟩ :=
     qMemFragment_steps hinst hemit hempty hblock hcheck hf hv hd hm hr hs
   exact ⟨rss, ρ', w', hout, by simpa [hemit, hempty] using hsteps, hres, hmem⟩
