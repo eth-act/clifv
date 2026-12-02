@@ -1,4 +1,5 @@
 import FV.Backend.Proof.RegallocCSem
+import FV.Backend.Proof.EncodeStep
 
 namespace Backend.Proof
 
@@ -181,5 +182,228 @@ theorem os_qSelect (F : BitVec 64 → Prop) (env : Env) (d n m : Nat) (c : Cond)
       simp [t, regVal, Arm.r_of_w_different, hneq]
   · intro r hr
     simp [MInst.clobbers] at hr
+
+/-- Execute the select diamond by fetching and decoding its four laid-out
+words. The taken arm uses two machine steps; the other uses three. -/
+theorem execQSelect_fetch (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (herr : Arm.r .ERR s = .None)
+    (words : BitVec 32 × BitVec 32 × BitVec 32 × BitVec 32)
+    (ha : Arm.fetch_inst (Arm.read_pc s) s = some words.1)
+    (hb : Arm.fetch_inst (Arm.read_pc s + 4) s = some words.2.1)
+    (hc : Arm.fetch_inst (Arm.read_pc s + 8) s = some words.2.2.1)
+    (he : Arm.fetch_inst (Arm.read_pc s + 12) s = some words.2.2.2)
+    (hda : ((Insn.bcondRel cond 12).toArmInst env).toOption = Arm.decode_raw_inst words.1)
+    (hdb : ((Insn.fpuMove128 (.v d) (.v m)).toArmInst {env with pc := env.pc + 4}).toOption =
+      Arm.decode_raw_inst words.2.1)
+    (hdc : ((Insn.b .skip).toArmInst {env with pc := env.pc + 8}).toOption =
+      Arm.decode_raw_inst words.2.2.1)
+    (hde : ((Insn.fpuMove128 (.v d) (.v n)).toArmInst {env with pc := env.pc + 12}).toOption =
+      Arm.decode_raw_inst words.2.2.2) :
+    execQSelect env d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have da := (congrArg Except.toOption (qbranch_encoded env cond)).symm.trans hda
+  have db := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 4} d m hd hm)).symm.trans hdb
+  have dc := (congrArg Except.toOption (qskip_encoded {env with pc := env.pc + 8})).symm.trans hdc
+  have de := (congrArg Except.toOption (qmov_encoded {env with pc := env.pc + 12} d n hd hn)).symm.trans hde
+  have first := Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst s _ _ _ herr rfl ha da.symm
+  have stepPC {pc : BitVec 64} {word : BitVec 32} {inst : Arm.ArmInst}
+      (hf : Arm.fetch_inst pc s = some word) (hi : Arm.decode_raw_inst word = some inst) :
+      Arm.stepi (Arm.w .PC pc s) = Arm.exec_inst inst (Arm.w .PC pc s) :=
+    Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ pc word inst
+      (by simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC)] using herr)
+      (by simp only [Arm.r_of_w_same])
+      (by rwa [Arm.fetch_inst_of_w]) hi
+  rw [execQSelect_ok env d n m hd hn hm]
+  by_cases ht : Arm.ConditionHolds cond.bits s
+  · simp only [ht, ite_true, Arm.run, first, qbranch_step]
+    rw [stepPC he de.symm, qmov_step]
+    simp [Arm.read_pc, Arm.r_of_w_same, Arm.r_of_w_different, BitVec.add_assoc,
+      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+  · simp only [ht, Bool.false_eq_true, ite_false, Arm.run, first, qbranch_step]
+    rw [stepPC hb db.symm, qmov_step]
+    simp only [Arm.read_pc, Arm.r_of_w_same, BitVec.add_assoc,
+      Arm.r_of_w_different (by simp : Arm.StateField.SFP (rnum m) ≠ .PC),
+      show (4 + 4 : BitVec 64) = 8 by decide,
+      Arm.w_of_w_commute (fld1 := .SFP (rnum d)) (fld2 := .PC) (by simp), Arm.w_of_w_shadow]
+    have hlast : Arm.stepi (Arm.w .PC (Arm.read_pc s + 8)
+          (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)) =
+        Arm.exec_inst qskip (Arm.w .PC (Arm.read_pc s + 8)
+          (Arm.w (.SFP (rnum d)) (Arm.r (.SFP (rnum m)) s) s)) :=
+      Arm.stepi_eq_of_fetch_inst_of_decode_raw_inst _ (Arm.read_pc s + 8) _ _
+        (by simpa only [Arm.r_of_w_different (by decide : Arm.StateField.ERR ≠ .PC),
+          Arm.r_of_w_different (by simp : Arm.StateField.ERR ≠ .SFP (rnum d))] using herr)
+        (by simp only [Arm.r_of_w_same])
+        (by rwa [Arm.fetch_inst_of_w, Arm.fetch_inst_of_w]) dc.symm
+    unfold Arm.read_pc at hlast
+    rw [hlast, qskip_step]
+    simp [Arm.read_pc, Arm.r_of_w_same, Arm.w_of_w_shadow, BitVec.add_assoc]
+
+/-- Encoder-produced words suffice for the fetched select proof. -/
+theorem execQSelect_encoded_run (env : Env) (s : Arm.ArmState) (d n m : Nat) (cond : Cond)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31) (herr : Arm.r .ERR s = .None)
+    {a b c e : BitVec 32}
+    (ha : (Insn.bcondRel cond 12).encode env = .ok a)
+    (hb : (Insn.fpuMove128 (.v d) (.v m)).encode {env with pc := env.pc + 4} = .ok b)
+    (hc : (Insn.b .skip).encode {env with pc := env.pc + 8} = .ok c)
+    (he : (Insn.fpuMove128 (.v d) (.v n)).encode {env with pc := env.pc + 12} = .ok e)
+    (fa : Arm.fetch_inst (Arm.read_pc s) s = some a)
+    (fb : Arm.fetch_inst (Arm.read_pc s + 4) s = some b)
+    (fc : Arm.fetch_inst (Arm.read_pc s + 8) s = some c)
+    (fe : Arm.fetch_inst (Arm.read_pc s + 12) s = some e) :
+    execQSelect env d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have decode {i : Insn} {env : Env} {word : BitVec 32} (h : i.encode env = .ok word) :
+      (i.toArmInst env).toOption = Arm.decode_raw_inst word := by
+    obtain ⟨a, hi, hd⟩ := Insn.decode_encode h
+    rw [hi, hd]
+    rfl
+  exact execQSelect_fetch env s d n m cond hd hn hm herr (a, b, c, e)
+    fa fb fc fe (decode ha) (decode hb) (decode hc) (decode he)
+
+/-- Run the native select from the actual laid-out function image. The
+line slice fixes the ordering and offsets of all four instructions. -/
+theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
+    {base : BitVec 64} {s : Arm.ArmState} {j k d n m : Nat} {cond : Cond}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (4 * k)) (herr : Arm.r .ERR s = .None)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31)
+    (ha : fa.lines.toList[j]? = some (.ins (.bcondRel cond 12)))
+    (hb : fa.lines.toList[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))))
+    (hc : fa.lines.toList[j + 2]? = some (.ins (.b .skip)))
+    (he : fa.lines.toList[j + 3]? = some (.ins (.fpuMove128 (.v d) (.v n))))
+    (oa : lineOffset fa.lines.toList j = 4 * k)
+    (ob : lineOffset fa.lines.toList (j + 1) = 4 * (k + 1))
+    (oc : lineOffset fa.lines.toList (j + 2) = 4 * (k + 2))
+    (oe : lineOffset fa.lines.toList (j + 3) = 4 * (k + 3)) :
+    execQSelect ⟨4 * k, (labels[·]?)⟩ d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have word {idx off : Nat} {i : Insn}
+      (hi : fa.lines.toList[idx]? = some (.ins i))
+      (ho : lineOffset fa.lines.toList idx = 4 * off) :
+      ∃ w, i.encode ⟨4 * off, (labels[·]?)⟩ = .ok w ∧
+        Arm.fetch_inst (base + BitVec.ofNat 64 (4 * off)) s = some w := by
+    obtain ⟨_, w, hw, hbin⟩ := FnAsm.layout_word h hl hi rfl
+    rw [ho] at hw hbin
+    have hk : 4 * off / 4 = off := by omega
+    rw [hk] at hbin
+    refine ⟨w, hw, ?_⟩
+    rw [Arm.fetch_inst_from_program, hprog]
+    exact FnBin.program_find hsz hbin
+  obtain ⟨a, ea, fa'⟩ := word ha oa
+  obtain ⟨b, eb, fb'⟩ := word hb ob
+  obtain ⟨c, ec, fc'⟩ := word hc oc
+  obtain ⟨e, ee, fe'⟩ := word he oe
+  refine execQSelect_encoded_run _ s d n m cond hd hn hm herr (b := b) (c := c) (e := e)
+    ea ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  · simpa only [Nat.mul_add, Nat.mul_one] using eb
+  · simpa only [Nat.mul_add] using ec
+  · simpa only [Nat.mul_add] using ee
+  · simpa only [hpc] using fa'
+  · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
+      show BitVec.ofNat 64 (4 * 1) = 4 by decide] using fb'
+  · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
+      show BitVec.ofNat 64 (4 * 2) = 8 by decide] using fc'
+  · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
+      show BitVec.ofNat 64 (4 * 3) = 12 by decide] using fe'
+
+private theorem select_lineOffset_next {L : List Line} {j : Nat} {i : Insn}
+    (h : L[j]? = some (.ins i)) : lineOffset L (j + 1) = lineOffset L j + 4 := by
+  induction L generalizing j with
+  | nil => simp at h
+  | cons ln L ih =>
+    cases j with
+    | zero =>
+      have he : ln = .ins i := by simpa using h
+      subst ln
+      simp [Line.size]
+    | succ j =>
+      have ht : L[j]? = some (.ins i) := by simpa using h
+      simp only [lineOffset_cons_succ, ih ht]
+      omega
+
+/-- A slice recorded by the allocated emitter is enough to locate the
+select's instructions: their offsets are derived from the emitted lines. -/
+theorem execQSelect_emitted_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
+    {base : BitVec 64} {s : Arm.ArmState} {j d n m : Nat} {cond : Cond}
+    {ctx : FnCtx} {ps ps' : PState} {lines suffix : List Line}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
+    (herr : Arm.r .ERR s = .None) (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31)
+    (hemit : (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines ctx ps = .ok (lines, ps'))
+    (hslice : fa.lines.toList.drop j = lines ++ suffix) :
+    execQSelect ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩ d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  obtain ⟨_, _, _, _, he, _⟩ := nativeQSelect_encoded ⟨0, (labels[·]?)⟩ ctx ps d n m hd hn hm cond
+  rw [hemit] at he
+  obtain ⟨hls, _⟩ := Prod.mk.inj (Except.ok.inj he)
+  rw [hls] at hslice
+  have ha : fa.lines.toList[j]? = some (.ins (.bcondRel cond 12)) := by
+    have hs := congrArg (·[0]?) hslice
+    simpa [List.getElem?_drop] using hs
+  have hb : fa.lines.toList[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))) := by
+    have hs := congrArg (·[1]?) hslice
+    simpa [List.getElem?_drop] using hs
+  have hc : fa.lines.toList[j + 2]? = some (.ins (.b .skip)) := by
+    have hs := congrArg (·[2]?) hslice
+    simpa [List.getElem?_drop] using hs
+  have he : fa.lines.toList[j + 3]? = some (.ins (.fpuMove128 (.v d) (.v n))) := by
+    have hs := congrArg (·[3]?) hslice
+    simpa [List.getElem?_drop] using hs
+  obtain ⟨hm4, _⟩ := FnAsm.layout_word h hl ha rfl
+  let k := lineOffset fa.lines.toList j / 4
+  have oa : lineOffset fa.lines.toList j = 4 * k := by dsimp [k]; omega
+  have oa' := select_lineOffset_next ha
+  have ob : lineOffset fa.lines.toList (j + 2) = lineOffset fa.lines.toList (j + 1) + 4 :=
+    select_lineOffset_next hb
+  have oc : lineOffset fa.lines.toList (j + 3) = lineOffset fa.lines.toList (j + 2) + 4 :=
+    select_lineOffset_next hc
+  rw [oa]
+  exact execQSelect_layout_run h hl hsz hprog (by simpa only [oa] using hpc) herr hd hn hm
+    ha hb hc he oa
+    (by omega) (by omega) (by omega)
+
+/-- The laid-out slice realizes a checked allocation of the virtual select,
+including word-for-word output, world, and frame preservation. -/
+theorem os_qSelect_emitted {F : BitVec 64 → Prop} {fa : FnAsm} {bin : FnBin}
+    {labels : Std.HashMap Lbl Nat} {base : BitVec 64} {j d n m : Nat} {cond : Cond}
+    {c : CheckCtx} {wh : String} {ops : Array Operand} {regs : Array Reg} {i' : MInst}
+    {s w w' : Arm.ArmState} {outs : List CV} {ctx : FnCtx} {ps ps' : PState} {lines suffix : List Line}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
+    (herr : Arm.r .ERR s = .None) (halign : Arm.CheckSPAlignment s)
+    (hemit : i'.lines ctx ps = .ok (lines, ps')) (hslice : fa.lines.toList.drop j = lines ++ suffix)
+    (hops : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).operands = .ok ops)
+    (hst : c.checkStatic wh ops (regs.map .reg) [] = .ok ())
+    (hasg : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).assign regs = .ok i')
+    (hw : SameWorld F s w)
+    (hsem : qSelectSem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond)
+      (useVals ops regs s) w = some (outs, w', .next)) :
+    let t := Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s
+    SameWorld F t w' ∧ FrameKeep F s t ∧
+      (∀ p ∈ defRegs ops regs outs, regVal t p.1.2 = p.2) ∧
+      (∀ r, r.allocatable = true → (∀ p ∈ (ops.zip regs).toList, p.1.isDef = true → p.2 ≠ r) →
+        regVal t r = regVal s r) := by
+  let env : Env := ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩
+  obtain ⟨t, ht, htW, htF, htD, htR, _⟩ :=
+    os_qSelect F env d n m cond c wh ops regs i' s w outs w' hops hst hasg hw halign herr hsem
+  have hops' : ops = #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .float, .use, .early, .reg⟩,
+      ⟨m, .float, .use, .early, .reg⟩] := Except.ok.inj hops.symm
+  subst ops
+  have ha := allocOk_of_checkStatic hst
+  obtain ⟨rd, rn, rm, rfl⟩ := regs3 ha.size
+  have hf := ha.fits
+  simp [RegFits] at hf
+  obtain ⟨⟨D, rfl, hD⟩, ⟨N, rfl, hN⟩, ⟨M, rfl, hM⟩⟩ := hf
+  have hassign : i' = .vecCSel (.v D) (.v N) (.v M) cond := (Except.ok.inj hasg).symm
+  subst i'
+  have he := execQSelect_emitted_run h hl hsz hprog hpc herr (by omega : D ≤ 31)
+    (by omega : N ≤ 31) (by omega : M ≤ 31) hemit hslice
+  change execQSelect ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩ D N M cond s = some t at ht
+  rw [he] at ht
+  cases Option.some.inj ht
+  exact ⟨htW, htF, htD, fun r hr hnd => htR r hr hnd (by simp [MInst.clobbers])⟩
 
 end Backend.Proof
