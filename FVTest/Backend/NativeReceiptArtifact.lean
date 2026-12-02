@@ -11,9 +11,8 @@ private def runUntil (pc : BitVec 64) : Nat → Arm.ArmState → Arm.ArmState
 private def vectorReturn : Except String Unit := do
   let p ← Clif.parse "function %pick_second(i8x16, i8x16) -> i8x16 {\nblock0(v0: i8x16, v1: i8x16):\n    return v1\n}\n"
   let some f := p.funcs.head? | throw "missing witness function"
-  let body ← lowerNativeCheckedBody f
-  let vc ← prepareChecked body.vcode
-  let receipt ← checkNativeReceiptArtifact f 0 (spillAlloc vc)
+  let prepared ← prepareNativeReceipt f
+  let receipt ← prepared.emit 0 (spillAlloc prepared.vc)
   let ra : BitVec 64 := 0x10000
   let sp : BitVec 64 := 0x20000
   let first : BitVec 128 := 0xFFEEDDCCBBAA99887766554433221100
