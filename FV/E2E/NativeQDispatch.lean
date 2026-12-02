@@ -1,6 +1,7 @@
 import FV.E2E.NativeQCover
 import FV.E2E.RegLevelValueGS
 import FV.E2E.GuardedQSelect
+import FV.E2E.RegLevelLeafKeep
 
 namespace Backend.Proof
 
@@ -382,5 +383,55 @@ theorem realizes_returnNativeQ {R : RL} (hR : R.Wf) {Ok : Arm.ArmState → (BitV
     obtain ⟨n, ht, hpc, herr, hsp, hfp, _, hsave, hmem, _, hprog, hvals⟩ :=
       ret_machine hR hent hq.qa hb hi hLeaf
     exact ⟨n, ht, hpc, herr, hsp, hfp, hmem, hprog, hsave, hvals _ hop⟩
+
+open E2E in
+/-- Run a guarded allocated prefix and its final return to the concrete ABI
+boundary. The memory conclusion concerns the allocated return world outside
+the frame, while the pin conclusion is an equality of full register values. -/
+theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc) (hPstep : ∀ s, P s → P (R.step s))
+    {ra : BitVec 64} (hent : AbiCall R.fb R.base ra R.s0)
+    {start : MConf CV Arm.ArmState} {s w w' : Arm.ArmState} {b k j : Nat}
+    {a : Array Loc} {its : List RItem} {ps : PState} {T : List Line}
+    {m m' : Loc → CV} {vals : List CV} {vb : VBlock} {pins : List (Reg × Reg)}
+    (run : Star (MStep R.vc (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf)
+      start (.run ⟨b, .op k a :: its, m, w⟩))
+    (hops : ∀ c, Star (MStep R.vc (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok))
+      ckeep R.rf) start c →
+      ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
+        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+        (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [] ∧ (IsQMemForm i → Ok w Y))
+    (hq : QWA R s j ps T start) (hp : P s)
+    (hLeaf : R.af.frame = false → xreg 29 s = xreg 29 R.s0 ∧ xreg 30 s = xreg 30 R.s0)
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hret : MStep R.vc (withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok)) ckeep R.rf
+      (.run ⟨b, .op k a :: its, m, w⟩) (.ret vals m' w')) :
+    ∃ n, let t := iterN R.step n s
+      (∀ i < n, R.GoodX (iterN R.step i s)) ∧
+      Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
+      (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
+      (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
+  obtain ⟨n, j', ps', T', hq', ht⟩ :=
+    realizes_runNativeQ hR Ok hYF hC hT hTls hcov hPstep run hops hq hp
+  have hg := fun i hi => (ht i hi).1
+  have hleaf : R.af.frame = false →
+      xreg 29 (iterN R.step n s) = xreg 29 R.s0 ∧ xreg 30 (iterN R.step n s) = xreg 30 R.s0 := fun hf =>
+    let h := RL.leafRegs hR hg hf
+    ⟨h.1.trans (hLeaf hf).1, h.2.trans (hLeaf hf).2⟩
+  obtain ⟨nr, htr, hpc, herr, hsp, hfp, hmem, hprog, hsave, hvals⟩ :=
+    realizes_returnNativeQ hR hent hq' hb hi hret hleaf
+  obtain ⟨_, hq''⟩ := qa_q hq'.qa
+  have hw := (q_stRel hq'').world
+  refine ⟨n + nr, trace_add (T := R.GoodX) hg htr, ?_⟩
+  rw [iterN_add]
+  exact ⟨hpc, herr, hsp, hfp, hsave, fun addr ha => by rw [hmem]; exact hw.2.1 addr ha,
+    hprog.trans hw.2.2, hvals⟩
 
 end Backend.Proof
