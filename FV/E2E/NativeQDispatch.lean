@@ -71,23 +71,62 @@ theorem nativeReceipt_step_guarded {R : RL} {Y : BitVec 64 → Prop}
     · exact hs
     · contradiction
 
+/-- When the guard accepts the frame footprint, it does not exclude any
+successful base step. The native memory wrapper still checks its own `Y`
+footprint; this equation does not establish `Ok w Y` for its reads. -/
+theorem nativeReceipt_sem_eq_of_frame {R : RL} {Rd : BitVec 64 → Prop}
+    {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop} (hOk : ∀ w, Ok w R.F) :
+    E2E.nativeQSem R.F Rd R.ctx R.sem = E2E.withQMem R.F Rd R.ctx (R.semGS Ok) := by
+  have hsem : R.semGS Ok = R.sem := by
+    funext i us w
+    unfold RL.semGS csemVGS RL.sem
+    split
+    · rfl
+    · rename_i hn
+      cases hs : csemV R.gv R.F R.ctx R.X i us w with
+      | none => rfl
+      | some r =>
+        exact False.elim (hn ⟨R.F, fun _ hf => hf, hOk w,
+          fun _ => .inl ⟨r, csemV_sub hs⟩⟩)
+  rw [hsem, E2E.nativeQSem, withQSelect_sem]
+
+/-- Preserve the complete allocated receipt trace when the read guard holds
+at each reachable instruction. Endpoints, including return values and the
+outgoing world, are unchanged. -/
+theorem nativeReceipt_star_guarded {R : RL} {Y : BitVec 64 → Prop}
+    {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop} {start finish : MConf CV Arm.ArmState}
+    (h : Star (MStep R.vc (E2E.nativeQSem R.F (fun x => ¬ Y x) R.ctx R.sem) ckeep R.rf)
+      start finish)
+    (hg : ∀ c, Star (MStep R.vc (E2E.nativeQSem R.F (fun x => ¬ Y x) R.ctx R.sem) ckeep R.rf)
+      start c → ∀ b k allocs its m w vb i ops, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → i.operands = .ok ops →
+      (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) →
+      (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) →
+      WGuardS R.F R.ctx R.X Ok i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w) :
+    Star (MStep R.vc (E2E.withQMem R.F (fun x => ¬ Y x) R.ctx (R.semGS Ok)) ckeep R.rf)
+      start finish := by
+  induction h with
+  | refl c => exact .refl c
+  | @step a b c hab _ ih =>
+    refine .step (nativeReceipt_step_guarded hab (hg a (.refl a))) ?_
+    exact ih (fun x hx => hg x (.step hab hx))
+
 private theorem legacy_not_qMem {ctx : FnCtx} {i : MInst}
     (h : i.isCtl = true ∨ FormOk ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i) :
     (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) ∧
       (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) := by
   constructor <;> rintro d am fl rfl <;> simp [MInst.isCtl, FormOk, MInst.isPoolLoad, IsQSelectForm] at h
 
-/-- A Q load or store has no allocated havoc or register clobbers. Its
-guarded step identifies the exact successor, not just the item shape. -/
-theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
+/-- Operations without havoc or clobbers have an exact allocated successor,
+including branches and ABI return transitions. -/
+theorem mstep_op_det_of_noHavoc {R : RL} {sem : Sem}
     {b k : Nat} {a : Array Loc} {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
     {vb : VBlock} {i : MInst} {c₁ c₂ : MConf CV Arm.ArmState}
     (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
-    (hm : IsQMemForm i) (herr : Arm.r .ERR w = .None)
-    (h₁ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
-    (h₂ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
+    (hh : ∀ ctl, havocFrom i ctl = none) (hc : i.clobbers = [])
+    (h₁ : MStep R.vc sem ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
+    (h₂ : MStep R.vc sem ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
     c₁ = c₂ := by
-  obtain ⟨d, am, fl, _, hform⟩ := hm
   cases h₁ with
   | op hb₁ hi₁ hop₁ _ hs₁ _ ho₁ hc₁ hn₁ =>
     rw [hb] at hb₁; cases hb₁
@@ -98,18 +137,35 @@ theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
       rw [hi] at hi₂; cases hi₂
       rw [hop₁] at hop₂; cases hop₂
       rw [hs₁] at hs₂; cases hs₂
-      obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs₁
-      have hh : havocFrom i .next = none := by
-        rcases hform with rfl | rfl <;> rfl
-      obtain rfl := ho₁.2.1 hh
-      obtain rfl := ho₂.2.1 hh
-      have hn : i.clobbers = [] := by
-        rcases hform with rfl | rfl <;> rfl
-      rw [hn] at hc₁ hc₂
-      cases hn₁
-      cases hn₂
-      congr 3
-      exact funext fun l => (hc₁.1 l (by simp)).trans (hc₂.1 l (by simp)).symm
+      obtain rfl := ho₁.2.1 (hh _)
+      obtain rfl := ho₂.2.1 (hh _)
+      rw [hc] at hc₁ hc₂
+      have he := funext fun l => (hc₁.1 l (by simp)).trans (hc₂.1 l (by simp)).symm
+      subst_vars
+      cases hn₁ with
+      | goto _ hsucc₁ hitems₁ =>
+        cases hn₂ with
+        | goto _ hsucc₂ hitems₂ =>
+          rw [hsucc₁] at hsucc₂; cases hsucc₂
+          rw [hitems₁] at hitems₂; cases hitems₂
+          rfl
+      | next => cases hn₂; rfl
+      | ret => cases hn₂; rfl
+      | halt => cases hn₂; rfl
+
+/-- Q memory never havocs an allocated output or clobbers a register. -/
+theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
+    {b k : Nat} {a : Array Loc} {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
+    {vb : VBlock} {i : MInst} {c₁ c₂ : MConf CV Arm.ArmState}
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
+    (hm : IsQMemForm i)
+    (h₁ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
+    (h₂ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
+    c₁ = c₂ := by
+  apply mstep_op_det_of_noHavoc hb hi _ _ h₁ h₂
+  · intro ctl
+    obtain ⟨_, _, _, _, rfl | rfl⟩ := hm <;> cases ctl <;> rfl
+  · obtain ⟨_, _, _, _, rfl | rfl⟩ := hm <;> rfl
 
 /-- Exact realization of the allocated successor at a checked Q-memory
 instruction. In particular the outgoing world can be used by the next
@@ -138,7 +194,7 @@ theorem realizes_qMem_exact {R : RL} (hR : R.Wf)
     cases hn with
     | next hk =>
       obtain ⟨n, d, hreal, hseg, hf⟩ := realizes_guardedQMemNAF hR hq hb hi hform hop hsz hs hlen hk
-      have he := qMemMStep_det hb hi hm₀ herr hreal hstep
+      have he := qMemMStep_det hb hi hm₀ hreal hstep
       cases he
       exact ⟨n, hseg, hf⟩
 
@@ -248,5 +304,54 @@ theorem realizes_allNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
     obtain ⟨n, h1, h2, h3, h4⟩ := realizes_moveNAF (Y := fun _ => True) hR hq hs
     exact ⟨n, h1, fun i hi => ⟨(h2 i hi).1.1, fun _ => True, fun _ _ => trivial,
       .inl fun _ => trivial, (h2 i hi).2⟩, countIn_zero_of fun i hi => (h2 i hi).1.2, h3, h4⟩
+
+/-- Compose counted machine segments along a guarded allocation trace. The
+no-havoc and no-clobber conditions preserve the supplied trace's exact
+successor, rather than replacing it with a shape-equivalent configuration. -/
+theorem realizes_runNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
+    (Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop) {Y : BitVec 64 → Prop}
+    (hYF : ∀ a, R.F a → Y a)
+    (hC : CalleeOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)
+    (hT : R.vc.hasTryCall = true →
+      CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
+    (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
+    (hcov : FormsCoveredNativeQ R.ctx R.vc) (hPstep : ∀ s, P s → P (R.step s))
+    {start finish : MConf CV Arm.ArmState}
+    (run : Star (MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok))
+      ckeep R.rf) start finish)
+    (hops : ∀ c, Star (MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx (R.semGS Ok))
+      ckeep R.rf) start c →
+      ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
+        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
+        (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [] ∧ (IsQMemForm i → Ok w Y))
+    {s : Arm.ArmState} {j : Nat} {ps : PState} {T : List Line}
+    (hq : QWA R s j ps T start) (hp : P s) :
+    ∃ n j' ps' T', QWA R (iterN R.step n s) j' ps' T' finish ∧
+      (∀ i < n, R.GoodX (iterN R.step i s) ∧ R.WReadsIn Ok (iterN R.step i s)) := by
+  have hpN : ∀ n u, P u → P (iterN R.step n u) := by
+    intro n u hu
+    induction n generalizing u with
+    | zero => exact hu
+    | succ n ih => exact ih _ (hPstep _ hu)
+  induction run generalizing s j ps T with
+  | refl c =>
+    exact ⟨0, j, ps, T, hq, fun _ hi => (Nat.not_lt_zero _ hi).elim⟩
+  | @step a b c hab _ ih =>
+    have hhere := hops a (.refl a)
+    obtain ⟨n, d, hd, _, hq', ht, _, _, _⟩ :=
+      realizes_allNativeQ hR Ok hYF hC hT hTls hcov hq hp hab
+        (fun b k a its m w vb i he hb hi => (hhere b k a its m w vb i he hb hi).2.2)
+    have he : d = b := by
+      cases hab with
+      | move => cases hd; rfl
+      | @op b k a its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hl hho hcl hn =>
+        have hdet := hhere b k a its m w vb i rfl hb hi
+        exact mstep_op_det_of_noHavoc hb hi hdet.1 hdet.2.1 hd
+          (.op hb hi hop hsz hs hl hho hcl hn)
+    subst d
+    obtain ⟨m, j', ps', T', hfinal, ht'⟩ :=
+      ih (fun x hx => hops x (.step hab hx)) hq' (hpN n s hp)
+    exact ⟨n + m, j', ps', T', by simpa only [iterN_add] using hfinal,
+      trace_add (T := fun u => R.GoodX u ∧ R.WReadsIn Ok u) ht ht'⟩
 
 end Backend.Proof
