@@ -517,6 +517,72 @@ theorem nativeDirectCall_seqRun {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base 
   exact ⟨outs, t, seqRun_append_fall' _ hstores (seqRun_call_symC hs (hhold.1.symm.trans hvals)),
     hhold, ht⟩
 
+/-- The native direct call satisfies the ordinary statement contract once
+the linked callee interpretation supplies the call result and memory. -/
+theorem nativeDirectCall_lowerInstOk {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat} {env : Clif.Env} {p : Clif.Program}
+    {lctx : Ctx} {fn : Clif.FnRef} {name : String} {results : List Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR)
+    (cls : Nat → RegClass) (locs : List ArgLoc) (args bytes : List Nat)
+    (hlen : locs.length = args.length) (hl : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hform : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    {st st' : LState} {pins : List Reg} {cs : List RegClass}
+    (hps : pins.length = cs.length) (hfresh : st'.nextVreg = st.nextVreg + cs.length)
+    (hcall : let L := liftC cls (regPairsOf ((locs.zip args).zip bytes))
+     let D := outDefsC st.nextVreg pins cs
+     ∀ fr cm ρ vals cm', fr.func = lctx.func → ValsHeld fr ρ → DFGCons lctx fr →
+       instOutcome env p fr cm (.call fn args) = .ok (vals, cm') →
+       vals.length = cs.length ∧ ∀ mid, MR fr.slots cm mid →
+         (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+           Arm.read_mem_bytes e.2.2 (spOf mid + BitVec.ofNat 64 e.1) mid =
+             (ρ e.2.1).setWidth (e.2.2 * 8)) →
+         ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym name, argPairsC L, callDefsC D⟩)
+           (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR fr.slots cm' t) :
+    LowerInstOkR Rd (withQMem F Rd ctx base) MR env p lctx (.call fn args) results st
+      (outRegsC st cs) st'
+      (nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes) ++
+        [MInst.call ⟨.sym name, argPairsC (liftC cls (regPairsOf ((locs.zip args).zip bytes))),
+          callDefsC (outDefsC st.nextVreg pins cs)⟩]) := by
+  have hc : ∀ e ∈ stackEnts ((locs.zip args).zip bytes), e.2.2 = 16 → cls e.2.1 = .float := by
+    intro e he hb
+    rcases hform e he with ⟨_, h⟩ | ⟨h, _⟩
+    · omega
+    · exact h
+  refine ⟨by omega, ?_, ?_⟩
+  · intro m hm d hd
+    rcases List.mem_append.mp hm with hm | hm
+    · rw [(nativeArgStores_footprint cls locs args bytes hc hm).1] at hd
+      cases hd
+    · obtain rfl := List.mem_singleton.mp hm
+      rw [vdefs_call_symC, outDefsC_vregs _ hps] at hd
+      obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hd
+      simp only [List.mem_range] at hj
+      omega
+  · intro fr cm ρ w hfr hv hd hm _
+    split
+    · rename_i vals cm' hs
+      obtain ⟨_, inputs, _, _, hget, _, _, _, _⟩ := instOutcome_call_ok hs
+      obtain ⟨hval, hcallee⟩ := hcall fr cm ρ vals cm' hfr hv hd hs
+      obtain ⟨outs, t, hrun, hout, hmem⟩ :=
+        nativeDirectCall_seqRun hM hFP hMR hOut cls ρ locs args bytes hlen hl hform hm
+          (by simpa [outDefsC_length _ hps] using hval)
+          (fun mid hmid hsp hreads => hcallee mid hmid (by simpa only [hsp] using hreads))
+      refine ⟨?_, _, t, hrun, .inr (resultsHeld_callC hps hval hout), hmem⟩
+      intro m hmem x hx
+      apply Or.inr
+      apply usesOk_args hget
+      rcases List.mem_append.mp hmem with hm | hm
+      · exact (nativeArgStores_footprint cls locs args bytes hc hm).2 x hx
+      · obtain rfl := List.mem_singleton.mp hm
+        rw [vuseNums_call_symC, liftC_fst] at hx
+        exact map_zip_args (mem_args_of_regPairs hx)
+    · intro h
+      simp [explicitTrapInst] at h
+    · trivial
+
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
 call fragment. -/
