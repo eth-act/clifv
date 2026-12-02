@@ -278,16 +278,16 @@ theorem nativeBrif_split_step {W : Type} {sem : ISem CV W} {ctx : Ctx} {vc : VCo
     {bi ei ti k : Nat} {src edge dest : VBlock}
     {yes no : Clif.BlockCall} {cond : Nat} {v : Clif.Val}
     {env : Clif.Env} {p : Clif.Program} {s s' : Clif.State}
-    {mi : MInst} {ops : Array Operand} {uses : List CV} {ρ : Nat → CV} {w : W}
+    {mi : MInst} {ops : Array Operand} {uses : List CV} {ρ : Nat → CV} {w w' : W}
     (hb : vc.blocks[bi]? = some src) (he : vc.blocks[ei]? = some edge)
     (hd : vc.blocks[ti]? = some dest)
     (hbody : s.frame.body = []) (hterm : s.frame.term = .brif cond yes no)
     (hcond : s.frame.get cond = .ok v) (hstep : Clif.step env p s = .next s')
     (hi : src.insts[k]? = some mi) (hl : k + 1 = src.insts.size)
     (hops : mi.operands = .ok ops) (hu : (ops.toList.filter Operand.isUse).map (ρ ·.vreg) = uses)
-    (hm : sem mi uses w = some ([], w, .goto (if Clif.Sem.truthy v.bits then 0 else 1)))
+    (hm : sem mi uses w = some ([], w', .goto (if Clif.Sem.truthy v.bits then 0 else 1)))
     (hdefs : ops.toList.filter Operand.isDef = [])
-    (hjump : ∀ label, sem (.jump label) [] w = some ([], w, .goto 0))
+    (hjump : ∀ label, sem (.jump label) [] w' = some ([], w', .goto 0))
     (hc : nativeSplitEdgeB ctx vc (lowerFunction.resolve a fuel)
       (if Clif.Sem.truthy v.bits then yes else no) target bi
       (if Clif.Sem.truthy v.bits then 0 else 1) ei ti = true)
@@ -295,12 +295,12 @@ theorem nativeBrif_split_step {W : Type} {sem : ISem CV W} {ctx : Ctx} {vc : VCo
     (ha : nativeEdgeAliasesB a fuel target = true)
     (hreg : ∀ x r, ctx.valueReg? x = some r → ∃ c, r = .vreg x c)
     (hh : ValsHeld s.frame (ρ ∘ nativeResolvedNum a fuel)) :
-    ∃ ρ', Star (VStep vc sem) (.run ⟨bi, k, ρ, w⟩) (.run ⟨ti, 0, ρ', w⟩) ∧
+    ∃ ρ', Star (VStep vc sem) (.run ⟨bi, k, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
       ValsHeld s'.frame (ρ' ∘ nativeResolvedNum a fuel) ∧
       s'.mem = s.mem ∧ s'.frame.slots = s.frame.slots := by
   obtain ⟨hnd, halias, hp⟩ := nativeEdgeAliasesB_sound ha
-  obtain ⟨hs, henv, htail⟩ := nativeSplitEdge_sound hb he hd hc hreg ρ w hjump
-  have hhead : VStep vc sem (.run ⟨bi, k, ρ, w⟩) (.run ⟨ei, 0, ρ, w⟩) :=
+  obtain ⟨hs, henv, htail⟩ := nativeSplitEdge_sound hb he hd hc hreg ρ w' hjump
+  have hhead : VStep vc sem (.run ⟨bi, k, ρ, w⟩) (.run ⟨ei, 0, ρ, w'⟩) :=
     VStep.step hb hi hops (hu.symm ▸ hm) (by simp [hdefs])
       (.goto hl hs (by simpa [hdefs, writeV] using henv))
   simp only [Clif.step, hbody, hterm, Clif.stepTerm, hcond, Clif.StepResult.ofRes_ok] at hstep
@@ -313,5 +313,82 @@ theorem nativeBrif_split_step {W : Type} {sem : ISem CV W} {ctx : Ctx} {vc : VCo
     obtain ⟨_, _, _, _, _, _, _, hframe⟩ := Driver.enterBlock_spec hent
     exact ⟨_, (Star.single hhead).trans (Star.single htail),
       nativeEdge_enterHeld hent htgt hnd halias hp hh, rfl, by simp [hframe]⟩
+
+/-- CBNZ tests the width of the source i32 or i64 condition. -/
+theorem nativeBrif_notZero {v : Clif.Val} {a : CV} {sz : OperandSize}
+    (hwidth : (v.ty = .i32 ∧ sz = .size32) ∨ (v.ty = .i64 ∧ sz = .size64))
+    (hheld : VHolds v a) (r : Reg) (w : Arm.ArmState) :
+    condBrHolds (.notZero r sz) [a] w = Clif.Sem.truthy v.bits := by
+  obtain ⟨ty, bits⟩ := v
+  rcases hwidth with ⟨ht, rfl⟩ | ⟨ht, rfl⟩ <;>
+    change ty = _ at ht <;> subst ty <;>
+    simp only [VHolds] at hheld <;> subst hheld <;>
+    simp [condBrHolds, lo64, Clif.Sem.truthy, OperandSize.is64, Clif.Ty.width, BitVec.setWidth_setWidth]
+    <;> rfl
+
+/-- Check the actual terminal instruction, including the resolved source
+register and operand width. Its successor labels are checked separately. -/
+def nativeBrifTestB (g : Reg → Reg) (cond : Nat) (ty : Clif.Ty) (vb : VBlock) : Bool :=
+  match ty, vb.insts[vb.insts.size - 1]? with
+  | .i32, some (.condBr _ _ (.notZero r .size32))
+  | .i64, some (.condBr _ _ (.notZero r .size64)) => decide (r = g (.vreg cond .int))
+  | _, _ => false
+
+theorem nativeBrifTestB_sound {a : Array (Option Nat)} {fuel cond : Nat} {v : Clif.Val}
+    {vb : VBlock} (h : nativeBrifTestB (lowerFunction.resolve a fuel) cond v.ty vb = true)
+    (ρ : Nat → CV) (w : Arm.ArmState) (hh : VHolds v (ρ (nativeResolvedNum a fuel cond))) :
+    ∃ yes no sz, let r := .vreg (nativeResolvedNum a fuel cond) .int
+      vb.insts[vb.insts.size - 1]? = some (.condBr yes no (.notZero r sz)) ∧
+      condBrHolds (.notZero r sz) [ρ (nativeResolvedNum a fuel cond)] w = Clif.Sem.truthy v.bits := by
+  unfold nativeBrifTestB at h
+  split at h
+  · rename_i yes no r hty hi
+    have hr := of_decide_eq_true h
+    rw [nativeResolve_vreg] at hr
+    subst r
+    exact ⟨yes, no, .size32, hi, nativeBrif_notZero (.inl ⟨hty, rfl⟩) hh _ w⟩
+  · rename_i yes no r hty hi
+    have hr := of_decide_eq_true h
+    rw [nativeResolve_vreg] at hr
+    subst r
+    exact ⟨yes, no, .size64, hi, nativeBrif_notZero (.inr ⟨hty, rfl⟩) hh _ w⟩
+  · contradiction
+
+/-- Refine a checked CBNZ and its split edge without an arm-selection premise. -/
+theorem nativeBrif_checked_split {F : BitVec 64 → Prop} {sem : Sem} {ctx : Ctx} {vc : VCode}
+    {a : Array (Option Nat)} {fuel : Nat} {target : Clif.Block}
+    {bi ei ti : Nat} {src edge dest : VBlock} {yes no : Clif.BlockCall} {cond : Nat} {v : Clif.Val}
+    {env : Clif.Env} {p : Clif.Program} {s s' : Clif.State} {ρ : Nat → CV} {w : Arm.ArmState}
+    (href : Refines F sem) (hdriver : Driver.DriverSemG sem)
+    (hb : vc.blocks[bi]? = some src) (he : vc.blocks[ei]? = some edge)
+    (hd : vc.blocks[ti]? = some dest)
+    (hbody : s.frame.body = []) (hterm : s.frame.term = .brif cond yes no)
+    (hcond : s.frame.get cond = .ok v) (hstep : Clif.step env p s = .next s')
+    (hcheck : nativeBrifTestB (lowerFunction.resolve a fuel) cond v.ty src = true)
+    (hc : nativeSplitEdgeB ctx vc (lowerFunction.resolve a fuel)
+      (if Clif.Sem.truthy v.bits then yes else no) target bi
+      (if Clif.Sem.truthy v.bits then 0 else 1) ei ti = true)
+    (htgt : s.frame.func.block? (if Clif.Sem.truthy v.bits then yes else no).block = some target)
+    (ha : nativeEdgeAliasesB a fuel target = true)
+    (hreg : ∀ x r, ctx.valueReg? x = some r → ∃ c, r = .vreg x c)
+    (hh : ValsHeld s.frame (ρ ∘ nativeResolvedNum a fuel)) :
+    ∃ ρ' w', Star (VStep vc sem) (.run ⟨bi, src.insts.size - 1, ρ, w⟩) (.run ⟨ti, 0, ρ', w'⟩) ∧
+      ValsHeld s'.frame (ρ' ∘ nativeResolvedNum a fuel) ∧
+      s'.mem = s.mem ∧ s'.frame.slots = s.frame.slots ∧ SameWorld F w' w := by
+  have hr : s.frame.regs cond = some v := by
+    simp only [Clif.Frame.get] at hcond
+    cases h : s.frame.regs cond <;> simp_all [Clif.Res.ofOption]
+  obtain ⟨y, n, sz, hi, htruth⟩ := nativeBrifTestB_sound hcheck ρ w (hh cond v hr)
+  let x := nativeResolvedNum a fuel cond
+  let mi := MInst.condBr y n (.notZero (.vreg x .int) sz)
+  have hs : ispec mi [ρ x] w = some ([], w, .goto (if Clif.Sem.truthy v.bits then 0 else 1)) := by
+    change some ([], w, Ctl.goto (if condBrHolds (.notZero (.vreg x .int) sz) [ρ x] w then 0 else 1)) = _
+    rw [htruth]
+  obtain ⟨w', hm, hw⟩ := href mi [ρ x] w [] w hs
+  have hk := (getElem?_eq_some_iff.mp hi).1
+  obtain ⟨ρ', hv, hheld, hmem, hslots⟩ := nativeBrif_split_step
+    (ops := #[⟨x, .int, .use, .early, .reg⟩]) hb he hd hbody hterm hcond hstep
+    hi (by omega) rfl rfl hm rfl (fun l => hdriver.jump l w') hc htgt ha hreg hh
+  exact ⟨ρ', w', hv, hheld, hmem, hslots, hw⟩
 
 end E2E

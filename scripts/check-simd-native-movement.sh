@@ -87,6 +87,11 @@ def main (args : List String) : IO Unit := do
   let some ej := Backend.Proof.succOf branched.vcode 0 1
     | throw (IO.userError "missing false edge")
   let g := lowerFunction.resolve branched.state.alias (branched.state.alias.size + 1)
+  let some vbranch := branched.vcode.blocks[0]? | throw (IO.userError "missing VCode conditional block")
+  unless E2E.nativeBrifTestB g 0 .i32 vbranch do
+    throw (IO.userError "rejected actual i32 conditional test")
+  if E2E.nativeBrifTestB g 0 .i64 vbranch || E2E.nativeBrifTestB g 1 .i32 vbranch then
+    throw (IO.userError "accepted conditional test with wrong width or operand")
   let checkEdge := E2E.nativeSplitEdgeB branched.ctx branched.vcode g
   unless checkEdge yes join 0 0 ei 1 && checkEdge no join 0 1 ej 1 do
     throw (IO.userError "rejected actual vector conditional edges")
