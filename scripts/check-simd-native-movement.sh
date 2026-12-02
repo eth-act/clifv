@@ -82,10 +82,6 @@ def main (args : List String) : IO Unit := do
   let branched ← checked (E2E.lowerNativeCheckedBody cf)
   let [branch, join] := cf.blocks | throw (IO.userError "missing source conditional blocks")
   let Clif.Terminator.brif _ yes no := branch.term | throw (IO.userError "missing source brif")
-  let some ei := Backend.Proof.succOf branched.vcode 0 0
-    | throw (IO.userError "missing true edge")
-  let some ej := Backend.Proof.succOf branched.vcode 0 1
-    | throw (IO.userError "missing false edge")
   let g := lowerFunction.resolve branched.state.alias (branched.state.alias.size + 1)
   let some vbranch := branched.vcode.blocks[0]? | throw (IO.userError "missing VCode conditional block")
   unless E2E.nativeBrifTestB g 0 .i32 vbranch do
@@ -105,10 +101,11 @@ def main (args : List String) : IO Unit := do
   if E2E.nativeDirectArmB direct.ctx direct.vcode dg plain endBlock 0 1 1 ||
       E2E.nativeDirectArmB direct.ctx direct.vcode dg split endBlock 0 0 1 then
     throw (IO.userError "accepted wrong arm or nonempty direct copy")
-  let checkEdge := E2E.nativeSplitEdgeB branched.ctx branched.vcode g
-  unless checkEdge yes join 0 0 ei 1 && checkEdge no join 0 1 ej 1 do
+  let checkEdge := E2E.nativeBrifArmB branched.ctx branched.vcode branched.state.alias
+    (branched.state.alias.size + 1)
+  unless checkEdge yes join 0 0 1 && checkEdge no join 0 1 1 do
     throw (IO.userError "rejected actual vector conditional edges")
-  if checkEdge no join 0 0 ei 1 || checkEdge yes join 0 1 ej 1 then
+  if checkEdge no join 0 0 1 || checkEdge yes join 0 1 1 then
     throw (IO.userError "accepted swapped vector conditional arguments")
   let f ← checked ((Front.Raw.parseFunction [
     "function %qselect64(i64, i8x16, i8x16, i64) -> i8x16 {",

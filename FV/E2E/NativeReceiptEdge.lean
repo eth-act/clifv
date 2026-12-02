@@ -515,6 +515,34 @@ theorem NativeCheckedBody.source_block_jump {F Rd : BitVec 64 → Prop}
     file world (fun label => (nativeQSem_driver hdsem).jump label world) hh
   exact ⟨file', world, hp.trans (Star.single hvstep), hh', hslots ▸ hmem ▸ hm'⟩
 
+/-- Classify the emitted successor as a direct arm or a checked split edge. -/
+def nativeBrifArmB (ctx : Ctx) (vc : VCode) (a : Array (Option Nat)) (fuel : Nat)
+    (call : Clif.BlockCall) (t : Clif.Block) (bi arm ti : Nat) : Bool :=
+  let g := lowerFunction.resolve a fuel
+  match succOf vc bi arm with
+  | none => false
+  | some ei =>
+    if ei = ti then nativeDirectArmB ctx vc g call t bi arm ti
+    else nativeSplitEdgeB ctx vc g call t bi arm ei ti && nativeEdgeAliasesB a fuel t
+
+theorem nativeBrifArmB_sound {ctx : Ctx} {vc : VCode} {a : Array (Option Nat)} {fuel : Nat}
+    {call : Clif.BlockCall} {t : Clif.Block} {bi arm ti : Nat}
+    (h : nativeBrifArmB ctx vc a fuel call t bi arm ti = true) :
+    let g := lowerFunction.resolve a fuel
+    nativeDirectArmB ctx vc g call t bi arm ti = true ∨
+      ∃ ei edge, vc.blocks[ei]? = some edge ∧ nativeSplitEdgeB ctx vc g call t bi arm ei ti = true ∧
+        nativeEdgeAliasesB a fuel t = true := by
+  unfold nativeBrifArmB at h
+  split at h
+  · contradiction
+  · rename_i ei _
+    split at h
+    · exact Or.inl h
+    · simp only [Bool.and_eq_true] at h
+      cases he : vc.blocks[ei]? with
+      | none => simp [nativeSplitEdgeB, he] at h
+      | some edge => exact Or.inr ⟨ei, edge, he, h.1, h.2⟩
+
 /-- Follow checked statements and a direct or split CBNZ into the selected successor. -/
 theorem NativeCheckedBody.source_block_brif {F Rd : BitVec 64 → Prop}
     {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
@@ -541,14 +569,9 @@ theorem NativeCheckedBody.source_block_brif {F Rd : BitVec 64 → Prop}
     (htgt : (s n).frame.func.block? (if Clif.Sem.truthy v.bits then yes else no).block = some t)
     (hcheck : nativeBrifTestB
       (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) cond v.ty vb = true)
-    (hroute :
-      let g := lowerFunction.resolve body.state.alias (body.state.alias.size + 1)
-      let call := if Clif.Sem.truthy v.bits then yes else no
-      let arm := if Clif.Sem.truthy v.bits then 0 else 1
-      nativeDirectArmB body.ctx body.vcode g call t bi arm ti = true ∨
-      ∃ ei edge, body.vcode.blocks[ei]? = some edge ∧
-        nativeSplitEdgeB body.ctx body.vcode g call t bi arm ei ti = true ∧
-        nativeEdgeAliasesB body.state.alias (body.state.alias.size + 1) t = true)
+    (hroute : nativeBrifArmB body.ctx body.vcode body.state.alias (body.state.alias.size + 1)
+      (if Clif.Sem.truthy v.bits then yes else no) t bi
+      (if Clif.Sem.truthy v.bits then 0 else 1) ti = true)
     (ρ : Nat → CV) (w : Arm.ArmState)
     (hheld : ValsHeld (s 0).frame
       (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
@@ -562,7 +585,7 @@ theorem NativeCheckedBody.source_block_brif {F Rd : BitVec 64 → Prop}
       hready htrace hinitBound hnextBound ρ w hheld hm
   rw [hexit] at hp
   have href := (nativeQSem_refines (Rd := Rd) (ctx := fn) hbase).1
-  rcases hroute with hd | ⟨ei, edge, he, hs, ha⟩
+  rcases nativeBrifArmB_sound hroute with hd | ⟨ei, edge, he, hs, ha⟩
   · obtain ⟨w', hnext, hheld', hmem, hslots, hw⟩ :=
       nativeBrif_checked_direct href hv hvt hend hterm hc hstep hcheck hd htgt hh
     exact ⟨file, w', hp.trans (Star.single hnext), hheld',
