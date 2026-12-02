@@ -6,6 +6,28 @@ namespace E2E
 
 open Backend Backend.Proof
 
+/-- Check that all returns in the prepared code use the same ABI pins.
+Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
+def nativeReturnPinsB (sig : Clif.Signature) (vc : VCode) : Bool :=
+  match retRegsK sig.returns.length ((sigRets sig).map retClass) with
+  | none => false
+  | some regs => vc.blocks.all fun b => b.insts.all fun
+      | .rets pins => decide (pins.map Prod.snd = regs)
+      | _ => true
+
+theorem nativeReturnPinsB_sound {sig : Clif.Signature} {vc : VCode}
+    (h : nativeReturnPinsB sig vc = true)
+    {b k : Nat} {vb : VBlock} {pins : List (Reg × Reg)}
+    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins)) :
+    retRegsK sig.returns.length ((sigRets sig).map retClass) = some (pins.map Prod.snd) := by
+  unfold nativeReturnPinsB at h
+  split at h
+  · contradiction
+  · rename_i regs hregs
+    have he := (array_all_iff _ _).1 ((array_all_iff _ _).1 h b vb hb) k (.rets pins) hi
+    have hp : pins.map Prod.snd = regs := of_decide_eq_true he
+    exact hregs.trans (congrArg some hp.symm)
+
 /-- Package the native return observations into the shared AAPCS64 contract. -/
 theorem nativeArmRet {ra : BitVec 64} {s t : Arm.ArmState}
     (hpc : Arm.r .PC t = ra) (herr : Arm.r .ERR t = .None)
@@ -105,7 +127,12 @@ hidden ABI results do not overwrite additional caller definitions. -/
 theorem nativeLinkedReturn_direct_sem {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
     {s t : Arm.ArmState} {name : String} {us ds : List (Reg × Reg)} {uses : List CV}
     {pins : List (Reg × Reg)} {vals shadow : List Clif.Val}
-    (hcall : X.call (some name) uses s = some (pins.map fun p => regVal t p.2, t))
+    {sig : Clif.Signature} {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hcheck : nativeReturnPinsB sig vc = true)
+    (hb : vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some (.rets pins))
+    (hcall : X.call (some name) uses s =
+      (retRegsK sig.returns.length ((sigRets sig).map retClass)).map
+        (fun regs => (regs.map (regVal t), t)))
     (hlen : pins.length = (vals ++ shadow).length)
     (hout : ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
       ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin))
@@ -115,8 +142,8 @@ theorem nativeLinkedReturn_direct_sem {F Rd : BitVec 64 → Prop} {ctx : FnCtx} 
   let xs := pins.map fun p => regVal t p.2
   refine ⟨xs.take ds.length, ?_, ?_⟩
   · change (X.call (some name) uses s).map (fun p => (p.1.take ds.length, p.2, Ctl.next)) = _
-    rw [hcall]
-    rfl
+    rw [hcall, nativeReturnPinsB_sound hcheck hb hi]
+    simp [xs, List.map_map, Function.comp_def]
   · rw [hdefs]
     exact ((nativeLinkedReturn_prefixHold hlen hout).take (Nat.le_refl _)).allHold
       (by simp [hlen])
