@@ -153,3 +153,4 @@ import FV.E2E.NativeQSelectMachine
 #print axioms Backend.Proof.execQSelect_layout_step
 #print axioms Backend.Proof.execQSelect_layout_hooked
 #print axioms Backend.Proof.execQSelect_emitted_hooked
+#print axioms Backend.Proof.os_qSelect_emitted_hooked

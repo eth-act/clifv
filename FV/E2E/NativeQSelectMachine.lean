@@ -120,4 +120,47 @@ theorem execQSelect_emitted_hooked {X : ExtSem} {H : ArmHooks} {fa : FnAsm} {bin
   rw [show Arm.r .PC s = _ from hpc, oa, o4, BitVec.ofNat_add, BitVec.add_assoc]
   rfl
 
+/-- Transfer the checked operand simulation to the hooked machine at its exact continuation. -/
+theorem os_qSelect_emitted_hooked {F : BitVec 64 → Prop} {X : ExtSem} {H : ArmHooks}
+    {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat} {base : BitVec 64}
+    {j d n m : Nat} {cond : Cond} {c : CheckCtx} {wh : String} {ops : Array Operand}
+    {regs : Array Reg} {i' : MInst} {s w w' : Arm.ArmState} {outs : List CV}
+    {ctx : FnCtx} {ps ps' : PState} {lines suffix : List Line} {far : Lbl → Bool}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
+    (herr : Arm.r .ERR s = .None) (halign : Arm.CheckSPAlignment s)
+    (hemit : i'.lines ctx ps = .ok (lines, ps'))
+    (hslice : fa.lines.toList.drop j = relaxLines far lines ++ suffix)
+    (hops : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).operands = .ok ops)
+    (hst : c.checkStatic wh ops (regs.map .reg) [] = .ok ())
+    (hasg : (MInst.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond).assign regs = .ok i')
+    (hw : SameWorld F s w)
+    (hsem : qSelectSem (.vecCSel (.vreg d .float) (.vreg n .float) (.vreg m .float) cond)
+      (useVals ops regs s) w = some (outs, w', .next)) :
+    let t := iterN (ArmStepX X H fa) (if Arm.ConditionHolds cond.bits s then 2 else 3) s
+    Arm.read_pc t = base + BitVec.ofNat 64 (lineOffset fa.lines.toList (j + lines.length)) ∧
+    SameWorld F t w' ∧ FrameKeep F s t ∧
+      (∀ p ∈ defRegs ops regs outs, regVal t p.1.2 = p.2) ∧
+      (∀ r, r.allocatable = true → (∀ p ∈ (ops.zip regs).toList, p.1.isDef = true → p.2 ≠ r) →
+        regVal t r = regVal s r) := by
+  dsimp only
+  have post := os_qSelect_emitted h hl hsz hprog hpc herr halign hemit hslice hops hst hasg hw hsem
+  have hops' : ops = #[⟨d, .float, .def, .late, .reg⟩, ⟨n, .float, .use, .early, .reg⟩,
+      ⟨m, .float, .use, .early, .reg⟩] := Except.ok.inj hops.symm
+  subst ops
+  have ha := allocOk_of_checkStatic hst
+  obtain ⟨rd, rn, rm, rfl⟩ := regs3 ha.size
+  have hf := ha.fits
+  simp [RegFits] at hf
+  obtain ⟨⟨D, rfl, hD⟩, ⟨N, rfl, hN⟩, ⟨M, rfl, hM⟩⟩ := hf
+  have hassign : i' = .vecCSel (.v D) (.v N) (.v M) cond := (Except.ok.inj hasg).symm
+  subst i'
+  obtain ⟨hh, hc⟩ := execQSelect_emitted_hooked (X := X) (H := H) h hl hsz hprog hpc herr
+    (by omega : D ≤ 31) (by omega : N ≤ 31) (by omega : M ≤ 31) hemit hslice
+  have hr := execQSelect_emitted_run h hl hsz hprog hpc herr (by omega : D ≤ 31)
+    (by omega : N ≤ 31) (by omega : M ≤ 31) hemit
+    (by simpa only [(qSelect_emission_stable hemit).1 far] using hslice)
+  exact ⟨hc, Option.some.inj (hr.symm.trans hh) ▸ post⟩
+
 end Backend.Proof
