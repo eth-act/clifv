@@ -264,6 +264,22 @@ theorem uses_eq {V : Type} {ops : Array Operand} {allocs : Array Loc} (hsz : ops
   rw [List.mem_filter] at hp
   exact hU p hp.1 hp.2
 
+/-- After the clobber phase and identical late outputs, checked uses agree
+even though the two stores may differ at dead registers. -/
+theorem uses_eq_after_clobber_and_defs {V : Type} {keep : Reg → V → V}
+    {a : AState} {m m₁ m₂ : Loc → V} {ρ : Nat → V} {r₀ : Reg → V} {clob : List Reg}
+    (h : Inv keep a m ρ r₀) (h₁ : Clobbered keep clob m m₁) (h₂ : Clobbered keep clob m m₂)
+    (defs : List ((Operand × Loc) × V))
+    {ops : Array Operand} {allocs : Array Loc} (hsz : ops.size = allocs.size)
+    (hU : ∀ p ∈ (ops.zip allocs).toList, p.1.isUse = true →
+      Sym.vreg p.1.vreg ∈ (defineAll (clobberAll a clob) (defs.map (·.1))).get p.2) :
+    ((ops.zip allocs).toList.filter (·.1.isUse)).map (writeM m₁ defs ·.2) =
+      ((ops.zip allocs).toList.filter (·.1.isUse)).map (writeM m₂ defs ·.2) := by
+  have hh₁ := Inv_defineAll defs (Inv_clobberAll h h₁)
+  have hh₂ := Inv_defineAll defs (Inv_clobberAll h h₂)
+  exact (uses_eq hsz fun p hp hu => hh₁ p.2 (.vreg p.1.vreg) (hU p hp hu)).trans
+    (uses_eq hsz fun p hp hu => hh₂ p.2 (.vreg p.1.vreg) (hU p hp hu)).symm
+
 theorem defs_early {V : Type} {ops : Array Operand} {allocs : Array Loc} {outs : List V}
     (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length) :
     ((((ops.zip allocs).toList.filter (·.1.isDef)).zip outs).filter (·.1.1.isEarly)).map (·.1) =
@@ -342,6 +358,26 @@ theorem AState.mem_get_forgetDefs {a : AState} {pairs : List (Operand × Loc)} {
   simp only [List.mem_filter, Bool.not_eq_true', List.any_eq_false, Bool.and_eq_true,
     beq_iff_eq, not_and] at h
   exact ⟨h.1, fun p hp hk e => h.2 p hp hk e⟩
+
+/-- A clobbered location can hold a virtual value after transfer only if
+the instruction has a late definition at that location. In particular, an
+entry token for an ABI-preserved low half cannot justify a full-width use. -/
+theorem transferOp_clobbered_vreg_requires_late_def {i : MInst}
+    {pairs : List (Operand × Loc)} {a : AState} {r : Reg} {v : Nat}
+    (hc : r ∈ i.clobbers) (hv : .vreg v ∈ (transferOp i pairs a).get (.reg r)) :
+    .reg r ∈ (atPos pairs .def .late).map (·.2) := by
+  classical
+  apply Classical.byContradiction
+  intro hn
+  unfold transferOp at hv
+  have hw : .vreg v ∈
+      (defineAll (clobberAll (defineAll a (atPos pairs .def .early)) i.clobbers)
+        (atPos pairs .def .late)).get (.reg r) := by
+    split at hv
+    · exact hv
+    · exact (AState.mem_get_forgetDefs hv).1
+  have hz := (mem_get_clobberAll (mem_get_defineAll hn hw)).2 r hc rfl
+  cases hz
 
 theorem Inv_forgetDefs {a : AState} {pairs : List (Operand × Loc)} {m : Loc → V} {ρ ρ' : Nat → V}
     {r₀ : Reg → V} (h : Inv keep a m ρ r₀)

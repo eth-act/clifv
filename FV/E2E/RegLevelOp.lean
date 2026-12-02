@@ -47,6 +47,18 @@ theorem locVal_frame_keep {fr : RAFrame} {D : Loc → Prop} {T : Prop} {sp0 : Bi
     · rw [if_pos h, if_pos h, hr 8 (by omega)]
     · rw [if_neg (by omega), if_neg (by omega), hr 16 (by omega)]
 
+/-- A concrete frame-preserving call and its abstract clobber phase agree on
+every represented spill, including all 128 bits of a SIMD spill. -/
+theorem stackVal_call_clobber {fr : RAFrame} {D : Loc → Prop} {T : Prop}
+    {sp0 : BitVec 64} {F : BitVec 64 → Prop} (hfr : FrameOk fr D T sp0 F)
+    {s s' : Arm.ArmState} (hsp : spOf s = sp0) (hK : FrameKeep F s s')
+    {clob : List Reg} {m m' : Loc → CV} (hc : Clobbered ckeep clob m m')
+    {slot : Nat} {cls : RegClass} (hD : D (.stack slot cls))
+    (hm : m (.stack slot cls) = locVal fr s (.stack slot cls)) :
+    m' (.stack slot cls) = locVal fr s' (.stack slot cls) := by
+  rw [Clobbered.stack_eq ckeep hc slot cls, hm]
+  exact (locVal_frame_keep hfr hsp hK hD (fun _ h => by cases h)).symm
+
 /-- The fp/lr slot and the clobber area lie in the frame addresses. -/
 theorem fplr_inF {R : RL} (hR : R.Wf) (hframe : R.af.frame = true) :
     ∀ k < R.topN, R.FK (R.topB + BitVec.ofNat 64 k) := by
