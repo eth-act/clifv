@@ -144,3 +144,5 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeCheckedBody.allocated_refines_runWith
 #print axioms Backend.Proof.execQSelect_fetch
 #print axioms Backend.Proof.execQSelect_encoded_run
+#print axioms Backend.Proof.execQSelect_layout_run
+#print axioms Backend.Proof.execQSelect_emitted_run

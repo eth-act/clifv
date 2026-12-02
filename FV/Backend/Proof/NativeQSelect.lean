@@ -1,5 +1,5 @@
 import FV.Backend.Proof.RegallocCSem
-import FV.Backend.Proof.Encode
+import FV.Backend.Proof.EncodeStep
 
 namespace Backend.Proof
 
@@ -259,5 +259,109 @@ theorem execQSelect_encoded_run (env : Env) (s : Arm.ArmState) (d n m : Nat) (co
     rfl
   exact execQSelect_fetch env s d n m cond hd hn hm herr (a, b, c, e)
     fa fb fc fe (decode ha) (decode hb) (decode hc) (decode he)
+
+/-- Run the native select from the actual laid-out function image. The
+line slice fixes the ordering and offsets of all four instructions. -/
+theorem execQSelect_layout_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
+    {base : BitVec 64} {s : Arm.ArmState} {j k d n m : Nat} {cond : Cond}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (4 * k)) (herr : Arm.r .ERR s = .None)
+    (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31)
+    (ha : fa.lines.toList[j]? = some (.ins (.bcondRel cond 12)))
+    (hb : fa.lines.toList[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))))
+    (hc : fa.lines.toList[j + 2]? = some (.ins (.b .skip)))
+    (he : fa.lines.toList[j + 3]? = some (.ins (.fpuMove128 (.v d) (.v n))))
+    (oa : lineOffset fa.lines.toList j = 4 * k)
+    (ob : lineOffset fa.lines.toList (j + 1) = 4 * (k + 1))
+    (oc : lineOffset fa.lines.toList (j + 2) = 4 * (k + 2))
+    (oe : lineOffset fa.lines.toList (j + 3) = 4 * (k + 3)) :
+    execQSelect ⟨4 * k, (labels[·]?)⟩ d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  have word {idx off : Nat} {i : Insn}
+      (hi : fa.lines.toList[idx]? = some (.ins i))
+      (ho : lineOffset fa.lines.toList idx = 4 * off) :
+      ∃ w, i.encode ⟨4 * off, (labels[·]?)⟩ = .ok w ∧
+        Arm.fetch_inst (base + BitVec.ofNat 64 (4 * off)) s = some w := by
+    obtain ⟨_, w, hw, hbin⟩ := FnAsm.layout_word h hl hi rfl
+    rw [ho] at hw hbin
+    have hk : 4 * off / 4 = off := by omega
+    rw [hk] at hbin
+    refine ⟨w, hw, ?_⟩
+    rw [Arm.fetch_inst_from_program, hprog]
+    exact FnBin.program_find hsz hbin
+  obtain ⟨a, ea, fa'⟩ := word ha oa
+  obtain ⟨b, eb, fb'⟩ := word hb ob
+  obtain ⟨c, ec, fc'⟩ := word hc oc
+  obtain ⟨e, ee, fe'⟩ := word he oe
+  refine execQSelect_encoded_run _ s d n m cond hd hn hm herr (b := b) (c := c) (e := e)
+    ea ?_ ?_ ?_ ?_ ?_ ?_ ?_
+  · simpa only [Nat.mul_add, Nat.mul_one] using eb
+  · simpa only [Nat.mul_add] using ec
+  · simpa only [Nat.mul_add] using ee
+  · simpa only [hpc] using fa'
+  · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
+      show BitVec.ofNat 64 (4 * 1) = 4 by decide] using fb'
+  · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
+      show BitVec.ofNat 64 (4 * 2) = 8 by decide] using fc'
+  · simpa only [hpc, Nat.mul_add, BitVec.ofNat_add, BitVec.add_assoc,
+      show BitVec.ofNat 64 (4 * 3) = 12 by decide] using fe'
+
+private theorem select_lineOffset_next {L : List Line} {j : Nat} {i : Insn}
+    (h : L[j]? = some (.ins i)) : lineOffset L (j + 1) = lineOffset L j + 4 := by
+  induction L generalizing j with
+  | nil => simp at h
+  | cons ln L ih =>
+    cases j with
+    | zero =>
+      have he : ln = .ins i := by simpa using h
+      subst ln
+      simp [Line.size]
+    | succ j =>
+      have ht : L[j]? = some (.ins i) := by simpa using h
+      simp only [lineOffset_cons_succ, ih ht]
+      omega
+
+/-- A slice recorded by the allocated emitter is enough to locate the
+select's instructions: their offsets are derived from the emitted lines. -/
+theorem execQSelect_emitted_run {fa : FnAsm} {bin : FnBin} {labels : Std.HashMap Lbl Nat}
+    {base : BitVec 64} {s : Arm.ArmState} {j d n m : Nat} {cond : Cond}
+    {ctx : FnCtx} {ps ps' : PState} {lines suffix : List Line}
+    (h : fa.layout = .ok bin) (hl : labelOffsets fa.lines = .ok labels)
+    (hsz : 4 * bin.words.size ≤ 2 ^ 64) (hprog : s.program = bin.program base)
+    (hpc : Arm.read_pc s = base + BitVec.ofNat 64 (lineOffset fa.lines.toList j))
+    (herr : Arm.r .ERR s = .None) (hd : d ≤ 31) (hn : n ≤ 31) (hm : m ≤ 31)
+    (hemit : (MInst.vecCSel (.v d) (.v n) (.v m) cond).lines ctx ps = .ok (lines, ps'))
+    (hslice : fa.lines.toList.drop j = lines ++ suffix) :
+    execQSelect ⟨lineOffset fa.lines.toList j, (labels[·]?)⟩ d n m cond s =
+      some (Arm.run (if Arm.ConditionHolds cond.bits s then 2 else 3) s) := by
+  obtain ⟨_, _, _, _, he, _⟩ := nativeQSelect_encoded ⟨0, (labels[·]?)⟩ ctx ps d n m hd hn hm cond
+  rw [hemit] at he
+  obtain ⟨hls, _⟩ := Prod.mk.inj (Except.ok.inj he)
+  rw [hls] at hslice
+  have ha : fa.lines.toList[j]? = some (.ins (.bcondRel cond 12)) := by
+    have hs := congrArg (·[0]?) hslice
+    simpa [List.getElem?_drop] using hs
+  have hb : fa.lines.toList[j + 1]? = some (.ins (.fpuMove128 (.v d) (.v m))) := by
+    have hs := congrArg (·[1]?) hslice
+    simpa [List.getElem?_drop] using hs
+  have hc : fa.lines.toList[j + 2]? = some (.ins (.b .skip)) := by
+    have hs := congrArg (·[2]?) hslice
+    simpa [List.getElem?_drop] using hs
+  have he : fa.lines.toList[j + 3]? = some (.ins (.fpuMove128 (.v d) (.v n))) := by
+    have hs := congrArg (·[3]?) hslice
+    simpa [List.getElem?_drop] using hs
+  obtain ⟨hm4, _⟩ := FnAsm.layout_word h hl ha rfl
+  let k := lineOffset fa.lines.toList j / 4
+  have oa : lineOffset fa.lines.toList j = 4 * k := by dsimp [k]; omega
+  have oa' := select_lineOffset_next ha
+  have ob : lineOffset fa.lines.toList (j + 2) = lineOffset fa.lines.toList (j + 1) + 4 :=
+    select_lineOffset_next hb
+  have oc : lineOffset fa.lines.toList (j + 3) = lineOffset fa.lines.toList (j + 2) + 4 :=
+    select_lineOffset_next hc
+  rw [oa]
+  exact execQSelect_layout_run h hl hsz hprog (by simpa only [oa] using hpc) herr hd hn hm
+    ha hb hc he oa
+    (by omega) (by omega) (by omega)
 
 end Backend.Proof
