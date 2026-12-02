@@ -38,14 +38,16 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     let env := Clif.linkEnvN P base M
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       (∀ j < s.frame.body.length, Clif.step env P.bare (trace j) = .next (trace (j + 1))) ∧
+      (∀ j ≤ s.frame.body.length, (trace j).frame.body = s.frame.body.drop j ∧
+        Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm) ∧
       Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
   obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
     (fun msg => by rw [hrun]; intro hc; cases hc)
     (by rw [hrun]; intro hc; cases hc)
-  obtain ⟨trace, remaining, hstart, _, hsteps, hrest⟩ :=
+  obtain ⟨trace, remaining, hstart, _, hsteps, hpoints, hrest⟩ :=
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
-  exact ⟨trace, remaining, hstart, hsteps, hrest⟩
+  exact ⟨trace, remaining, hstart, hsteps, hpoints, hrest⟩
 
 /-- Read native callee results at the physical return pins in order. The
 caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/

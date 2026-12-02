@@ -537,23 +537,39 @@ theorem nativeRunLoop_block_of_tail {env : Clif.Env} {p : Clif.Program} {s : Cli
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       fuel = stmts.length + remaining ∧
       (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
+      (∀ j ≤ stmts.length, (trace j).frame.body = stmts.drop j ∧
+        Clif.runLoop env p (stmts.length - j + remaining) (trace j) = .returned vals cm) ∧
       Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
   induction stmts generalizing s fuel with
-  | nil => exact ⟨fun _ => s, fuel, rfl, by simp, by simp, hrun⟩
+  | nil =>
+    refine ⟨fun _ => s, fuel, rfl, by simp, by simp, ?_, hrun⟩
+    intro j hj
+    have hj' : j = 0 := by simpa using hj
+    subst j
+    simpa using And.intro hbody hrun
   | cons stmt rest ih =>
     cases fuel with
     | zero => simp at hrun
     | succ fuel =>
+      have hwhole := hrun
       obtain ⟨t, he, hb⟩ := htail stmt List.mem_cons_self hbody hrun
       rw [Clif.runLoop_succ, he] at hrun
-      obtain ⟨trace, remaining, hstart, hfuel, hsteps, hrest⟩ :=
+      obtain ⟨trace, remaining, hstart, hfuel, hsteps, hpoints, hrest⟩ :=
         ih (s := t) hb (fun st hm => htail st (List.mem_cons_of_mem _ hm)) hrun
       let all : Nat → Clif.State := fun | 0 => s | j + 1 => trace j
-      refine ⟨all, remaining, rfl, by simp only [List.length_cons]; omega, ?_, hrest⟩
-      intro j hj
-      cases j with
-      | zero => simpa only [all, hstart] using he
-      | succ j => exact hsteps j (by simpa using hj)
+      have hsum : fuel + 1 = (stmt :: rest).length + remaining := by simp only [List.length_cons]; omega
+      refine ⟨all, remaining, rfl, hsum, ?_, ?_, hrest⟩
+      · intro j hj
+        cases j with
+        | zero => simpa only [all, hstart] using he
+        | succ j => exact hsteps j (by simpa using hj)
+      · intro j hj
+        cases j with
+        | zero =>
+          exact ⟨hbody, by simpa only [Nat.sub_zero, ← hsum] using hwhole⟩
+        | succ j =>
+          obtain ⟨hbody', hrun'⟩ := hpoints j (by simpa using hj)
+          exact ⟨hbody', by simpa only [List.length_cons, Nat.succ_sub_succ_eq_sub] using hrun'⟩
 
 private theorem nativeNonCall_step_tail {env : Clif.Env} {p : Clif.Program} {u : Clif.State}
     {stmt : Clif.Stmt} {rest : List Clif.Stmt} {n : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
@@ -584,9 +600,10 @@ theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       fuel = stmts.length + remaining ∧
       (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
-      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm :=
-  nativeRunLoop_block_of_tail hbody
+      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
+  obtain ⟨trace, remaining, hstart, hfuel, hsteps, _, hrest⟩ := nativeRunLoop_block_of_tail hbody
     (fun stmt hm _ _ _ hb hret => nativeNonCall_step_tail hb (hnc stmt hm) hret) hrun
+  exact ⟨trace, remaining, hstart, hfuel, hsteps, hrest⟩
 
 /-- A direct call resolved by the per-function environment resumes at the
 statement tail with exactly the environment's returned values and memory.
@@ -723,6 +740,8 @@ theorem nativeRunLoop_block_atomicDirect {env : Clif.Env} {p : Clif.Program} {s 
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       fuel = stmts.length + remaining ∧
       (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
+      (∀ j ≤ stmts.length, (trace j).frame.body = stmts.drop j ∧
+        Clif.runLoop env p (stmts.length - j + remaining) (trace j) = .returned vals cm) ∧
       Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
   refine nativeRunLoop_block_of_tail hbody ?_ hrun
   rintro ⟨results, inst⟩ hm u rest n hb hr
