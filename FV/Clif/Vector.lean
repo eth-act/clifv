@@ -21,6 +21,8 @@ The value-level semantics of CLIF's vector types (`docs/plans/simd.md` §2), ind
   (`byte_lane`).
 * `bitcast` with little-endian (or no) flags between equal widths is the identity on the bits
   (`bitcastLE`): every byte stays where it is (`byte_bitcastLE`).
+  Big-endian `bitcast` reverses bytes within each source lane on store and within each
+  destination lane on load (`bitcastBE`). It does not reverse lane order.
 -/
 
 namespace Clif
@@ -93,6 +95,24 @@ def byte (x : BitVec w) (j : Nat) : BitVec 8 := lane 8 x j
 
 /-- `bitcast` with little-endian (or no) flags between types of the same width. -/
 def bitcastLE (h : w = w') (x : BitVec w) : BitVec w' := x.cast h
+
+/-- Byte at `i` after reversing bytes within each lane of `laneBytes` bytes. -/
+private def reverseLaneByte (laneBytes i : Nat) : Nat :=
+  i / laneBytes * laneBytes + (laneBytes - 1 - i % laneBytes)
+
+/-- Big-endian store/load reinterpretation between equal widths. The lane byte counts are
+positive divisors of the common byte width, as for CLIF's storable types. -/
+def bitcastBE (h : w = w') (srcLaneBytes dstLaneBytes : Nat) (x : BitVec w) :
+    BitVec w' :=
+  if srcLaneBytes == dstLaneBytes then bitcastLE h x
+  else
+    let rec pack : Nat → Nat → Nat
+      | 0, bits => bits
+      | i + 1, bits =>
+        let addr := reverseLaneByte dstLaneBytes i
+        let src := reverseLaneByte srcLaneBytes addr
+        pack i (bits ||| (byte x src).toNat <<< (8 * i))
+    BitVec.ofNat w' (pack (w / 8) 0)
 
 theorem getLsbD_lane (lb : Nat) (x : BitVec w) (i k : Nat) :
     (lane lb x i).getLsbD k = (decide (k < lb) && x.getLsbD (i * lb + k)) := by
@@ -196,6 +216,12 @@ example : Vec.lane 32 (Vec.setLane 32 (0#128) 3 7#32) 3 = 7#32 :=
 /-- An `i64x2` read as `i32x4` (little-endian `bitcast`): lane 2 is the low half of lane 1. -/
 example : Vec.lane 32 (Vec.bitcastLE rfl (0x0000000000000002_0000000000000001#128)) 2 = 2#32 := by
   decide
+
+/-- Distinct lane widths: big-endian storage puts lane 0's byte first, at the high byte
+of the destination scalar. The same layout is unchanged even in big-endian mode. -/
+example : Vec.bitcastBE rfl 1 2 (0x3412#16) = 0x1234#16 ∧
+    Vec.bitcastBE rfl 2 1 (0x1234#16) = 0x3412#16 ∧
+    Vec.bitcastBE rfl 2 2 (0x3412#16) = 0x3412#16 := by decide
 
 example : VShape.ofName? "i64x2" = some .i64x2 := by decide
 example : VShape.i32x4.width = 128 ∧ VShape.i8x8.width = 64 := by decide
