@@ -143,7 +143,7 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       pins.length = (vals ++ shadow).length ∧
       Arm.r .PC t = Arm.r .PC caller + 4 ∧ Arm.r .ERR t = .None ∧ spv t = spv caller ∧
       xreg 29 t = xreg 29 caller ∧
-      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal s reg) ∧
+      (∀ reg ∈ r.af.saves, slotVal t reg = slotVal caller reg) ∧
       t.program = caller.program ∧ (∀ addr, ¬ F addr → t.mem addr = world.mem addr) ∧
       MR final.frame.slots final.mem world ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
       ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
@@ -175,7 +175,15 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       r_enterAt a caller (by decide) (by decide)
     simpa only [xreg, r_set_program] using hfp.trans hfpEntry
   · intro reg hreg
-    have h := hsave reg hreg
+    obtain ⟨hshape, hsaves⟩ := lowerRFunc_saves r.lowered
+    have hcs := (saveShapeOk_saves hshape).1 reg (hsaves ▸ hreg)
+    have hentrySave : slotVal s reg = slotVal caller reg := by
+      rcases calleeSaved_cases hcs with ⟨j, rfl, _, hj⟩ | ⟨j, rfl, _, _⟩
+      · have hne : rnum j ≠ 30#5 := rnum_ne (by omega) (by decide) (by omega)
+        exact r_enterAt a caller (by simp) (fun e => hne (Arm.StateField.GPR.inj e))
+      · exact congrArg (BitVec.setWidth 64)
+          (r_enterAt a caller (f := .SFP (rnum j)) (by simp) (by simp))
+    have h := (hsave reg hreg).trans hentrySave
     cases reg <;> simpa only [slotVal, r_set_program] using h
   · intro i v hv
     simpa only [regVal_set_program] using hout i v hv
