@@ -226,6 +226,39 @@ def FormsCoveredQSelect (ctx : FnCtx) (vc : VCode) : Prop :=
   ∀ (b : Nat) (vb : VBlock) (k : Nat) (i : MInst), vc.blocks[b]? = some vb → vb.insts[k]? = some i →
     i.isCtl = true ∨ FormOk ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i
 
+/-- Executable check for the one native-select operand form. -/
+def isQSelectFormB : MInst → Bool
+  | .vecCSel (.vreg _ .float) (.vreg _ .float) (.vreg _ .float) _ => true
+  | _ => false
+
+private theorem isQSelectFormB_iff (i : MInst) :
+    isQSelectFormB i = true ↔ IsQSelectForm i := by
+  constructor
+  · intro h
+    unfold isQSelectFormB at h
+    split at h
+    · exact ⟨_, _, _, _, rfl⟩
+    · cases h
+  · rintro ⟨_, _, _, _, rfl⟩
+    rfl
+
+/-- Check scalar coverage plus native select without widening `formsCoveredB`. -/
+def formsCoveredQSelectB (ctx : FnCtx) (vc : VCode) : Bool :=
+  vc.blocks.all fun vb =>
+    vb.insts.all fun i => i.isCtl || FormOk ctx i || i.isPoolLoad || isQSelectFormB i
+
+theorem formsCoveredQSelectB_iff (ctx : FnCtx) (vc : VCode) :
+    formsCoveredQSelectB ctx vc = true ↔ FormsCoveredQSelect ctx vc := by
+  unfold formsCoveredQSelectB FormsCoveredQSelect
+  rw [array_all_iff]
+  constructor
+  · intro h b vb k i hb hi
+    have hi' := (array_all_iff _ _).1 (h b vb hb) k i hi
+    simpa [Bool.or_eq_true, or_assoc, isQSelectFormB_iff] using hi'
+  · intro h b vb hb
+    rw [array_all_iff]
+    intro k i hi
+    simpa [Bool.or_eq_true, or_assoc, isQSelectFormB_iff] using h b vb k i hb hi
 
 /-- One step of the allocated code, including the native select diamond. -/
 theorem realizes_stepQSelect {R : RL} (hR : R.Wf) (hC : CalleeOkG R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.CallSite R.gv)

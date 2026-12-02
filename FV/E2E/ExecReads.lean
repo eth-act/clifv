@@ -94,6 +94,24 @@ theorem Insn.memReads_nil {x : Insn} (hx : x.loads = false) {env : Env} {a : Arm
   all_goals (repeat' split at h0) <;> (try simp only [reduceCtorEq, Except.ok.injEq] at h0) <;>
     (try subst h0) <;> (try cases h0) <;> (try rfl)
 
+/-- Decoded Q stores read no memory, even for forms conservatively marked
+as possible reads by `Insn.loads`. -/
+theorem memReads_qStore {rt : Reg} {m : AMode} {env : Env} {a : Arm.ArmInst}
+    (h : (Insn.store .fpuStore128 rt m).toArmInst env = .ok a) (s : Arm.ArmState) :
+    MemReads a s = [] := by
+  simp only [Insn.toArmInst, Functor.map, Except.map] at h
+  split at h
+  · cases h
+  rename_i a0 h0
+  simp only [Except.ok.injEq] at h
+  subst h
+  rw [memReads_norm]
+  simp only [Insn.armFields, bind, Except.bind] at h0
+  repeat' split at h0
+  all_goals first
+    | cases h0
+    | exact ldstFields_simd_store_reads h0 (.inr rfl) s
+
 theorem extend_reg_uxtx0 (x : BitVec 64) : Arm.extend_reg x (Arm.decode_reg_extend 3#3) 0 = x := by
   rw [show Arm.decode_reg_extend 3#3 = .UXTX from rfl]
   apply BitVec.eq_of_toNat_eq
@@ -112,10 +130,10 @@ theorem load_armFields {op : LoadOp} {rt : Reg} {m : AMode} {env : Env} {a0 : Ar
   repeat' split at h
   all_goals first | cases h | exact ⟨_, h⟩
 
-/-- **A single-register load with a final addressing mode reads `op.bytes` bytes at its
-address** (the 128-bit SIMD&FP load only at an immediate offset). -/
-theorem memReads_load (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode}
-    (hm : FinalAM op.bytes m) (hop : op = .fpuLoad128 → (∃ rn off, m = .unsignedOffset rn off) ∨ ∃ rn off, m = .unscaled rn off)
+/-- A single-register load with a final addressing mode reads `op.bytes` bytes
+at its effective address, including register-offset Q loads. -/
+theorem memReads_load_all (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode}
+    (hm : FinalAM op.bytes m)
     {env : Env} {a : Arm.ArmInst} (h : (Insn.load op rt m).toArmInst env = .ok a)
     (s : Arm.ArmState) : MemReads a s = [(m.addr ctx op.bytes s, op.bytes)] := by
   simp only [Insn.toArmInst, Functor.map, Except.map] at h
@@ -157,36 +175,30 @@ theorem memReads_load (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode}
     obtain ⟨hb, hi⟩ := hm
     obtain ⟨Rn, hRn, hr, -⟩ := enc_base hb s
     obtain ⟨Rm, hRm, hrm⟩ := enc_idx hi s
-    have hf : op ≠ .fpuLoad128 := fun e => by
-      rcases hop e with ⟨_, _, e'⟩ | ⟨_, _, e'⟩ <;> cases e'
     simp only [ldstFields, hRn, hRm, pure, Except.pure, bind, Except.bind, Except.ok.injEq] at h0
     subst h0
-    cases op <;> simp at hf <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
+    cases op <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
       RegImm.ofRegOffset, RegImm.addr, RegImm.scale, LoadOp.fields, Arm.BitVec.lsb, hr, AMode.addr,
       Arm.LDST.Reg_offset.value, LoadOp.bytes, log2, hrm, extend_reg_uxtx0]
   | regScaled rn rm =>
     obtain ⟨hb, hi⟩ := hm
     obtain ⟨Rn, hRn, hr, -⟩ := enc_base hb s
     obtain ⟨Rm, hRm, hrm⟩ := enc_idx hi s
-    have hf : op ≠ .fpuLoad128 := fun e => by
-      rcases hop e with ⟨_, _, e'⟩ | ⟨_, _, e'⟩ <;> cases e'
     simp only [ldstFields, hRn, hRm, pure, Except.pure, bind, Except.bind, Except.ok.injEq] at h0
     subst h0
-    cases op <;> simp at hf <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
+    cases op <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
       RegImm.ofRegOffset, RegImm.addr, RegImm.scale, LoadOp.fields, Arm.BitVec.lsb, hr, AMode.addr,
       Arm.LDST.Reg_offset.value, LoadOp.bytes, log2, hrm, extend_reg_uxtx]
   | regScaledExtended rn rm e =>
     obtain ⟨hb, hi, he⟩ := hm
     obtain ⟨Rn, hRn, hr, -⟩ := enc_base hb s
     obtain ⟨Rm, hRm, hrm⟩ := enc_idx hi s
-    have hf : op ≠ .fpuLoad128 := fun e => by
-      rcases hop e with ⟨_, _, e'⟩ | ⟨_, _, e'⟩ <;> cases e'
     rcases he with rfl | rfl | rfl | rfl <;>
     simp only [ldstFields, hRn, hRm, pure, Except.pure, bind, Except.bind, Except.ok.injEq] at h0 <;>
     (simp (config := {decide := true}) only [ite_false, Bool.not_true, Bool.false_eq_true,
       Bool.true_or, Bool.or_true, beq_self_eq_true, pure, Except.pure, Except.ok.injEq] at h0) <;>
     subst h0 <;>
-    cases op <;> simp at hf <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
+    cases op <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
       RegImm.ofRegOffset, RegImm.addr, RegImm.scale, LoadOp.fields, Arm.BitVec.lsb, hr, AMode.addr,
       Arm.LDST.Reg_offset.value, LoadOp.bytes, log2, hrm, ExtendOp.bits]
     all_goals done
@@ -194,18 +206,23 @@ theorem memReads_load (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode}
     obtain ⟨hb, hi, he⟩ := hm
     obtain ⟨Rn, hRn, hr, -⟩ := enc_base hb s
     obtain ⟨Rm, hRm, hrm⟩ := enc_idx hi s
-    have hf : op ≠ .fpuLoad128 := fun e => by
-      rcases hop e with ⟨_, _, e'⟩ | ⟨_, _, e'⟩ <;> cases e'
     rcases he with rfl | rfl | rfl | rfl <;>
     simp only [ldstFields, hRn, hRm, pure, Except.pure, bind, Except.bind, Except.ok.injEq] at h0 <;>
     (simp (config := {decide := true}) only [ite_false, Bool.not_true, Bool.false_eq_true,
       Bool.true_or, Bool.or_true, beq_self_eq_true, pure, Except.pure, Except.ok.injEq] at h0) <;>
     subst h0 <;>
-    cases op <;> simp at hf <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
+    cases op <;> simp (config := {decide := true}) [MemReads, RegImm.reads, RegImm.memop,
       RegImm.ofRegOffset, RegImm.addr, RegImm.scale, LoadOp.fields, Arm.BitVec.lsb, hr, AMode.addr,
       Arm.LDST.Reg_offset.value, LoadOp.bytes, log2, hrm, ExtendOp.bits]
     all_goals done
   | _ => simp [FinalAM] at hm
+
+theorem memReads_load (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode}
+    (hm : FinalAM op.bytes m)
+    (_hop : op = .fpuLoad128 → (∃ rn off, m = .unsignedOffset rn off) ∨ ∃ rn off, m = .unscaled rn off)
+    {env : Env} {a : Arm.ArmInst} (h : (Insn.load op rt m).toArmInst env = .ok a)
+    (s : Arm.ArmState) : MemReads a s = [(m.addr ctx op.bytes s, op.bytes)] :=
+  memReads_load_all ctx hm h s
 
 /-- The epilogue's `ldp x29, x30, [sp], #16` reads the 16 bytes at `sp`. -/
 theorem memReads_ldp_fplr {env : Env} {a : Arm.ArmInst}
@@ -417,10 +434,8 @@ theorem memFinalize_addr (ctx : FnCtx) {b : Nat} (hb : 0 < b) {m : AMode} (hm : 
 
 /-- **The reads of a load's lines**: only the access itself, `op.bytes` bytes at the load's
 address in the state where its lines start. -/
-theorem mload_reads (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode} {fl : Clif.MemFlags}
+theorem mload_reads_all (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode} {fl : Clif.MemFlags}
     (hm : MemMode op.bytes m)
-    (hop : op = .fpuLoad128 → ∀ pre m', memFinalize ctx m op.bytes = .ok (pre, m') →
-      (∃ rn off, m' = .unsignedOffset rn off) ∨ ∃ rn off, m' = .unscaled rn off)
     {ps : PState} {ls : List Line} {ps' : PState}
     (hl : (MInst.load op rt m fl).lines ctx ps = .ok (ls, ps')) (env : Env) (s : Arm.ArmState) :
     LinesReads env ls s (fun a => ∃ k < op.bytes, a = m.addr ctx op.bytes s + BitVec.ofNat 64 k) := by
@@ -433,9 +448,18 @@ theorem mload_reads (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode} {fl : Cli
   obtain ⟨rfl, -⟩ := hl
   obtain ⟨h1, h2, h3⟩ := memFinalize_addr ctx (load_bytes_pos op) hm hr env s
   refine linesReads_append_last h1 fun s1 hs1 env' a ha p hp i hi => ?_
-  rw [memReads_load ctx h2 (fun e => hop e _ _ hr) ha, List.mem_singleton] at hp
+  rw [memReads_load_all ctx h2 ha, List.mem_singleton] at hp
   subst hp
   exact ⟨i, hi, by rw [h3 s1 hs1]⟩
+
+theorem mload_reads (ctx : FnCtx) {op : LoadOp} {rt : Reg} {m : AMode} {fl : Clif.MemFlags}
+    (hm : MemMode op.bytes m)
+    (_hop : op = .fpuLoad128 → ∀ pre m', memFinalize ctx m op.bytes = .ok (pre, m') →
+      (∃ rn off, m' = .unsignedOffset rn off) ∨ ∃ rn off, m' = .unscaled rn off)
+    {ps : PState} {ls : List Line} {ps' : PState}
+    (hl : (MInst.load op rt m fl).lines ctx ps = .ok (ls, ps')) (env : Env) (s : Arm.ArmState) :
+    LinesReads env ls s (fun a => ∃ k < op.bytes, a = m.addr ctx op.bytes s + BitVec.ofNat 64 k) :=
+  mload_reads_all ctx hm hl env s
 
 /-! ## The allocated instructions without loads -/
 
@@ -468,6 +492,23 @@ theorem memFinalize_loadFree {c : FnCtx} {mm : AMode} {b : Nat} {v : List Line �
              obtain ⟨i, rfl, -⟩ := loadConst64_form hln
              exact ⟨_, _, rfl⟩
            simp [Line.loadFree, loadConst64_noLoads _ _ x t hln])
+
+/-- Neither offset materialization nor the Q store itself reads memory. -/
+theorem mstore_q_reads {ctx : FnCtx} {rt : Reg} {m : AMode} {fl : Clif.MemFlags}
+    {ps ps' : PState} {ls : List Line} {P : BitVec 64 → Prop}
+    (hl : (MInst.store .fpuStore128 rt m fl).lines ctx ps = .ok (ls, ps'))
+    (env : Env) (s : Arm.ArmState) : LinesReads env ls s P := by
+  simp only [MInst.lines, bind, Except.bind] at hl
+  split at hl
+  · cases hl
+  rename_i r hr
+  obtain ⟨pre, m'⟩ := r
+  simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at hl
+  obtain ⟨rfl, -⟩ := hl
+  refine linesReads_append_last (fun _ _ hin => ?_) (fun s1 _ _ _ ha p hp => ?_)
+  · simpa [Line.loadFree] using memFinalize_loadFree hr _ hin
+  · rw [memReads_qStore ha s1] at hp
+    cases hp
 
 theorem store_loads {op : StoreOp} {rd : Reg} {m : AMode} (h : op ≠ .fpuStore128) :
     (Insn.store op rd m).loads = false := by
