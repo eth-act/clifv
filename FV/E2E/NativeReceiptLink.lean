@@ -247,10 +247,7 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState} {area : Nat}
     (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
     (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
-    (hlen : locs.length = args.length)
     (hnd : (locs.filterMap fun | .reg r => some r | .stack _ => none).Nodup)
-    (hp : ∀ r ∈ (locs.filterMap fun | .reg r => some r | .stack _ => none), PlainReg r)
-    (hsp : Reg.x 31 ∉ (locs.filterMap fun | .reg q => some q | .stack _ => none))
     (hrows : let rows := (locs.zip args).filterMap fun (loc, v) =>
         match loc with | .reg r => some (r, v) | .stack _ => none
       rows.length = uses.length ∧ ∀ (i : Nat) (r : Reg) (v : Clif.Val) (u : CV),
@@ -259,7 +256,33 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args →
       StackArgAt v off w ∧ ∀ k < v.ty.bytes, ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
     NativeQArgsIn sig args (nativeCanon L locs uses w) := by
-  apply nativeQArgsIn_of_call_rows hl ht hlen _
+  obtain ⟨_, ls, a, _, ha, hlen, _, _, _, hlocs⟩ :=
+    nativeQStackLayoutB_sound (nativeQStackLayoutB_complete hl)
+  obtain ⟨hls, harea⟩ := Prod.mk.inj (Except.ok.inj (ha.symm.trans hl))
+  subst ls a
+  have hlen' : locs.length = args.length := by
+    rw [hlen]
+    simpa using (congrArg List.length ht).symm
+  have hpin : ∀ r ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none),
+      nativeQArgLocB (.reg r) = true := by
+    intro r hr
+    obtain ⟨l, hl, he⟩ := List.mem_filterMap.mp hr
+    cases l with
+    | stack _ => cases he
+    | reg q =>
+      cases he
+      exact List.all_eq_true.mp hlocs _ hl
+  have hp : ∀ r ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none), PlainReg r := by
+    intro r hr
+    have h := hpin r hr
+    cases r <;> simp [nativeQArgLocB] at h
+    · exact .inl ⟨_, by omega, rfl⟩
+    · exact .inr ⟨_, by omega, rfl⟩
+  have hsp : Reg.x 31 ∉ (locs.filterMap fun | .reg q => some q | .stack _ => none) := by
+    intro h
+    have hx := hpin _ h
+    simp [nativeQArgLocB] at hx
+  apply nativeQArgsIn_of_call_rows hl ht hlen' _
     (fun off v hm => nativeCanon_stackArgAt hp hsp (hstack off v hm).1 (hstack off v hm).2)
   let rows := (locs.zip args).filterMap fun (loc, v) =>
     match loc with | .reg r => some (r, v) | .stack _ => none
@@ -278,7 +301,7 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
     let u := uses[j]'hj'
     have hu : uses[j]? = some u := List.getElem?_eq_getElem hj'
     have hr : (locs.filterMap fun | .reg r => some r | .stack _ => none)[j]? = some r := by
-      rw [← nativeCallRows_pins locs args hlen]
+      rw [← nativeCallRows_pins locs args hlen']
       change (rows.map Prod.fst)[j]? = some r
       rw [List.getElem?_map, hrow]
       rfl
