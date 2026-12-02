@@ -1,3 +1,4 @@
+import FV.Backend.Proof.LowerSim
 import FV.E2E.GuardedQSelect
 import FV.E2E.NativeReceiptReturn
 
@@ -401,6 +402,86 @@ theorem NativeRegsBelow.noClobber {gn : Nat → Nat} {lo hi : Nat} {regs : Clif.
     have hv := h x v he
     omega
 
+/-- Check that the ABI-defined entry values cannot overlap the first
+statement's temporary range. If there are no receipts, no bound is needed. -/
+def nativeEntryBoundB {f : Clif.Function} (body : NativeCheckedBody f) (dests : List Nat) : Bool :=
+  (body.state.receipts[0]?).all fun r => dests.all fun x => decide
+    (nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg)
+
+theorem nativeEntryBoundB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    {dests : List Nat} {args : List Clif.Val} {regs : Clif.Regs} {r : LowerStmtReceipt}
+    (h : nativeEntryBoundB body dests = true)
+    (hr : body.state.receipts[0]? = some r)
+    (hregs : Clif.Regs.empty.setMany dests args = some regs) :
+    NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      r.before.nextVreg regs := by
+  have hbelow : NativeRegsBelow
+      (nativeResolvedNum body.state.alias (body.state.alias.size + 1)) 0 Clif.Regs.empty := by
+    intro x v hx
+    cases hx
+  exact hbelow.setMany (Nat.zero_le _) hregs (by simpa [nativeEntryBoundB, hr] using h)
+
+/-- Source function entry defines only the checked ABI arguments. -/
+theorem nativeEntryBoundB_enterFunc {f : Clif.Function} {body : NativeCheckedBody f}
+    {b : Clif.Block} {args : List Clif.Val} {fr : Clif.Frame} {cm cm' : Clif.Mem}
+    {r : LowerStmtReceipt}
+    (hb : f.entry? = some b) (he : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (h : nativeEntryBoundB body (b.params.map Prod.fst) = true)
+    (hr : body.state.receipts[0]? = some r) :
+    NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+      r.before.nextVreg fr.regs := by
+  obtain ⟨target, regs, ht, _, _, hregs, _, hfr⟩ := Opt.enterFunc_ok he
+  rw [hb] at ht
+  cases ht
+  rw [hfr]
+  exact nativeEntryBoundB_sound h hr hregs
+
+/-- Check the lowered context for the values defined at source function
+entry. An entry parameter must not be attributed to an instruction. -/
+def nativeEntryDFGB (ctx : Ctx) (b : Clif.Block) : Bool :=
+  b.params.all fun (x, ty) =>
+    decide (ctx.valueType? x = some (CTy.ofClif ty)) && (ctx.defInst? x).isNone
+
+theorem nativeEntryDFGB_param {ctx : Ctx} {b : Clif.Block} {q : Nat × Clif.Ty}
+    (h : nativeEntryDFGB ctx b = true) (hq : q ∈ b.params) :
+    ctx.valueType? q.1 = some (CTy.ofClif q.2) ∧ ctx.defInst? q.1 = none := by
+  have hc := List.all_eq_true.mp h q hq
+  change (decide (ctx.valueType? q.1 = some (CTy.ofClif q.2)) &&
+    (ctx.defInst? q.1).isNone) = true at hc
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+  exact ⟨hc.1, by cases hd : ctx.defInst? q.1 <;> simp_all⟩
+
+theorem nativeEntryDFGB_sound {f : Clif.Function} {ctx : Ctx} {b : Clif.Block}
+    {args : List Clif.Val} {fr : Clif.Frame} {cm cm' : Clif.Mem}
+    (hb : f.entry? = some b) (he : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (hnd : (b.params.map Prod.fst).Nodup) (h : nativeEntryDFGB ctx b = true) :
+    DFGCons ctx fr := by
+  obtain ⟨entry, regs, hentry, _, htypes, hset, _, hfr⟩ := Opt.enterFunc_ok he
+  rw [hb] at hentry
+  cases hentry
+  have hparam : ∀ x v, fr.regs x = some v → x ∈ b.params.map Prod.fst := by
+    intro x v hx
+    by_cases hn : x ∈ b.params.map Prod.fst
+    · exact hn
+    · have hr := Driver.setMany_other hset hn
+      rw [hfr] at hx
+      change regs x = some v at hx
+      rw [hx] at hr
+      cases hr
+  refine ⟨?_, ?_⟩
+  · intro x j info cl v hdef _ _ _ hx
+    obtain ⟨q, hq, hqx⟩ := List.mem_map.mp (hparam x v hx)
+    have hc := (nativeEntryDFGB_param h hq).2
+    rw [hqx, hdef] at hc
+    cases hc
+  · intro x ty v hty hx
+    have hm := hparam x v hx
+    rw [hfr] at hx
+    obtain ⟨q, hq, hqx, hv⟩ := Driver.setMany_param_ty hset hnd htypes hm hx
+    have hc := (nativeEntryDFGB_param h hq).1
+    rw [hqx, hty] at hc
+    exact (congrArg CTy.ofClif hv).trans (Option.some.inj hc).symm
+
 /-- Dynamic source invariants for one successful statement of a checked native block. -/
 structure NativeSourceStep {f : Clif.Function} (body : NativeCheckedBody f)
     (Rd : BitVec 64 → Prop) (env : Clif.Env) (p : Clif.Program)
@@ -421,7 +502,8 @@ theorem NativeSourceStep.transition {f : Clif.Function} {body : NativeCheckedBod
     (hr : body.state.receipts[i]? = some r) :
     ∃ stmt rest vals regs mem, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) ∧
       s.frame.body = stmt :: rest ∧ s.frame.regs.setMany stmt.results vals = some regs ∧
-      t = { s with frame := { s.frame with regs, body := rest }, mem } := by
+      t = { s with frame := { s.frame with regs, body := rest }, mem } ∧
+      t.mem.allocs = s.mem.allocs ∧ Clif.evalInst s.frame s.mem stmt.inst = .ok (vals, mem) := by
   obtain ⟨stmt, rest, hs, hb⟩ := h.source
   obtain ⟨_, _, _, hnc, _, _, _⟩ :=
     nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
@@ -442,7 +524,7 @@ theorem NativeSourceStep.transition {f : Clif.Function} {body : NativeCheckedBod
     split at hstep
     · rename_i regs hset
       cases hstep
-      exact ⟨stmt, rest, vals, regs, cm, hs, hb, hset, rfl⟩
+      exact ⟨stmt, rest, vals, regs, cm, hs, hb, hset, rfl, evalInst_allocs he, he⟩
     · cases hstep
 
 /-- Propagate the resolved-register bound across a successful CLIF statement.
@@ -459,7 +541,7 @@ theorem NativeSourceStep.regsBelow {f : Clif.Function} {body : NativeCheckedBody
       stmt.results.all (fun x => decide (gn x < hi)) = true) →
     NativeRegsBelow gn hi t.frame.regs := by
   intro gn hbelow hnew
-  obtain ⟨stmt, _, _, _, _, hs, _, hset, rfl⟩ := h.transition hready hr
+  obtain ⟨stmt, _, _, _, _, hs, _, hset, rfl, _, _⟩ := h.transition hready hr
   exact hbelow.setMany hle hset (hnew stmt hs)
 
 /-- A complete statement trace leaves the original terminator ready to run. -/
@@ -481,7 +563,7 @@ theorem nativeTrace_term {f : Clif.Function} {body : NativeCheckedBody f}
       intro hj
       have hj' : j < n := by omega
       obtain ⟨hl, hf, ht⟩ := ih (by omega)
-      obtain ⟨stmt, rest, regs, vals, mem, _, hbody, _, hs⟩ :=
+      obtain ⟨_, rest, _, _, _, _, hbody, _, hs, _, _⟩ :=
         (htrace j hj').transition hready (hr j hj')
       rw [hbody] at hl
       change rest.length + 1 + j = n at hl
@@ -530,6 +612,179 @@ theorem NativeCheckedBody.statement_at {f : Clif.Function} (body : NativeChecked
   obtain ⟨r, _, _, hr, hblock, _⟩ := body.statement
     (nativeSourceAt hb (List.getElem?_eq_getElem hj))
   exact ⟨r, hr, hblock⟩
+
+/-- A readable allocation footprint remains sufficient after stores
+initialize previously uninitialized bytes. -/
+theorem native_initIn_of_allocs {Rd : BitVec 64 → Prop} {cm cm' : Clif.Mem}
+    (h : ∀ a, cm.valid a 1 = true → Rd (BitVec.ofNat 64 a))
+    (ha : cm'.allocs = cm.allocs) : InitIn Rd cm' := by
+  intro a hv _
+  exact h a (by simpa only [Clif.Mem.valid, ha] using hv)
+
+/-- Check that the result type inferred for each produced value agrees
+with the type of its SSA name in the lowering context. -/
+def nativeResultTypesB (ctx : Ctx) (r : LowerStmtReceipt) : Bool :=
+  (ctx.insts[r.inst]?).any fun info =>
+    (info.results.zip info.resTys).all fun (x, ty) => decide (ctx.valueType? x = some ty)
+
+theorem NativeSourceStep.frameTyped {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
+    (h : NativeSourceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (hr : body.state.receipts[i]? = some r) (hctx : nativeQCtxCheck f body.ctx = true)
+    (hc : nativeResultTypesB body.ctx r = true) :
+    FrameTyped body.ctx t.frame := by
+  obtain ⟨stmt, _, vals, regs, _, hs, _, hset, hnext, _, heval⟩ := h.transition hready hr
+  obtain ⟨r', info, _, hrow, _, hi, hinst, hresults, _, _, _⟩ := body.statement hs
+  rw [hr] at hrow
+  cases hrow
+  obtain ⟨_, _, _, _, hnd, _, _⟩ :=
+    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+  obtain ⟨tys, htys, hmeta, _⟩ := (nativeQCtxCheck_sound hctx).resTys _ _ _ hi hinst
+  have hty := Driver.evalInst_types heval htys
+  simp only [nativeResultTypesB, hi, Option.any] at hc
+  intro x ty v ht hv
+  rw [hnext] at hv
+  change regs x = some v at hv
+  by_cases hx : x ∈ stmt.results
+  · obtain ⟨j, value, hj, hm, hvalue⟩ := Driver.setMany_mem hset hnd x hx
+    rw [hv] at hvalue
+    cases hvalue
+    have hmt : info.resTys[j]? = some (CTy.ofClif v.ty) := by
+      rw [hmeta, ← hty]
+      simp [List.getElem?_map, hm]
+    have hjs : info.results[j]? = some x := by simpa only [hresults] using hj
+    have hzip : (info.results.zip info.resTys)[j]? = some (x, CTy.ofClif v.ty) :=
+      List.getElem?_zip_eq_some.mpr ⟨hjs, hmt⟩
+    have hh := List.all_eq_true.mp hc _ (List.mem_of_getElem? hzip)
+    change decide (body.ctx.valueType? x = some (CTy.ofClif v.ty)) = true at hh
+    exact Option.some.inj ((of_decide_eq_true hh).symm.trans ht)
+  · exact h.dfg.2 x ty v ht ((Driver.setMany_other hset hx).symm.trans hv)
+
+/-- The write set may not invalidate an inherited pure definition. -/
+def NativeDFGStep (ctx : Ctx) (r : LowerStmtReceipt) (fr : Clif.Frame) (stmt : Clif.Stmt) : Prop :=
+  (∀ x ∈ stmt.results, ctx.defInst? x = some r.inst) ∧
+  (∀ y ∈ Driver.instArgs stmt.inst, y ∉ stmt.results) ∧
+  (∀ x d info cl v, x ∉ stmt.results → fr.regs x = some v →
+    ctx.defInst? x = some d → ctx.insts[d]? = some info →
+    info.clif = some cl → pureInst cl = true →
+    ∀ y ∈ Driver.instArgs cl, y ∉ stmt.results)
+
+/-- Preserve DFG consistency when the statement writes its own definitions
+without overwriting operands of inherited pure definitions. -/
+theorem NativeSourceStep.dfg_next {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
+    (h : NativeSourceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (hr : body.state.receipts[i]? = some r) (hctx : nativeQCtxCheck f body.ctx = true)
+    (hresult : nativeResultTypesB body.ctx r = true)
+    (hssa : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      NativeDFGStep body.ctx r s.frame stmt) :
+    DFGCons body.ctx t.frame := by
+  refine ⟨?_, h.frameTyped hready hr hctx hresult⟩
+  obtain ⟨stmt, rest, vals, regs, _, hs, _, hset, hnext, _, heval⟩ := h.transition hready hr
+  obtain ⟨howner, hself, hstable⟩ := hssa stmt hs
+  obtain ⟨r', info, _, hrow, _, hi, hinst, hresults, _, _, _⟩ := body.statement hs
+  rw [hr] at hrow
+  cases hrow
+  obtain ⟨_, _, _, _, hnd, _, _⟩ :=
+    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+  intro x d old cl v hd hdi hcl hp hv
+  rw [hnext] at hv ⊢
+  change regs x = some v at hv
+  by_cases hx : x ∈ stmt.results
+  · have hd' := howner x hx
+    rw [hd] at hd'
+    cases hd'
+    rw [hi] at hdi
+    cases hdi
+    rw [hinst] at hcl
+    cases hcl
+    obtain ⟨_, hall⟩ := Driver.evalInst_pure hp heval
+    obtain ⟨j, v', hj, hv', hvx⟩ := Driver.setMany_mem hset hnd x hx
+    rw [hv] at hvx
+    cases hvx
+    refine ⟨vals, fun cm => ?_, ?_⟩
+    · rw [← hall cm]
+      refine Driver.evalInst_congr (fr := s.frame) (fr' := { s.frame with regs, body := rest })
+        rfl rfl cm _ (fun y hy => Driver.setMany_other hset (hself y hy))
+    · rw [hresults]
+      exact Driver.lookup_zip_nodup hnd (Driver.setMany_length hset) j x _ hj hv'
+  · have hxv := (Driver.setMany_other hset hx).symm.trans hv
+    obtain ⟨values, he, hv'⟩ := h.dfg.1 x d old cl v hd hdi hcl hp hxv
+    refine ⟨values, fun cm => ?_, hv'⟩
+    rw [← he cm]
+    exact Driver.evalInst_congr (fr := s.frame) (fr' := { s.frame with regs, body := rest })
+      rfl rfl cm _ (fun y hy =>
+        Driver.setMany_other hset (hstable x d old cl v hx hxv hd hdi hcl hp y hy))
+
+def nativeBodyTypesB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  body.state.receipts.all (nativeResultTypesB body.ctx)
+
+theorem nativeBodyTypesB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeBodyTypesB body = true) {i : Nat} {r : LowerStmtReceipt}
+    (hr : body.state.receipts[i]? = some r) : nativeResultTypesB body.ctx r = true :=
+  Array.all_eq_true_iff_forall_mem.mp h r (Array.mem_of_getElem? hr)
+
+def NativeBlockDFG {f : Clif.Function} (body : NativeCheckedBody f) (bi n : Nat)
+    (s : Nat → Clif.State) : Prop :=
+  ∀ j < n, ∀ r stmt, body.state.receipts[nativeBlockStart f bi + j]? = some r →
+    (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+    NativeDFGStep body.ctx r (s j).frame stmt
+
+/-- Recover per-statement receipt witnesses from an actual successful CLIF
+trace, carrying DFG consistency forward from block entry. -/
+theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeCheckedBody f)
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {bi : Nat} {b : Clif.Block} {s : Nat → Clif.State}
+    (hb : f.blocks[bi]? = some b) (hready : nativeBodyReadyB body = true)
+    (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = body.ctx.func)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (hctx : nativeQCtxCheck f body.ctx = true) (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
+    (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem) :
+    ∃ r : Nat → LowerStmtReceipt,
+      (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
+      (∀ j < b.body.length,
+        NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1))) ∧
+      DFGCons body.ctx (s b.body.length).frame := by
+  classical
+  let r := fun j => if hj : j < b.body.length then (body.statement_at hb hj).choose
+    else ⟨0, 0, 0, body.state.st, body.state.st, [], []⟩
+  have hr : ∀ j (hj : j < b.body.length),
+      body.state.receipts[nativeBlockStart f bi + j]? = some (r j) :=
+    fun j hj => by simpa [r, hj] using (body.statement_at hb hj).choose_spec.1
+  have mkStep : ∀ j (hj : j < b.body.length), (s j).frame.body = b.body.drop j →
+      (s j).frame.func = body.ctx.func → (s j).mem.allocs = (s 0).mem.allocs →
+      DFGCons body.ctx (s j).frame →
+      NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1)) := by
+    intro j hj hdrop hfunc halloc hcons
+    exact ⟨⟨b.body[j], b.body.drop (j + 1),
+        nativeSourceAt hb (List.getElem?_eq_getElem hj),
+        hdrop.trans (List.drop_eq_getElem_cons hj)⟩,
+      hstep j hj, hfunc, hcons, hread j hj halloc⟩
+  have frames : ∀ j ≤ b.body.length,
+      (s j).frame.body = b.body.drop j ∧ (s j).frame.func = body.ctx.func ∧
+      (s j).mem.allocs = (s 0).mem.allocs ∧ DFGCons body.ctx (s j).frame := by
+    intro j
+    induction j with
+    | zero => exact fun _ => ⟨by simpa using hbody, hf, rfl, hdfg⟩
+    | succ j ih =>
+      intro hn
+      have hj : j < b.body.length := by omega
+      obtain ⟨hdrop, hfunc, halloc, hcons⟩ := ih (by omega)
+      have hcur := mkStep j hj hdrop hfunc halloc hcons
+      obtain ⟨_, rest, _, _, _, _, hremaining, _, hnext, hsame, _⟩ :=
+        hcur.transition hready (hr j hj)
+      have hrest : rest = b.body.drop (j + 1) := (List.cons.inj
+        (hremaining.symm.trans (hdrop.trans (List.drop_eq_getElem_cons hj)))).2
+      exact ⟨by rw [hnext]; exact hrest, by rw [hnext]; exact hfunc, hsame.trans halloc,
+        hcur.dfg_next hready (hr j hj) hctx (nativeBodyTypesB_sound htypes (hr j hj))
+          (fun stmt hs => hssa j hj (r j) stmt (hr j hj) hs)⟩
+  refine ⟨r, hr, ?_, (frames _ (Nat.le_refl _)).2.2.2⟩
+  intro j hj
+  obtain ⟨hdrop, hfunc, halloc, hcons⟩ := frames j (by omega)
+  exact mkStep j hj hdrop hfunc halloc hcons
 
 /-- Check that the next statement's fresh range cannot clobber any
 previous result. Only the current result destinations need inspection. -/
@@ -745,5 +1000,99 @@ theorem NativeCheckedBody.source_block_return {F Rd : BitVec 64 → Prop}
   obtain ⟨outs, hstep, hlen, hres⟩ :=
     nativeReturn_source_values hret body hb ht hv hc ρ' w' hvals VHolds hheld'
   exact ⟨outs, w', hp.trans (Star.single hstep), hmem, hlen, hres⟩
+
+/-- Run an original CLIF block's statement prefix to the checked VCode
+terminator. The trace positions and lowering boundaries are derived here. -/
+theorem NativeCheckedBody.checked_prefix {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    {bi entry : Nat} {b : Clif.Block} {vb : VBlock} {s : Nat → Clif.State}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hlayout : nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true)
+    (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
+    (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
+    (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
+    (hbound : 0 < b.body.length → ∀ r,
+      body.state.receipts[nativeBlockStart f bi]? = some r →
+      NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+        r.before.nextVreg (s 0).frame.regs)
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    let dst := s b.body.length
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd fn base))
+      (.run ⟨bi, entry, ρ, w⟩) (.run ⟨bi, vb.insts.size - 1, ρ', w'⟩) ∧
+      ValsHeld dst.frame (ρ' ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)) ∧
+      MR dst.frame.slots dst.mem w' ∧ dst.frame.body = [] ∧ dst.frame.func = f ∧
+      dst.frame.term = b.term ∧ DFGCons body.ctx dst.frame := by
+  have hfctx := hf.trans (nativeQCtxCheck_sound hctx).func.symm
+  obtain ⟨r, hr, htrace, hdfg'⟩ :=
+    body.source_trace hb hready hbody hfctx hstep hctx htypes hdfg hssa hread
+  obtain ⟨hblock, hentry, hfinal⟩ := nativeBlockLayoutB_offsets hb hv hlayout hr
+  have hinit : 0 < b.body.length →
+      NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+        (r 0).before.nextVreg (s 0).frame.regs :=
+    fun hn => hbound hn (r 0) (by simpa using hr 0 hn)
+  obtain ⟨ρ', w', hp, hh, hw⟩ :=
+    body.source_prefix hbase hdsem hMR hctx hMRo bi (nativeBlockStart f bi) b.body.length entry
+      s r hr hblock hentry hready htrace hinit (nativeBodyBoundsB_sequence hbounds hr hblock)
+      ρ w hheld hm
+  rw [hfinal] at hp
+  obtain ⟨hempty, hfunc, hterm⟩ := nativeTrace_term hready hr htrace (by rw [hbody])
+  exact ⟨ρ', w', hp, hh, hw, hempty, hfunc.trans hf, hterm.trans ht, hdfg'⟩
+
+/-- Run a checked return block from the original source steps and expose the
+ABI results, including the hidden sret values when present. -/
+theorem NativeCheckedBody.checked_return {F Rd : BitVec 64 → Prop}
+    {fn : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {f : Clif.Function} {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    {bi entry : Nat} {b : Clif.Block} {vb : VBlock} {s : Nat → Clif.State}
+    {xs : List Nat} {vals shadow : List Clif.Val} {cm : Clif.Mem}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hlayout : nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true)
+    (hready : nativeBodyReadyB body = true) (hbounds : nativeBodyBoundsB body = true)
+    (hbody : (s 0).frame.body = b.body) (hf : (s 0).frame.func = f) (ht : (s 0).frame.term = b.term)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (htypes : nativeBodyTypesB body = true)
+    (hdfg : DFGCons body.ctx (s 0).frame) (hssa : NativeBlockDFG body bi b.body.length s)
+    (hread : ∀ j < b.body.length, (s j).mem.allocs = (s 0).mem.allocs → InitIn Rd (s j).mem)
+    (hbound : 0 < b.body.length → ∀ r,
+      body.state.receipts[nativeBlockStart f bi]? = some r →
+      NativeRegsBelow (nativeResolvedNum body.state.alias (body.state.alias.size + 1))
+        r.before.nextVreg (s 0).frame.regs)
+    (hterm : b.term = .ret xs)
+    (hc : nativeReturnB f body.vcode
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) bi = true)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    (hcallers : (s b.body.length).callers = [])
+    (hdone : Clif.step env p (s b.body.length) = .done vals cm)
+    (hshadow : (s b.body.length).frame.getMany (sretRet f) = .ok shadow)
+    (ρ : Nat → CV) (w : Arm.ArmState)
+    (hheld : ValsHeld (s 0).frame
+      (ρ ∘ nativeResolvedNum body.state.alias (body.state.alias.size + 1)))
+    (hm : MR (s 0).frame.slots (s 0).mem w) :
+    ∃ outs w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨bi, entry, ρ, w⟩) (.ret outs w') ∧
+      MR (s b.body.length).frame.slots (s b.body.length).mem w' ∧
+      cm = ((s b.body.length).mem.free ((s b.body.length).frame.slots.map (·.2))).leave ∧
+      outs.length = (vals ++ shadow).length ∧
+      ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  obtain ⟨ρ', w', hp, hh, hm', hempty, _, hsourceTerm, _⟩ :=
+    body.checked_prefix hbase hdsem hMR hctx hMRo hb hv hlayout hready hbounds
+      hbody hf ht hstep htypes hdfg hssa hread hbound ρ w hheld hm
+  have hdone' : Clif.stepTerm env p (s b.body.length) (.ret xs) = .done vals cm := by
+    simpa only [Clif.step, hempty, hsourceTerm, hterm] using hdone
+  obtain ⟨hvals, hmem⟩ := (Driver.stepTerm_ret hcallers).2.2 _ _ hdone'
+  have habi := Driver.getMany_append hvals hshadow
+  obtain ⟨outs, hnext, hlen, hout⟩ :=
+    nativeReturn_source_values hret body hb hterm hv hc ρ' w' habi VHolds hh
+  exact ⟨outs, w', hp.trans (Star.single hnext), hm', hmem, hlen, hout⟩
 
 end E2E
