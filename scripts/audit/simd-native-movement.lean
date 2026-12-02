@@ -99,6 +99,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeTrace_term
 #print axioms E2E.NativeCheckedBody.statement_at
 #print axioms E2E.NativeCheckedBody.trace_of_suffixes
+#print axioms E2E.nativeMixedBodyReadyB_sound
 #print axioms E2E.NativeCheckedBody.source_trace
 #print axioms E2E.NativeCheckedBody.checked_prefix
 #print axioms E2E.NativeCheckedBody.checked_return

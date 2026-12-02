@@ -53,6 +53,35 @@ theorem nativeDirectCallReceiptB_sound {ctx : Ctx} {fn : Clif.FnRef}
         nativeMemoryReplayB_sound hreplay⟩
     · cases h
 
+/-- A mixed body checks each original statement against its own receipt.
+The call branch checks code shape, not the linked callee's behavior. -/
+def nativeMixedStatementReadyB {f : Clif.Function} (body : NativeCheckedBody f)
+    (stmt : Clif.Stmt) (r : LowerStmtReceipt) : Bool :=
+  match stmt.inst with
+  | .call fn args =>
+    decide (r.before.emitted = #[]) && decide (stmt.results.Nodup) &&
+      decide (body.state.alias.size ≤ r.before.nextVreg) && nativeDirectCallReceiptB body.ctx fn args r
+  | _ => nativeStatementReadyB body stmt r
+
+def nativeMixedBodyReadyB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  body.state.receipts.all fun r =>
+    ((body.ctx.insts[r.inst]?).bind (fun info =>
+      info.clif.map fun inst => nativeMixedStatementReadyB body ⟨info.results, inst⟩ r)).getD false
+
+theorem nativeMixedBodyReadyB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeMixedBodyReadyB body = true) {i bi : Nat} {stmt : Clif.Stmt} {r : LowerStmtReceipt}
+    (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, stmt))
+    (hr : body.state.receipts[i]? = some r) :
+    nativeMixedStatementReadyB body stmt r = true := by
+  obtain ⟨r', info, _, hr', _, hi, hc, hres, _, _, _⟩ := body.statement hs
+  rw [hr] at hr'
+  cases hr'
+  obtain ⟨hlt, hget⟩ := Array.getElem?_eq_some_iff.mp hr
+  have hcheck := Array.all_eq_true.mp h i hlt
+  rw [hget] at hcheck
+  cases stmt
+  simpa [hi, hc, hres] using hcheck
+
 /-- The receipt's fresh typed outputs hold the linked callee's declared
 results after the direct call's definition update. -/
 theorem nativeDirectCallReceipt_results {ctx : Ctx} {fn : Clif.FnRef}
