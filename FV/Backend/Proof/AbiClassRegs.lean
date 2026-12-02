@@ -192,15 +192,11 @@ theorem forall₂_ploc_of_nosret : ∀ {ps : List Clif.AbiParam} {ls : List ArgL
 /-- **The registers of the typed placement**: on a signature with at most one `sret` parameter,
 `sigArgLocs`' registers are pairwise distinct and every parameter's location is x8 (`sret`) or of
 its class. -/
-theorem sigArgLocs_regsC {s : Clif.Signature} (h1 : (s.params.filter (·.purpose == .sret)).length ≤ 1)
-    {locs : List ArgLoc} {n : Nat} (h : sigArgLocs s = .ok (locs, n)) :
+theorem paramLocs_regsC {s : Clif.Signature} (h1 : (s.params.filter (·.purpose == .sret)).length ≤ 1)
+    {locs : List ArgLoc} {n : Nat} {bytes : List Nat} (hl : bytes.length = s.params.length)
+    (h : paramLocs s.params bytes = .ok (locs, n)) :
     (locRegs locs).Nodup ∧ Pw2 PLoc s.params locs := by
-  unfold sigArgLocs at h
-  cases hb : sigArgs s with
-  | error e => rw [hb] at h; cases h
-  | ok bytes =>
-    have hl := sigArgs_length hb
-    simp only [hb, bind, Except.bind, paramLocs] at h
+    simp only [paramLocs] at h
     split at h
     · split at h
       · cases h
@@ -231,6 +227,16 @@ theorem sigArgLocs_regsC {s : Clif.Signature} (h1 : (s.params.filter (·.purpose
       rename_i hns
       refine ⟨hnd, forall₂_ploc_of_nosret (fun p hp he => hns ?_) hF⟩
       exact List.any_eq_true.mpr ⟨p, hp, by simp [he]⟩
+
+theorem sigArgLocs_regsC {s : Clif.Signature} (h1 : (s.params.filter (·.purpose == .sret)).length ≤ 1)
+    {locs : List ArgLoc} {n : Nat} (h : sigArgLocs s = .ok (locs, n)) :
+    (locRegs locs).Nodup ∧ Pw2 PLoc s.params locs := by
+  unfold sigArgLocs at h
+  cases hb : sigArgs s with
+  | error e => rw [hb] at h; cases h
+  | ok bytes =>
+    simp only [hb, bind, Except.bind] at h
+    exact paramLocs_regsC h1 (sigArgs_length hb) h
 
 /-! ## The typed entry `Args` -/
 

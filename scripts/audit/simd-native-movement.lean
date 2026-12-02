@@ -227,6 +227,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeDirectExt_refines_return
 #print axioms E2E.nativeCanon_arg
 #print axioms E2E.nativeCanon_mem
+#print axioms E2E.nativeCanon_argsIn
 #print axioms E2E.NativeReceiptArtifact.linked_return
 #print axioms E2E.NativeReceiptArtifact.linked_refines_runWith
 #print axioms Backend.MInst.call_vreg_def_or_clobber
@@ -252,6 +253,16 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.qStackArg_store_suffix_keeps
 #print axioms E2E.qStackArg_checked_suffix_keeps
 #print axioms Backend.Proof.externCtor_native_gen_call_args
+#print axioms Backend.Proof.externCtor_native_gen_call_args_inv
+#print axioms E2E.nativeDirectCallReceiptB_sound
+#print axioms E2E.nativeDirectCallReceipt_results
+#print axioms E2E.nativeDirectCall_seqRun
+#print axioms E2E.nativeArgStores_footprint
+#print axioms E2E.nativeDirectCall_lowerInstOk
+#print axioms E2E.nativeDirectCallReceipt_lowerInstOk
+#print axioms E2E.NativeCheckedBody.stmt_step_of_contract
+#print axioms E2E.NativeCheckedBody.projected_direct_call_step
+#print axioms E2E.NativeCheckedBody.direct_call_dfg_after
 #print axioms Backend.Proof.nativeArgStores_q_slot
 #print axioms E2E.qStackArg_emitted_suffix_keeps
 #print axioms E2E.seqRun_nativeQArgStore_cons

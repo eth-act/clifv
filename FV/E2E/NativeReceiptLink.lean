@@ -1,10 +1,138 @@
 import FV.E2E.NativeReceiptArtifact
 import FV.E2E.LinkArm
 import FV.E2E.CallReturnPins
+import FV.Backend.Proof.AbiClassRegs
 
 namespace E2E
 
 open Backend Backend.Proof
+
+/-- Check the pinned direct-call receipt against its source ABI rows. -/
+def nativeDirectCallReceiptB (ctx : Ctx) (fn : Clif.FnRef) (args : List Clif.ValueId)
+    (r : LowerStmtReceipt) : Bool :=
+  match ctx.func.extern? fn with
+  | none => false
+  | some ext =>
+    match sigArgLocsWithQMem true ext.sig, ext.sig.params.mapM nativeQArgBytes,
+        args.mapM ctx.valueReg?, retRegsC (ext.sig.returns.map retClass) 0 0 with
+    | .ok (locs, area), .ok bytes, some regs, some pins =>
+      let rows := (locs.zip regs).zip bytes
+      let cs := ext.sig.returns.map retClass
+      let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, callDefsC (outDefsC r.before.nextVreg pins cs)⟩
+      decide (args.length = locs.length) && decide (r.results = outRegsC r.before cs) &&
+        decide (r.after.nextVreg = r.before.nextVreg + cs.length) &&
+        decide (r.after.outgoing = max r.before.outgoing area) &&
+        decide (r.after.emitted = r.before.emitted ++ (nativeArgStores rows ++ [MInst.call info]).toArray) &&
+        nativeMemoryReplayB ctx r
+    | _, _, _, _ => false
+
+theorem nativeDirectCallReceiptB_sound {ctx : Ctx} {fn : Clif.FnRef}
+    {args : List Clif.ValueId} {r : LowerStmtReceipt}
+    (h : nativeDirectCallReceiptB ctx fn args r = true) :
+    ∃ ext locs area bytes regs pins,
+      ctx.func.extern? fn = some ext ∧ sigArgLocsWithQMem true ext.sig = .ok (locs, area) ∧
+      ext.sig.params.mapM nativeQArgBytes = .ok bytes ∧ args.mapM ctx.valueReg? = some regs ∧
+      retRegsC (ext.sig.returns.map retClass) 0 0 = some pins ∧
+      args.length = locs.length ∧ r.results = outRegsC r.before (ext.sig.returns.map retClass) ∧
+      r.after.nextVreg = r.before.nextVreg + ext.sig.returns.length ∧
+      r.after.outgoing = max r.before.outgoing area ∧
+      (let rows := (locs.zip regs).zip bytes
+       let defs := outDefsC r.before.nextVreg pins (ext.sig.returns.map retClass)
+       let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, callDefsC defs⟩
+       r.after.emitted = r.before.emitted ++ (nativeArgStores rows ++ [MInst.call info]).toArray) ∧
+      runTerm ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace) := by
+  unfold nativeDirectCallReceiptB at h
+  split at h
+  · cases h
+  · rename_i ext he
+    split at h
+    · rename_i locs area bytes regs pins hl hb hr hp
+      simp only [Bool.and_eq_true, decide_eq_true_eq, List.length_map] at h
+      obtain ⟨⟨⟨⟨⟨ha, hres⟩, hfresh⟩, ho⟩, hem⟩, hreplay⟩ := h
+      exact ⟨ext, locs, area, bytes, regs, pins, he, hl, hb, hr, hp, ha, hres, hfresh, ho, hem,
+        nativeMemoryReplayB_sound hreplay⟩
+    · cases h
+
+/-- The receipt's fresh typed outputs hold the linked callee's declared
+results after the direct call's definition update. -/
+theorem nativeDirectCallReceipt_results {ctx : Ctx} {fn : Clif.FnRef}
+    {args : List Clif.ValueId} {r : LowerStmtReceipt} {ext : Clif.ExtFunc}
+    {fr : Clif.Frame} {ρ : Nat → CV} {vals : List Clif.Val} {outs : List CV}
+    (h : nativeDirectCallReceiptB ctx fn args r = true)
+    (hext : ctx.func.extern? fn = some ext)
+    (hlen : vals.length = ext.sig.returns.length) (hhold : AllHold vals outs) :
+    ∃ pins, retRegsC (ext.sig.returns.map retClass) 0 0 = some pins ∧
+      ResultsHeld r.before.nextVreg fr r.results vals
+        (writeV ρ ((callDefOpsC (outDefsC r.before.nextVreg pins (ext.sig.returns.map retClass))).zip outs)) := by
+  obtain ⟨e, _, _, _, _, pins, he, _, _, _, hp, _, hres, _, _, _, _⟩ :=
+    nativeDirectCallReceiptB_sound h
+  rw [hext] at he
+  cases he
+  refine ⟨pins, hp, ?_⟩
+  rw [hres]
+  exact resultsHeld_callC (retRegsC_pins hp).1 (by simpa using hlen) hhold
+
+private theorem nativeCall_valueRegs {f : Clif.Function} {ctx : Ctx}
+    (hctx : CtxInvT f ctx true) :
+    ∀ {args : List Nat} {regs : List Reg}, args.mapM ctx.valueReg? = some regs →
+      regs = args.map fun x => .vreg x (valClassOf ctx x)
+  | [], _, h => by simpa using h.symm
+  | x :: xs, _, h => by
+    simp only [List.mapM_cons, Option.bind_eq_bind, Option.bind_eq_some_iff, Option.pure_def,
+      Option.some.injEq] at h
+    obtain ⟨r, hr, rs, hrs, rfl⟩ := h
+    rw [hctx.valueReg x r hr, nativeCall_valueRegs hctx hrs]
+    rfl
+
+/-- Apply the native direct-call fragment proof to the exact instructions
+in the pinned selector's checked statement receipt. -/
+theorem nativeDirectCallReceipt_lowerInstOk {F Rd : BitVec 64 → Prop}
+    {ctx : FnCtx} {base : Sem} {MR : MemRelT} {env : Clif.Env} {p : Clif.Program}
+    {syms : String → Option Nat} {f : Clif.Function} {lctx : Ctx}
+    {fn : Clif.FnRef} {args results : List Nat} {r : LowerStmtReceipt}
+    {ext : Clif.ExtFunc} {locs : List ArgLoc} {bytes : List Nat} {area : Nat}
+    (hcheck : nativeDirectCallReceiptB lctx fn args r = true) (hctx : nativeQCtxCheck f lctx = true)
+    (he : lctx.func.extern? fn = some ext)
+    (hl : sigArgLocsWithQMem true ext.sig = .ok (locs, area))
+    (hb : ext.sig.params.mapM nativeQArgBytes = .ok bytes)
+    (hempty : r.before.emitted = #[])
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR)
+    (letcls : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (valClassOf lctx e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (valClassOf lctx e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    (hcall : ∀ pins, retRegsC (ext.sig.returns.map retClass) 0 0 = some pins →
+      let L := liftC (valClassOf lctx) (regPairsOf ((locs.zip args).zip bytes))
+      let D := outDefsC r.before.nextVreg pins (ext.sig.returns.map retClass)
+      ∀ fr cm ρ vals cm', fr.func = lctx.func → ValsHeld fr ρ → DFGCons lctx fr →
+        instOutcome env p fr cm (.call fn args) = .ok (vals, cm') →
+        vals.length = ext.sig.returns.length ∧ ∀ mid, MR fr.slots cm mid →
+          (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+            Arm.read_mem_bytes e.2.2 (spOf mid + BitVec.ofNat 64 e.1) mid =
+              (ρ e.2.1).setWidth (e.2.2 * 8)) →
+          ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym ext.name, argPairsC L, callDefsC D⟩)
+            (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR fr.slots cm' t) :
+    LowerInstOkR Rd (withQMem F Rd ctx base) MR env p lctx (.call fn args) results
+      r.before r.results r.after r.after.emitted.toList := by
+  obtain ⟨e, ls, a, bs, rs, pins, he', hl', hb', hrs, hp, hlen, hres, hfresh, _, hem, _⟩ :=
+    nativeDirectCallReceiptB_sound hcheck
+  rw [he] at he'
+  cases he'
+  obtain ⟨hls, ha⟩ := Prod.mk.inj (Except.ok.inj (hl'.symm.trans hl))
+  have hbs := Except.ok.inj (hb'.symm.trans hb)
+  subst ls a bs
+  dsimp only at hem
+  rw [nativeCall_valueRegs (nativeQCtxCheck_sound hctx) hrs, hempty, Array.empty_append,
+    zip3_map, argRegPairs_mapC,
+    ← zip3_map (fun x => Reg.vreg x (valClassOf lctx x)) locs args bytes] at hem
+  obtain ⟨bs, ls, a, hbs, hls, _, _, _, hslots, _⟩ :=
+    nativeQStackLayoutB_sound (nativeQStackLayoutB_complete hl)
+  obtain ⟨hls', ha'⟩ := Prod.mk.inj (Except.ok.inj (hls.symm.trans hl))
+  have hbs' := Except.ok.inj (hbs.symm.trans hb)
+  subst ls a bs
+  rw [hres, hem, List.toList_toArray]
+  exact nativeDirectCall_lowerInstOk hM hFP hMR hOut (valClassOf lctx) locs args bytes hlen.symm
+    hslots letcls (retRegsC_pins hp).1 (by simpa using hfresh) (by simpa only [List.length_map] using hcall pins hp)
 
 /-- Check that all returns in the prepared code use the same ABI pins.
 Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
@@ -197,7 +325,146 @@ image unchanged. -/
 theorem nativeCanon_mem {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
     {w : Arm.ArmState} {a : BitVec 64} (ha : ¬ L.Img a) :
     (nativeCanon L locs uses w).mem a = w.mem a := by
-  rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, if_neg ha]
+  rw [nativeCanon, Arm.ArmState.mem_w_eq_mem, placeArgs_mem, mem_withImg, ite_eq_right ha]
+
+/-- Transfer a stack argument across the canonical caller overlay. Neither
+register placement nor image installation can change the argument bytes. -/
+theorem nativeCanon_stackArgAt {L : LinkSys} {locs : List ArgLoc} {uses : List CV}
+    {w : Arm.ArmState} {v : Clif.Val} {off : Nat}
+    (hp : ∀ r ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none), PlainReg r)
+    (hsp : Reg.x 31 ∉ (locs.filterMap fun | .reg q => some q | .stack _ => none))
+    (hv : StackArgAt v off w)
+    (himg : ∀ k < v.ty.bytes, ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
+    StackArgAt v off (nativeCanon L locs uses w) := by
+  have hs : spv (nativeCanon L locs uses w) = spv w := by
+    have h := regVal_foldl_other (r := .x 31) (.inl ⟨31, by decide, rfl⟩)
+      _ uses (L.withImg w) hp hsp
+    apply setWidth128_inj
+    simp only [regVal] at h
+    rw [show rnum 31 = 31#5 from rfl] at h
+    simpa only [nativeCanon, spv, placeArgs, r_withImg,
+      Arm.r_of_w_different (by decide : Arm.StateField.GPR 31#5 ≠ .PC)] using h
+  have hprog : (nativeCanon L locs uses w).program = w.program := by
+    rw [nativeCanon, Arm.w_program, placeArgs_program, program_withImg]
+  refine ⟨by simpa only [hs] using hv.fits, ?_, ?_⟩
+  · intro k hk
+    simpa only [CodeAddr, hs, hprog] using hv.noCode k hk
+  · rw [hs, read_mem_bytes_congr (s := nativeCanon L locs uses w) (t := w)]
+    · exact hv.bytes
+    · intro k hk
+      rw [BitVec.add_assoc, ← BitVec.ofNat_add]
+      exact nativeCanon_mem (himg k hk)
+
+private theorem nativeCallRows_pins (locs : List ArgLoc) (args : List Clif.Val)
+    (hlen : locs.length = args.length) :
+    ((locs.zip args).filterMap fun (loc, v) =>
+      match loc with | .reg r => some (r, v) | .stack _ => none).map Prod.fst =
+      locs.filterMap (fun | .reg r => some r | .stack _ => none) := by
+  induction locs generalizing args with
+  | nil => rfl
+  | cons loc locs ih =>
+    cases args with
+    | nil => simp at hlen
+    | cons v args =>
+      have he := ih args (by simpa using hlen)
+      cases loc <;> simp [he]
+
+/-- Turn checked operand and outgoing-stack rows into the callee's ABI
+entry relation at the state used by the native linked interpreter. -/
+theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Clif.Val}
+    {locs : List ArgLoc} {uses : List CV} {w : Arm.ArmState} {area : Nat}
+    {ids bytes : List Nat} {ρ : Nat → CV}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hsret : (sig.params.filter (·.purpose == .sret)).length ≤ 1)
+    (hrows : let rows := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      rows.length = uses.length ∧ ∀ (i : Nat) (r : Reg) (v : Clif.Val) (u : CV),
+        rows[i]? = some (r, v) → uses[i]? = some u →
+        VHolds v u ∧ (∀ n, r = Reg.x n → v.ty.width ≤ 64))
+    (hb : sig.params.mapM nativeQArgBytes = .ok bytes)
+    (hbytesEq : bytes = args.map (fun v => v.ty.bytes))
+    (hids : ids.length = args.length) (hfit : (spv w).toNat + area ≤ 2 ^ 64)
+    (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
+      VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
+    (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
+      Arm.read_mem_bytes e.2.2 (spv w + BitVec.ofNat 64 e.1) w = (ρ e.2.1).setWidth (e.2.2 * 8))
+    (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args → ∀ k < v.ty.bytes,
+      ¬ CodeAddr w (spv w + BitVec.ofNat 64 (off + k)) ∧
+      ¬ L.Img (spv w + BitVec.ofNat 64 (off + k))) :
+    NativeQArgsIn sig args (nativeCanon L locs uses w) := by
+  obtain ⟨bs, ls, a, hbytes, ha, hlen, hblen, _, hslots, hlocs⟩ :=
+    nativeQStackLayoutB_sound (nativeQStackLayoutB_complete hl)
+  obtain ⟨hls, harea⟩ := Prod.mk.inj (Except.ok.inj (ha.symm.trans hl))
+  subst ls a
+  have hbe := Except.ok.inj (hbytes.symm.trans hb)
+  subst bs
+  have hplace : paramLocs sig.params bytes = .ok (locs, area) := by
+    simp only [sigArgLocsWithQMem, ite_true, hbytes, bind, Except.bind, nativeQParamLocs] at hl
+    cases h : paramLocs sig.params bytes with
+    | error msg => simp [h] at hl
+    | ok pair =>
+      obtain ⟨ls, a⟩ := pair
+      by_cases hg : nativeQLayoutB sig bytes ls a = true
+      · simpa [h, hg, bind, Except.bind, pure, Except.pure] using hl
+      · simp [h, hg, throw, throwThe, MonadExceptOf.throw] at hl
+  have hnd := (Spill.paramLocs_regsC hsret hblen hplace).1
+  have hlen' : locs.length = args.length := by
+    rw [hlen]
+    simpa using (congrArg List.length ht).symm
+  have hpin : ∀ r ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none),
+      nativeQArgLocB (.reg r) = true := by
+    intro r hr
+    obtain ⟨l, hl, he⟩ := List.mem_filterMap.mp hr
+    cases l with
+    | stack _ => cases he
+    | reg q =>
+      cases he
+      exact List.all_eq_true.mp hlocs _ hl
+  have hp : ∀ r ∈ (locs.filterMap fun | .reg q => some q | .stack _ => none), PlainReg r := by
+    intro r hr
+    have h := hpin r hr
+    cases r <;> simp [nativeQArgLocB] at h
+    · exact .inl ⟨_, by omega, rfl⟩
+    · exact .inr ⟨_, by omega, rfl⟩
+  have hsp : Reg.x 31 ∉ (locs.filterMap fun | .reg q => some q | .stack _ => none) := by
+    intro h
+    have hx := hpin _ h
+    simp [nativeQArgLocB] at hx
+  apply nativeQArgsIn_of_call_rows hl ht hlen' _
+    (fun off v hm => nativeCanon_stackArgAt hp hsp
+      (nativeStackArgs_of_outgoing_reads hids hbytesEq hslots hfit hvals
+        (fun off v hm k hk => (hstack off v hm k hk).1) hreads off v hm)
+      (fun k hk => (hstack off v hm k hk).2))
+  let rows := (locs.zip args).filterMap fun (loc, v) =>
+    match loc with | .reg r => some (r, v) | .stack _ => none
+  change AllHold (rows.map Prod.snd) (rows.map fun p => regVal (nativeCanon L locs uses w) p.1)
+  refine ⟨by simp, ?_⟩
+  intro j v x hv hx
+  rw [List.getElem?_map] at hv hx
+  cases hrow : rows[j]? with
+  | none => simp [hrow] at hv
+  | some row =>
+    obtain ⟨r, val⟩ := row
+    simp only [hrow, Option.map_some, Option.some.injEq] at hv hx
+    subst v x
+    have hj := (List.getElem?_eq_some_iff.mp hrow).1
+    have hj' : j < uses.length := hrows.1 ▸ hj
+    let u := uses[j]'hj'
+    have hu : uses[j]? = some u := List.getElem?_eq_getElem hj'
+    have hr : (locs.filterMap fun | .reg r => some r | .stack _ => none)[j]? = some r := by
+      rw [← nativeCallRows_pins locs args hlen']
+      change (rows.map Prod.fst)[j]? = some r
+      rw [List.getElem?_map, hrow]
+      rfl
+    obtain ⟨hval, hw⟩ := hrows.2 j r val u hrow hu
+    rw [nativeCanon_arg hnd hp hr hu]
+    rcases hp r (List.mem_iff_getElem?.mpr ⟨j, hr⟩) with ⟨n, _, rfl⟩ | ⟨n, _, rfl⟩
+    · unfold VHolds normVal lo64 at *
+      rw [BitVec.setWidth_setWidth_of_le _ (show val.ty.width ≤ 128 by have := hw n rfl; omega),
+        BitVec.setWidth_setWidth_of_le _ (hw n rfl)]
+      exact hval
+    · exact hval
 
 /-- Interpret direct program calls with the existing linked machine runner
 but with the mixed GPR/SIMD signature layout. The activation's call premises

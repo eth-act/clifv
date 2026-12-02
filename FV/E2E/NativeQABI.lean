@@ -6,6 +6,7 @@ import FV.Backend.Proof.NativeQContext
 import FV.Backend.Proof.IselCmpRun
 import FV.Backend.Proof.LowerContract
 import FV.Backend.Proof.PairsC
+import FV.Backend.Proof.IselCtlCallF
 
 namespace E2E
 
@@ -445,6 +446,143 @@ theorem nativeArgStores_run_layout {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {ba
   rw [zip3_map, nativeArgStores_map]
   exact hr
 
+private theorem nativeStoreOperands (cls : Nat → RegClass) :
+    ∀ (rows : List (Nat × Nat × Nat)),
+      (∀ e ∈ rows, e.2.2 = 16 → cls e.2.1 = .float) →
+      ∀ m ∈ nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b)),
+        ∃ e ∈ rows, m.operands = .ok #[⟨e.2.1, cls e.2.1, .use, .early, .reg⟩]
+  | [], _, m, hm => by simp [nativeArgStores] at hm
+  | (off, x, b) :: rows, hc, m, hm => by
+    have he : nativeArgStores (((off, x, b) :: rows).map
+        fun (off, x, b) => ((.stack off, .vreg x (cls x)), b)) =
+        (if b = 16 then MInst.store .fpuStore128 (.vreg x (cls x)) (.spOffset off) trustedFlags
+          else stackArgStore (.vreg x (cls x)) b (.spOffset off)) ::
+        nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b)) := by
+      by_cases hb : b = 16 <;> simp [nativeArgStores, hb]
+    rw [he, List.mem_cons] at hm
+    rcases hm with rfl | hm
+    · refine ⟨(off, x, b), List.mem_cons_self, ?_⟩
+      by_cases hb : b = 16
+      · have hf := hc (off, x, b) List.mem_cons_self hb
+        simp only [hb, hf, ite_true]
+        rfl
+      · simpa [hb, argStoreC] using operands_argStoreC cls (off, x, b)
+    · obtain ⟨e, he, hop⟩ :=
+        nativeStoreOperands cls rows (fun e he => hc e (List.mem_cons_of_mem _ he)) m hm
+      exact ⟨e, List.mem_cons_of_mem _ he, hop⟩
+
+/-- The generated store prefix reads only source call arguments and defines
+no virtual registers. This is the footprint needed by alias transport. -/
+theorem nativeArgStores_footprint (cls : Nat → RegClass)
+    (locs : List ArgLoc) (args bytes : List Nat)
+    (hc : ∀ e ∈ stackEnts ((locs.zip args).zip bytes), e.2.2 = 16 → cls e.2.1 = .float)
+    {m : MInst} (hm : m ∈ nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes)) :
+    vdefs m = [] ∧ ∀ x ∈ vuseNums m, x ∈ args := by
+  rw [zip3_map, nativeArgStores_map] at hm
+  obtain ⟨e, he, hop⟩ := nativeStoreOperands cls _ hc m hm
+  refine ⟨by simp [vdefs, hop, Operand.isDef], ?_⟩
+  intro x hx
+  have h : x = e.2.1 := by simpa [vuseNums, hop, Operand.isUse] using hx
+  rw [h]
+  exact map_zip_args (mem_args_of_stackEnts he)
+
+/-- Execute the checked outgoing store prefix and the mixed-class direct
+call as one fragment. The call contract sees the actual post-store world
+and its exact outgoing stack image, not an independently chosen world. -/
+theorem nativeDirectCall_seqRun {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR)
+    (cls : Nat → RegClass) (ρ : Nat → CV) (locs : List ArgLoc) (args bytes : List Nat)
+    (hlen : locs.length = args.length) (hl : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hform : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    {name : String} {L : List (Nat × RegClass × Reg)} {D : List (Reg × Nat × RegClass)}
+    {sl : List (Clif.SlotId × Nat)} {cm cm' : Clif.Mem} {w : Arm.ArmState} {vals : List Clif.Val}
+    (hm : MR sl cm w) (hvals : vals.length = D.length)
+    (hcall : ∀ mid, MR sl cm mid → spOf mid = spOf w →
+      (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+        Arm.read_mem_bytes e.2.2 (spOf w + BitVec.ofNat 64 e.1) mid =
+          (ρ e.2.1).setWidth (e.2.2 * 8)) →
+      ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym name, argPairsC L, callDefsC D⟩)
+        (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR sl cm' t) :
+    ∃ outs t, seqRun (withQMem F Rd ctx base)
+      (nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes) ++
+        [MInst.call ⟨.sym name, argPairsC L, callDefsC D⟩]) ρ w =
+        some (.fall (writeV ρ ((callDefOpsC D).zip outs)) t) ∧ AllHold vals outs ∧ MR sl cm' t := by
+  obtain ⟨mid, hstores, hmid, hsp, hreads⟩ :=
+    nativeArgStores_run_layout hM hFP hMR hOut cls ρ locs args bytes hlen hl hform hm
+  obtain ⟨outs, t, hs, hhold, ht⟩ := hcall mid hmid hsp hreads
+  exact ⟨outs, t, seqRun_append_fall' _ hstores (seqRun_call_symC hs (hhold.1.symm.trans hvals)),
+    hhold, ht⟩
+
+/-- The native direct call satisfies the ordinary statement contract once
+the linked callee interpretation supplies the call result and memory. -/
+theorem nativeDirectCall_lowerInstOk {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} {MR : MemRelT} {area : Nat} {env : Clif.Env} {p : Clif.Program}
+    {lctx : Ctx} {fn : Clif.FnRef} {name : String} {results : List Nat}
+    (hM : MemRefinesR Rd F ctx.slotBase syms base) (hFP : MemRefinesFP Rd F ctx.slotBase base)
+    (hMR : MRStable F MR) (hOut : OutArgsOk F area MR)
+    (cls : Nat → RegClass) (locs : List ArgLoc) (args bytes : List Nat)
+    (hlen : locs.length = args.length) (hl : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hform : ∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+      (cls e.2.1 = .int ∧ (e.2.2 = 1 ∨ e.2.2 = 2 ∨ e.2.2 = 4 ∨ e.2.2 = 8)) ∨
+      (cls e.2.1 = .float ∧ (e.2.2 = 4 ∨ e.2.2 = 8 ∨ e.2.2 = 16)))
+    {st st' : LState} {pins : List Reg} {cs : List RegClass}
+    (hps : pins.length = cs.length) (hfresh : st'.nextVreg = st.nextVreg + cs.length)
+    (hcall : let L := liftC cls (regPairsOf ((locs.zip args).zip bytes))
+     let D := outDefsC st.nextVreg pins cs
+     ∀ fr cm ρ vals cm', fr.func = lctx.func → ValsHeld fr ρ → DFGCons lctx fr →
+       instOutcome env p fr cm (.call fn args) = .ok (vals, cm') →
+       vals.length = cs.length ∧ ∀ mid, MR fr.slots cm mid →
+         (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
+           Arm.read_mem_bytes e.2.2 (spOf mid + BitVec.ofNat 64 e.1) mid =
+             (ρ e.2.1).setWidth (e.2.2 * 8)) →
+         ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym name, argPairsC L, callDefsC D⟩)
+           (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR fr.slots cm' t) :
+    LowerInstOkR Rd (withQMem F Rd ctx base) MR env p lctx (.call fn args) results st
+      (outRegsC st cs) st'
+      (nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes) ++
+        [MInst.call ⟨.sym name, argPairsC (liftC cls (regPairsOf ((locs.zip args).zip bytes))),
+          callDefsC (outDefsC st.nextVreg pins cs)⟩]) := by
+  have hc : ∀ e ∈ stackEnts ((locs.zip args).zip bytes), e.2.2 = 16 → cls e.2.1 = .float := by
+    intro e he hb
+    rcases hform e he with ⟨_, h⟩ | ⟨h, _⟩
+    · omega
+    · exact h
+  refine ⟨by omega, ?_, ?_⟩
+  · intro m hm d hd
+    rcases List.mem_append.mp hm with hm | hm
+    · rw [(nativeArgStores_footprint cls locs args bytes hc hm).1] at hd
+      cases hd
+    · obtain rfl := List.mem_singleton.mp hm
+      rw [vdefs_call_symC, outDefsC_vregs _ hps] at hd
+      obtain ⟨j, hj, rfl⟩ := List.mem_map.mp hd
+      simp only [List.mem_range] at hj
+      omega
+  · intro fr cm ρ w hfr hv hd hm _
+    split
+    · rename_i vals cm' hs
+      obtain ⟨_, inputs, _, _, hget, _, _, _, _⟩ := instOutcome_call_ok hs
+      obtain ⟨hval, hcallee⟩ := hcall fr cm ρ vals cm' hfr hv hd hs
+      obtain ⟨outs, t, hrun, hout, hmem⟩ :=
+        nativeDirectCall_seqRun hM hFP hMR hOut cls ρ locs args bytes hlen hl hform hm
+          (by simpa [outDefsC_length _ hps] using hval)
+          (fun mid hmid hsp hreads => hcallee mid hmid (by simpa only [hsp] using hreads))
+      refine ⟨?_, _, t, hrun, .inr (resultsHeld_callC hps hval hout), hmem⟩
+      intro m hmem x hx
+      apply Or.inr
+      apply usesOk_args hget
+      rcases List.mem_append.mp hmem with hm | hm
+      · exact (nativeArgStores_footprint cls locs args bytes hc hm).2 x hx
+      · obtain rfl := List.mem_singleton.mp hm
+        rw [vuseNums_call_symC, liftC_fst] at hx
+        exact map_zip_args (mem_args_of_regPairs hx)
+    · intro h
+      simp [explicitTrapInst] at h
+    · trivial
+
 /-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
 does not define a register, and passes the updated world to the rest of the
 call fragment. -/
@@ -564,20 +702,14 @@ theorem nativeQArgsIn_of_call_rows {sig : Clif.Signature} {args : List Clif.Val}
     · simp only [List.getElem?_map, hi, Option.map_some]
   | stack off => exact hstack off v hm
 
-/-- Interpret the symbolic outgoing store image as the callee's ABI input.
-The argument IDs, byte widths and source values must agree at the same
-indices; the checked layout supplies each slot's bounds. -/
-theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif.Val}
+/-- Interpret each stack row of the symbolic outgoing store image as the
+corresponding typed ABI argument, independently of register placement. -/
+theorem nativeStackArgs_of_outgoing_reads {args : List Clif.Val}
     {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat} {ids bytes : List Nat} {ρ : Nat → CV}
-    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
-    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
-    (hlen : locs.length = args.length) (hids : ids.length = args.length)
+    (hids : ids.length = args.length)
     (hbytes : bytes = args.map (fun v => v.ty.bytes))
     (hplace : slotsOk (stackSlots locs bytes) 0 area = true)
     (hfit : (spv s).toNat + area ≤ 2 ^ 64)
-    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
-        match loc with | .reg r => some (r, v) | .stack _ => none
-      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
     (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
       VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
     (hcode : ∀ off v, (.stack off, v) ∈ locs.zip args →
@@ -585,8 +717,7 @@ theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif
     (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
       Arm.read_mem_bytes e.2.2 (spv s + BitVec.ofNat 64 e.1) s =
         (ρ e.2.1).setWidth (e.2.2 * 8)) :
-    NativeQArgsIn sig args s := by
-  apply nativeQArgsIn_of_call_rows hl ht hlen huses
+    ∀ off v, (.stack off, v) ∈ locs.zip args → StackArgAt v off s := by
   intro off v hm
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
   obtain ⟨hlo, hv⟩ := List.getElem?_zip_eq_some.mp hi
@@ -606,6 +737,30 @@ theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif
   refine ⟨by omega, hcode off v hm, ?_⟩
   rw [hreads _ hrow, BitVec.setWidth_setWidth_of_le _ hwidth]
   exact hval
+
+/-- Interpret the symbolic outgoing store image and register rows as the
+callee's complete native ABI input. -/
+theorem nativeQArgsIn_of_outgoing_reads {sig : Clif.Signature} {args : List Clif.Val}
+    {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat} {ids bytes : List Nat} {ρ : Nat → CV}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hlen : locs.length = args.length) (hids : ids.length = args.length)
+    (hbytes : bytes = args.map (fun v => v.ty.bytes))
+    (hplace : slotsOk (stackSlots locs bytes) 0 area = true)
+    (hfit : (spv s).toNat + area ≤ 2 ^ 64)
+    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
+    (hvals : ∀ (i x : Nat) v, ids[i]? = some x → args[i]? = some v →
+      VHolds v (ρ x) ∧ v.ty.width ≤ v.ty.bytes * 8)
+    (hcode : ∀ off v, (.stack off, v) ∈ locs.zip args →
+      ∀ k < v.ty.bytes, ¬ CodeAddr s (spv s + BitVec.ofNat 64 (off + k)))
+    (hreads : ∀ e ∈ stackEnts ((locs.zip ids).zip bytes),
+      Arm.read_mem_bytes e.2.2 (spv s + BitVec.ofNat 64 e.1) s =
+        (ρ e.2.1).setWidth (e.2.2 * 8)) :
+    NativeQArgsIn sig args s :=
+  nativeQArgsIn_of_call_rows hl ht hlen huses
+    (nativeStackArgs_of_outgoing_reads hids hbytes hplace hfit hvals hcode hreads)
 
 /-- The entry-state effect of a direct or indirect call preserves every argument
 in a checked native signature, including full V registers and all stack bytes. -/
