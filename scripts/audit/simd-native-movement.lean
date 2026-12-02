@@ -254,6 +254,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.qStackArg_checked_suffix_keeps
 #print axioms Backend.Proof.externCtor_native_gen_call_args
 #print axioms Backend.Proof.externCtor_native_gen_call_args_inv
+#print axioms E2E.nativeDirectCallReceiptB_sound
 #print axioms Backend.Proof.nativeArgStores_q_slot
 #print axioms E2E.qStackArg_emitted_suffix_keeps
 #print axioms E2E.seqRun_nativeQArgStore_cons

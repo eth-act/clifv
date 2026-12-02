@@ -7,6 +7,50 @@ namespace E2E
 
 open Backend Backend.Proof
 
+/-- Check the pinned direct-call receipt against its source ABI rows. -/
+def nativeDirectCallReceiptB (ctx : Ctx) (fn : Clif.FnRef) (args : List Clif.ValueId)
+    (r : LowerStmtReceipt) : Bool :=
+  match ctx.func.extern? fn with
+  | none => false
+  | some ext =>
+    match sigArgLocsWithQMem true ext.sig, ext.sig.params.mapM nativeQArgBytes,
+        args.mapM ctx.valueReg?, retRegsC (ext.sig.returns.map retClass) 0 0,
+        r.results.mapM (fun | [q] => some q | _ => none) with
+    | .ok (locs, area), .ok bytes, some regs, some pins, some dests =>
+      let rows := (locs.zip regs).zip bytes
+      let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, pins.zip dests⟩
+      decide (args.length = locs.length) && decide (dests.length = pins.length) &&
+        decide (r.after.outgoing = max r.before.outgoing area) &&
+        decide (r.after.emitted = r.before.emitted ++ (nativeArgStores rows ++ [MInst.call info]).toArray) &&
+        nativeMemoryReplayB ctx r
+    | _, _, _, _, _ => false
+
+theorem nativeDirectCallReceiptB_sound {ctx : Ctx} {fn : Clif.FnRef}
+    {args : List Clif.ValueId} {r : LowerStmtReceipt}
+    (h : nativeDirectCallReceiptB ctx fn args r = true) :
+    ∃ ext locs area bytes regs pins dests,
+      ctx.func.extern? fn = some ext ∧ sigArgLocsWithQMem true ext.sig = .ok (locs, area) ∧
+      ext.sig.params.mapM nativeQArgBytes = .ok bytes ∧ args.mapM ctx.valueReg? = some regs ∧
+      retRegsC (ext.sig.returns.map retClass) 0 0 = some pins ∧
+      r.results.mapM (fun | [q] => some q | _ => none) = some dests ∧
+      args.length = locs.length ∧ dests.length = pins.length ∧
+      r.after.outgoing = max r.before.outgoing area ∧
+      (let rows := (locs.zip regs).zip bytes
+       let info : CallInfo := ⟨.sym ext.name, argRegPairs rows, pins.zip dests⟩
+       r.after.emitted = r.before.emitted ++ (nativeArgStores rows ++ [MInst.call info]).toArray) ∧
+      runTerm ctx "lower" [.inst r.inst] r.before = .ok (some (.regsVec r.results), r.after, r.trace) := by
+  unfold nativeDirectCallReceiptB at h
+  split at h
+  · cases h
+  · rename_i ext he
+    split at h
+    · rename_i locs area bytes regs pins dests hl hb hr hp hd
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+      obtain ⟨⟨⟨⟨ha, hlen⟩, ho⟩, hem⟩, hreplay⟩ := h
+      exact ⟨ext, locs, area, bytes, regs, pins, dests, he, hl, hb, hr, hp, hd, ha, hlen, ho, hem,
+        nativeMemoryReplayB_sound hreplay⟩
+    · cases h
+
 /-- Check that all returns in the prepared code use the same ABI pins.
 Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
 def nativeReturnPinsB (sig : Clif.Signature) (vc : VCode) : Bool :=
