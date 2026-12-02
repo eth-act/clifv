@@ -177,3 +177,5 @@ import FV.E2E.NativeQMemMachine
 #print axioms Backend.Proof.realizes_value_allCWSFQSelect
 #print axioms Backend.Proof.linesOk_assignedQLoad
 #print axioms Backend.Proof.linesOk_assignedQStore
+#print axioms Backend.Proof.memReads_load_all
+#print axioms Backend.Proof.mload_reads_all
