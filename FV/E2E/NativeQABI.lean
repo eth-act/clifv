@@ -206,6 +206,33 @@ def NativeQArgsIn (sig : Clif.Signature) (args : List Clif.Val) (s : Arm.ArmStat
       | .reg r => VHolds v (regVal s r)
       | .stack off => StackArgAt v off s
 
+/-- Assemble the native call boundary from checked register operands and
+the outgoing stack image. Filter stack rows out of the register operands
+without losing the correspondence between each ABI pin and its source value. -/
+theorem nativeQArgsIn_of_call_rows {sig : Clif.Signature} {args : List Clif.Val}
+    {s : Arm.ArmState} {locs : List ArgLoc} {area : Nat}
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty)
+    (hlen : locs.length = args.length)
+    (huses : let regs := (locs.zip args).filterMap fun (loc, v) =>
+        match loc with | .reg r => some (r, v) | .stack _ => none
+      AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1))
+    (hstack : ∀ off v, (.stack off, v) ∈ locs.zip args → StackArgAt v off s) :
+    NativeQArgsIn sig args s := by
+  refine ⟨locs, area, hl, ht, hlen, ?_⟩
+  intro loc v hm
+  cases loc with
+  | reg r =>
+    let regs := (locs.zip args).filterMap fun (loc, v) =>
+      match loc with | .reg p => some (p, v) | .stack _ => none
+    have hm' : (r, v) ∈ regs := List.mem_filterMap.mpr ⟨(.reg r, v), hm, rfl⟩
+    obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm'
+    change AllHold (regs.map Prod.snd) (regs.map fun p => regVal s p.1) at huses
+    refine huses.2 i v (regVal s r) ?_ ?_
+    · simp only [List.getElem?_map, hi, Option.map_some]
+    · simp only [List.getElem?_map, hi, Option.map_some]
+  | stack off => exact hstack off v hm
+
 /-- The entry-state effect of a direct or indirect call preserves every argument
 in a checked native signature, including full V registers and all stack bytes. -/
 theorem nativeQArgsIn_call {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
