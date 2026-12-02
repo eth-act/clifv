@@ -1,5 +1,6 @@
 import FV.E2E.NativeQCover
 import FV.E2E.RegLevelValueGS
+import FV.E2E.GuardedQSelect
 
 namespace Backend.Proof
 
@@ -25,11 +26,121 @@ private theorem MStep.resem {vc : VCode} {rf : RFunc} {sem sem' : Sem}
     rw [he _ _ _ _ _ _ _ _ rfl hb hi] at hs
     exact .op hb hi hop hsz hs hl hho hcl hn
 
+private theorem withQSelect_sem (R : RL) : E2E.withQSelect R.sem = R.sem := by
+  funext i us w
+  cases i
+  all_goals try rfl
+  case vecCSel d n m c =>
+    change qSelectSem (.vecCSel d n m c) us w = csem R.F R.ctx R.X (.vecCSel d n m c) us w
+    rw [csem_qSelect]
+    rcases us with _ | ⟨a, _ | ⟨b, _ | ⟨x, xs⟩⟩⟩ <;> rfl
+
+/-- An allocated step in the receipt model can be used by the guarded machine
+simulation. The scalar read guard is required on the actual operands only
+when the Q-memory wrapper delegates to the base semantics. -/
+theorem nativeReceipt_step_guarded {R : RL} {Y : BitVec 64 → Prop}
+    {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop} {c c' : MConf CV Arm.ArmState}
+    (h : MStep R.vc (E2E.nativeQSem R.F (fun x => ¬ Y x) R.ctx R.sem) ckeep R.rf c c')
+    (hg : ∀ b k allocs its m w vb i ops, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → i.operands = .ok ops →
+      (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) →
+      (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) →
+      WGuardS R.F R.ctx R.X Ok i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w) :
+    MStep R.vc (E2E.withQMem R.F (fun x => ¬ Y x) R.ctx (R.semGS Ok)) ckeep R.rf c c' := by
+  cases h with
+  | move => exact .move
+  | @op b k allocs its m w vb i ops outs outs' w' ctl m2 c' hb hi hop hsz hs hl hho hcl hn =>
+    refine .op hb hi hop hsz ?_ hl hho hcl hn
+    simp only [E2E.nativeQSem, withQSelect_sem] at hs
+    by_cases hl' : ∃ d am fl, i = .load .fpuLoad128 (.vreg d .float) am fl
+    · obtain ⟨d, am, fl, rfl⟩ := hl'
+      exact hs
+    by_cases hs' : ∃ d am fl, i = .store .fpuStore128 (.vreg d .float) am fl
+    · obtain ⟨d, am, fl, rfl⟩ := hs'
+      generalize List.map (m ·.2) ((ops.zip allocs).toList.filter (·.1.isUse)) = us at hs ⊢
+      cases us <;> exact hs
+    have hnl : ∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl :=
+      fun d am fl he => hl' ⟨d, am, fl, he⟩
+    have hns : ∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl :=
+      fun d am fl he => hs' ⟨d, am, fl, he⟩
+    rw [withQMem_other hnl hns] at hs ⊢
+    have hguard := hg b k allocs its m w vb i ops rfl hb hi hop hnl hns
+    unfold RL.sem at hs
+    unfold RL.semGS csemVGS
+    split
+    · exact hs
+    · contradiction
+
 private theorem legacy_not_qMem {ctx : FnCtx} {i : MInst}
     (h : i.isCtl = true ∨ FormOk ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i) :
     (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) ∧
       (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) := by
   constructor <;> rintro d am fl rfl <;> simp [MInst.isCtl, FormOk, MInst.isPoolLoad, IsQSelectForm] at h
+
+/-- A Q load or store has no allocated havoc or register clobbers. Its
+guarded step identifies the exact successor, not just the item shape. -/
+theorem qMemMStep_det {R : RL} {Fn Rd : BitVec 64 → Prop} {base : Sem}
+    {b k : Nat} {a : Array Loc} {its : List RItem} {m : Loc → CV} {w : Arm.ArmState}
+    {vb : VBlock} {i : MInst} {c₁ c₂ : MConf CV Arm.ArmState}
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
+    (hm : IsQMemForm i) (herr : Arm.r .ERR w = .None)
+    (h₁ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₁)
+    (h₂ : MStep R.vc (E2E.withQMem Fn Rd R.ctx base) ckeep R.rf (.run ⟨b, .op k a :: its, m, w⟩) c₂) :
+    c₁ = c₂ := by
+  obtain ⟨d, am, fl, _, hform⟩ := hm
+  cases h₁ with
+  | op hb₁ hi₁ hop₁ _ hs₁ _ ho₁ hc₁ hn₁ =>
+    rw [hb] at hb₁; cases hb₁
+    rw [hi] at hi₁; cases hi₁
+    cases h₂ with
+    | op hb₂ hi₂ hop₂ _ hs₂ _ ho₂ hc₂ hn₂ =>
+      rw [hb] at hb₂; cases hb₂
+      rw [hi] at hi₂; cases hi₂
+      rw [hop₁] at hop₂; cases hop₂
+      rw [hs₁] at hs₂; cases hs₂
+      obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs₁
+      have hh : havocFrom i .next = none := by
+        rcases hform with rfl | rfl <;> rfl
+      obtain rfl := ho₁.2.1 hh
+      obtain rfl := ho₂.2.1 hh
+      have hn : i.clobbers = [] := by
+        rcases hform with rfl | rfl <;> rfl
+      rw [hn] at hc₁ hc₂
+      cases hn₁
+      cases hn₂
+      congr 3
+      exact funext fun l => (hc₁.1 l (by simp)).trans (hc₂.1 l (by simp)).symm
+
+/-- Exact realization of the allocated successor at a checked Q-memory
+instruction. In particular the outgoing world can be used by the next
+source-corresponding allocated step without a shape-only substitution. -/
+theorem realizes_qMem_exact {R : RL} (hR : R.Wf)
+    {Y : BitVec 64 → Prop} {base : Sem} {s : Arm.ArmState} {j : Nat}
+    {ps : PState} {T : List Line} {b k : Nat} {a : Array Loc} {its : List RItem}
+    {m : Loc → CV} {w : Arm.ArmState} {vb : VBlock} {i : MInst}
+    {c' : MConf CV Arm.ArmState}
+    (hq : QW R s j ps T (.run ⟨b, .op k a :: its, m, w⟩))
+    (hb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i) (hm : IsQMemForm i)
+    (hG : MStep R.vc (E2E.withQMem R.F (fun x => ¬ Y x) R.ctx base) ckeep R.rf
+      (.run ⟨b, .op k a :: its, m, w⟩) c') :
+    ∃ n, R.SegNA Y s j ps T (.run ⟨b, .op k a :: its, m, w⟩) c' n ∧ R.FRFree s n := by
+  have hm₀ := hm
+  obtain ⟨d, am, fl, _, hform⟩ := hm
+  have hsr := q_stRel hq.q
+  have herr : Arm.r .ERR w = .None := by
+    rw [← hsr.world.1 .ERR (by simp [Masked]), hsr.err]
+  have hstep := hG
+  cases hG with
+  | op hb' hi' hop hsz hs hlen _ _ hn =>
+    rw [hb] at hb'; cases hb'
+    rw [hi] at hi'; cases hi'
+    obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs
+    cases hn with
+    | next hk =>
+      obtain ⟨n, d, hreal, hseg, hf⟩ := realizes_guardedQMemNAF hR hq hb hi hform hop hsz hs hlen hk
+      have he := qMemMStep_det hb hi hm₀ herr hreal hstep
+      cases he
+      exact ⟨n, hseg, hf⟩
 
 /-- Counted dispatch for checked native movement, using the scalar/select
 step unchanged on instructions outside guarded Q memory. -/
@@ -84,6 +195,8 @@ theorem realizes_stepNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
         · exact (hn (.inr (.inr (.inr hqsel)))).elim
         · exact hm
       have hOk := hguard b k allocs its m w vb i rfl hb hi hmem
+      have hstep := MStep.op hb hi hop hsz hs hlen hho hcl hn
+      obtain ⟨n, ⟨hq', hgood, hlen'⟩, hf⟩ := realizes_qMem_exact hR hq hb hi hmem hstep
       obtain ⟨d, am, fl, _, hform⟩ := hmem
       have hsr := q_stRel hq.q
       have herr : Arm.r .ERR w = .None := by
@@ -91,22 +204,12 @@ theorem realizes_stepNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop}
       obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs
       cases hn with
       | next hk =>
-        obtain ⟨n, c'', hstep, ⟨hq', hgood, hlen'⟩, hf⟩ :=
-          realizes_guardedQMemNAF hR hq hb hi hform hop hsz hs hlen hk
         have hop0 : opCalls R.vc (.run ⟨b, .op k allocs :: its, m, w⟩) = 0 := by
           rcases hform with rfl | rfl <;> simp [opCalls, hb, hi, MInst.isCallI]
-        have hrun : ∃ r, c'' = .run r := by
-          cases hstep with
-          | op hb' hi' _ _ hs' _ _ _ hn' =>
-            rw [hb] at hb'; cases hb'
-            rw [hi] at hi'; cases hi'
-            obtain ⟨_, _, _, rfl⟩ := withQMem_result hform herr hs'
-            cases hn' with
-            | next => exact ⟨_, rfl⟩
-        exact ⟨n, c'', hstep, MStep.shapeEq hstep (MStep.op hb hi hop hsz hs hlen hho hcl (MNext.next hk)),
-          aInv_step_anySem hR hq.q hA hstep, hq',
+        exact ⟨n, _, hstep, MConf.shapeEq_rfl _, aInv_step_anySem hR hq.q hA hstep, hq',
           (fun a ha => ⟨(hgood a ha).1.1, Y, hYF, .inr ⟨w, hOk⟩, (hgood a ha).2⟩),
-          hop0.symm ▸ countIn_zero_of (fun a ha => (hgood a ha).1.2), RL.segLenA_of_run hrun hlen', hf⟩
+          hop0.symm ▸ countIn_zero_of (fun a ha => (hgood a ha).1.2),
+          RL.segLenA_of_run ⟨_, rfl⟩ hlen', hf⟩
 
 /-- The counted allocation simulation for scalar code mixed with checked
 native Q loads, stores, and selects. -/
