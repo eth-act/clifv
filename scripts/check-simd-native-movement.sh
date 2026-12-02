@@ -48,6 +48,12 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "rejected actual i64 select condition")
   if E2E.nativeNotZero64B ctx st st' 3 cond then
     throw (IO.userError "accepted i64 select condition for the wrong argument")
+  let (some out, selected, _) ← checked (runTerm ctx "lower" [.inst 0] st)
+    | throw (IO.userError "no i64 vector select lowering")
+  unless E2E.nativeSelect64B ctx st selected 0 1 2 out do
+    throw (IO.userError "rejected actual i64 vector select lowering")
+  if E2E.nativeSelect64B ctx st selected 0 2 1 out then
+    throw (IO.userError "accepted swapped vector select sources")
   let tys := String.intercalate ", " (List.replicate 9 "i8x16")
   let decls := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}: i8x16")
   let vs := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}")
