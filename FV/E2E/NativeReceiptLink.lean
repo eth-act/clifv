@@ -82,6 +82,32 @@ theorem nativeMixedBodyReadyB_sound {f : Clif.Function} {body : NativeCheckedBod
   cases stmt
   simpa [hi, hc, hres] using hcheck
 
+theorem nativeMixedStatementReadyB_cases {f : Clif.Function} {body : NativeCheckedBody f}
+    {stmt : Clif.Stmt} {r : LowerStmtReceipt} (h : nativeMixedStatementReadyB body stmt r = true) :
+    nativeStatementReadyB body stmt r = true ∨
+      ∃ fn args, stmt.inst = .call fn args ∧ r.before.emitted = #[] ∧ stmt.results.Nodup ∧
+        body.state.alias.size ≤ r.before.nextVreg ∧ nativeDirectCallReceiptB body.ctx fn args r = true := by
+  unfold nativeMixedStatementReadyB at h
+  split at h
+  · rename_i fn args he
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact .inr ⟨fn, args, he, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+  · exact .inl h
+
+/-- Successful receipt validation gives exactly the statement forms used
+by the atomic source-block interpreter. -/
+theorem NativeCheckedBody.mixed_block_forms {f : Clif.Function} (body : NativeCheckedBody f)
+    {bi : Nat} {b : Clif.Block} (hb : f.blocks[bi]? = some b)
+    (hready : nativeMixedBodyReadyB body = true) :
+    ∀ stmt ∈ b.body, nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args := by
+  intro stmt hm
+  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hm
+  obtain ⟨r, hr, _⟩ := body.statement_at hb (List.getElem?_eq_some_iff.mp hj).1
+  rcases nativeMixedStatementReadyB_cases (nativeMixedBodyReadyB_sound hready (nativeSourceAt hb hj) hr) with
+    hnon | ⟨fn, args, he, _⟩
+  · exact .inl (nativeStatementReadyB_sound hnon).2.2.2.1
+  · exact .inr ⟨fn, args, he⟩
+
 /-- The receipt's fresh typed outputs hold the linked callee's declared
 results after the direct call's definition update. -/
 theorem nativeDirectCallReceipt_results {ctx : Ctx} {fn : Clif.FnRef}
