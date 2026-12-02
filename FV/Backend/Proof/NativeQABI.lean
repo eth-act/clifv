@@ -99,4 +99,56 @@ theorem nativeQStackLayoutB_sound {sig : Clif.Signature} (h : nativeQStackLayout
       exact ⟨bytes, locs, area, hb, hloc,
         h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
 
+/-- Mixed return classes use separate register banks, with one physical pin
+per result. In particular none of the ordinary results can use a control register. -/
+theorem retRegsC_pins {cs : List RegClass} {nx nv : Nat} {rs : List Reg}
+    (h : retRegsC cs nx nv = some rs) :
+    rs.length = cs.length ∧ rs.all (fun r => nativeQArgLocB (.reg r)) = true := by
+  induction cs generalizing nx nv rs with
+  | nil =>
+    simp [retRegsC] at h
+    subst rs
+    simp
+  | cons c cs ih =>
+    cases c <;> simp only [retRegsC] at h <;> split at h
+    all_goals try contradiction
+    · rename_i hx
+      cases he : retRegsC cs (nx + 1) nv with
+      | none => simp [he] at h
+      | some rest =>
+        simp only [he, Option.map_some, Option.some.injEq] at h
+        subst rs
+        have ⟨hlen, hpin⟩ := ih he
+        refine ⟨by simp [hlen], ?_⟩
+        rw [List.all_cons, hpin, Bool.and_true]
+        exact decide_eq_true (show nx < 9 by omega)
+    · rename_i hv
+      cases he : retRegsC cs nx (nv + 1) with
+      | none => simp [he] at h
+      | some rest =>
+        simp only [he, Option.map_some, Option.some.injEq] at h
+        subst rs
+        have ⟨hlen, hpin⟩ := ih he
+        refine ⟨by simp [hlen], ?_⟩
+        rw [List.all_cons, hpin, Bool.and_true]
+        exact decide_eq_true hv
+
+/-- The return placement used by `gen_return` also has exact arity and pins,
+including the hidden sret pointer in x8. -/
+theorem retRegsK_pins {k : Nat} {cs : List RegClass} {rs : List Reg}
+    (h : retRegsK k cs = some rs) :
+    rs.length = cs.length ∧ rs.all (fun r => nativeQArgLocB (.reg r)) = true := by
+  unfold retRegsK at h
+  cases he : retRegsC (cs.take k) 0 0 with
+  | none => simp [he] at h
+  | some ps =>
+    simp only [he, Option.map_some, Option.some.injEq] at h
+    subst rs
+    have ⟨hlen, hpin⟩ := retRegsC_pins he
+    constructor
+    · simp [hlen]
+      omega
+    · rw [List.all_append, hpin]
+      simp [nativeQArgLocB]
+
 end Backend.Proof
