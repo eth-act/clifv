@@ -1066,4 +1066,52 @@ theorem nativeAllocatedReturn {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : S
     obtain ⟨rfl, rfl⟩ := he
     exact ⟨outs, m', w', hsteps, hpost, hsave hc⟩
 
+/-- Relate the original interpreter directly to accepted allocated native
+code, without supplying a source trace or trusting allocator output. -/
+theorem NativeCheckedBody.allocated_refines_runWith {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
+    {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hM : MemRefines F fn.slotBase syms base) (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    {vcp : VCode} {rf : RFunc} (hp : Driver.prepCheck body.vcode vcp = true) (ha : AllocChecked vcp rf)
+    {name : String} {args vals : List Clif.Val} {cm cm' resultMem : Clif.Mem}
+    {fr : Clif.Frame} {dests : List Nat} {locs : List ArgLoc} {area fuel : Nat} {pins : List (Reg × Reg)}
+    (hfun : p.func? name = some f) (henter : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (hcheck : nativeEntryStaticB f body.ctx
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
+      locs area dests pins = true)
+    (hfixed : dests.all (fun d =>
+      nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d) = true)
+    (hcfg : nativeProjectedCFGB body (nativeProjectedAvailability body) = true)
+    (hlayout : nativeProjectedLayoutB body (1 + (nativeStackSchedule dests locs args).length) = true)
+    (hnoEntry : nativeProjectedNoEntryB f = true)
+    (hread : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u → InitIn Rd u.mem)
+    (hhidden : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u →
+      ∀ vs mem, Clif.step env p u = .done vs mem → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
+    (hsource : Clif.runWith env p name args cm fuel = .returned vals resultMem)
+    (m : Loc → CV) (w : Arm.ArmState) (hargs : NativeQArgsAtEntry F f.sig args w)
+    (hstack : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hm : MR fr.slots cm' w) :
+    ∃ (outs : List CV) (m' : Loc → CV) (w' : Arm.ArmState) (shadow : List Clif.Val) (final : Clif.State),
+      Star (MStep vcp (nativeQSem F Rd fn base) ckeep rf) (MConf.init rf m w) (.ret outs m' w') ∧
+      (∀ r ∈ calleeSaved, ckeep r (m' (.reg r)) = ckeep r (m (.reg r))) ∧
+      MR final.frame.slots final.mem w' ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
+      outs.length = (vals ++ shadow).length ∧
+      ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  let post := fun (outs : List CV) (w' : Arm.ArmState) => ∃ (shadow : List Clif.Val) (final : Clif.State),
+    MR final.frame.slots final.mem w' ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
+    outs.length = (vals ++ shadow).length ∧
+    ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a
+  obtain ⟨outs, m', world, hsteps, ⟨shadow, final, hmem, hfree, hlen, hout⟩, hsave⟩ :=
+    nativeAllocatedReturn hdsem hp ha hret m w (post := post) fun ρ => by
+      obtain ⟨outs, world, shadow, final, hrun, hmem, hfree, hlen, hout⟩ :=
+        body.refines_runWith hbase hdsem hMR hM hFP hctx hMRo hready hdefs hret hfun henter
+          hcheck hfixed hcfg hlayout hnoEntry hread hhidden hsource ρ w hargs hstack hm
+      exact ⟨outs, world, hrun, shadow, final, hmem, hfree, hlen, hout⟩
+  exact ⟨outs, m', world, shadow, final, hsteps, hsave, hmem, hfree, hlen, hout⟩
+
 end E2E

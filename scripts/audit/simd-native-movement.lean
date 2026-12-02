@@ -141,3 +141,4 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeCheckedBody.refines_runWith
 #print axioms E2E.nativePreparedReturn
 #print axioms E2E.nativeAllocatedReturn
+#print axioms E2E.NativeCheckedBody.allocated_refines_runWith
