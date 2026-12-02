@@ -29,4 +29,39 @@ theorem nativeReceiptAliasesB_sound {d : DState} {info : IInfo} {r : LowerStmtRe
     List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨hd, hs⟩⟩
   exact of_decide_eq_true (List.all_eq_true.mp h.2 _ hm)
 
+/-- Source body statements in the driver's block and statement order.
+Terminators and synthetic edge blocks do not contribute body receipts. -/
+def nativeSourceStmts (f : Clif.Function) : List (Nat × Clif.Stmt) :=
+  f.blocks.zipIdx.flatMap fun (b, bi) => b.body.map fun s => (bi, s)
+
+/-- Bind every recorded result receipt to the original source body. Neither
+a missing receipt nor an extra receipt is a valid checked run. -/
+def nativeSourceReceiptsB (f : Clif.Function) (ctx : Ctx) (d : DState) : Bool :=
+  let stmts := nativeSourceStmts f
+  (stmts.length == d.receipts.size) &&
+    (stmts.zip d.receipts.toList).all fun ((bi, stmt), r) =>
+      (bi == r.block) && (match ctx.insts[r.inst]? with
+      | some info => decide (info.clif = some stmt.inst) &&
+          decide (info.results = stmt.results) && nativeReceiptAliasesB d info r
+      | none => false)
+
+theorem nativeSourceReceiptsB_sound {f : Clif.Function} {ctx : Ctx} {d : DState}
+    (h : nativeSourceReceiptsB f ctx d = true) {i bi : Nat} {stmt : Clif.Stmt}
+    (hs : (nativeSourceStmts f)[i]? = some (bi, stmt)) :
+    ∃ r info, d.receipts[i]? = some r ∧ r.block = bi ∧ ctx.insts[r.inst]? = some info ∧
+      info.clif = some stmt.inst ∧ info.results = stmt.results ∧ nativeReceiptAliasesB d info r = true := by
+  simp only [nativeSourceReceiptsB, Bool.and_eq_true, beq_iff_eq] at h
+  have hi : i < d.receipts.size := h.1 ▸ (List.getElem?_eq_some_iff.mp hs).1
+  let r := d.receipts[i]
+  have hr : d.receipts[i]? = some r := Array.getElem?_eq_getElem hi
+  have hm : ((bi, stmt), r) ∈ (nativeSourceStmts f).zip d.receipts.toList :=
+    List.mem_iff_getElem?.mpr ⟨i, List.getElem?_zip_eq_some.mpr ⟨hs, by simpa using hr⟩⟩
+  have hh := List.all_eq_true.mp h.2 _ hm
+  simp only [Bool.and_eq_true, beq_iff_eq] at hh
+  cases hc : ctx.insts[r.inst]? with
+  | none => simp [hc] at hh
+  | some info =>
+    simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at hh
+    exact ⟨r, info, hr, hh.1.symm, hc, hh.2.1.1, hh.2.1.2, hh.2.2⟩
+
 end Backend.Proof.Driver
