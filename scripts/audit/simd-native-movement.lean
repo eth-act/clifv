@@ -6,6 +6,7 @@ import FV.E2E.NativeReceiptSim
 import FV.E2E.NativeReceiptRun
 import FV.E2E.NativeQSelectMachine
 import FV.E2E.RegLevelOp
+import FV.E2E.RegLevelOpNA
 
 #print axioms Backend.Proof.qMemRootInstB_sound
 #print axioms Backend.Proof.qMemRootInst_ok
@@ -162,3 +163,4 @@ import FV.E2E.RegLevelOp
 #print axioms Backend.Proof.RL.goodX_qSelect_trace
 #print axioms Backend.Proof.runsAs_qSelect
 #print axioms Backend.Proof.realizes_qSelect
+#print axioms Backend.Proof.realizes_op_core_relaxXNAF

@@ -31,7 +31,7 @@ theorem RunsAsNA.mono {R : RL} {Y : BitVec 64 → Prop}
   fun j T s m w s' hd hst hpc hp hex => h j T s m w s' hd hst hpc (hPQ s hp) hex
 
 /-- **`realizes_op_coreXNA` with the segment's lines** (`RL.FRFree`). -/
-theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : Arm.ArmState}
+theorem realizes_op_core_relaxXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : Arm.ArmState}
     {b k : Nat} {allocs : Array Loc}
     {its : List RItem} {m : Loc → CV} {w : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
     (hq : QW R s j ps1 T (.run ⟨b, .op k allocs :: its, m, w⟩))
@@ -50,7 +50,8 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
       (∃ env s s', exec env i' s = some s') →
       (∃ (c : CheckCtx) (wh : String), c.checkStatic wh ops (regs.map Loc.reg) i.clobbers = .ok ()) →
       ∃ ls1, (∀ ps, i'.lines R.ctx ps = .ok (ls1, ps)) ∧
-      (∀ ln ∈ ls1, ln.plain = true) ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
+      relaxLines R.far ls1 = ls1 ∧
+      (∀ ln ∈ ls1, ∃ x t, ln = .ins x t) ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
       RunsAsNA R Y exec i' ls1 Pre)
     (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
     ∃ n c'', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, m, w⟩) c'' ∧
@@ -78,7 +79,7 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
     hst.store (.reg r) (fun r' e => by cases e; exact hr) trivial
   obtain ⟨s', m2, hex, hW, hK, hc2', hr2, hl2⟩ := operandsSound_stepI (hOS (R.envOf j)) hops hstat
     hasg ⟨regs, rfl, hasg⟩ hm hst.world hst.align hst.err hsem hlen
-  obtain ⟨ls1, hl1, hpl, hna, hnr, hruns⟩ := hL regs i' hasg rfl ⟨_, _, _, hex⟩ ⟨c, wh, hstat⟩
+  obtain ⟨ls1, hl1, hrelax, hins, hna, hnr, hruns⟩ := hL regs i' hasg rfl ⟨_, _, _, hex⟩ ⟨c, wh, hstat⟩
   rcases hc1' with ⟨rfl, -, -⟩ | ⟨ds, rfl, -⟩ | ⟨us, rfl, -⟩
   rotate_left
   · exact absurd rfl (hna ds)
@@ -92,7 +93,7 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
   subst hA hpsm
   have hdrop' : R.L.drop j = ls1 ++ (relaxLines R.far (X' ++ x.2.1) ++
       R.L.drop (rix R.far (planLines R.fa.k R.af) x.2.2)) := by
-    rw [hdrop, relaxLines_plain hpl]
+    rw [hdrop, hrelax]
   obtain ⟨nst, hiter, hpc', hgood, hin, hn0⟩ := hruns j _ s m w s' hdrop' hst hpc hpre hex
   have hfr := R.frameOkK hR
   refine ⟨nst, _, MStep.op hvb hi hops hsz hsem hlen (HavocOuts.refl _ _ _) hc2' (MNext.next hk),
@@ -100,7 +101,7 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
   · unfold RL.QWn
     rw [RL.nextW_straight, hWs]
     refine .inl ⟨hT0, qWs_next hvb hit hsplit hchk' hc2 h2 h3 htr hdrop ?_ ?_ hx hsc⟩
-    · rw [relaxLines_plain hpl, hiter, hpc']
+    · rw [hrelax, hiter, hpc']
     rw [hiter]
     have hsp' : spOf s' = R.spB := hK.1.trans hst.sp
     have herr' : Arm.r .ERR s' = .None := by
@@ -119,7 +120,7 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
     · rw [hW.2.2, hW'.2, ← hst.world.2.2, hst.prog]
     · rw [← hst.fplr hframe]
       exact read_mem_bytes_congr _ _ (fun k hk => hK.2.1 _ (fplr_inF hR hframe k hk))
-  · rw [RL.tgtS_straight, hWs, relaxLines_plain hpl]
+  · rw [RL.tgtS_straight, hWs, hrelax]
     refine firstArrS_singleton.mpr ?_
     have hpn : Arm.r .PC (iterN R.step nst s) = R.pcOf (j + ls1.length) := by rw [hiter, hpc']
     rcases Nat.eq_zero_or_pos nst with h0 | h0
@@ -132,11 +133,9 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
         simp only [List.getElem?_drop, Nat.add_zero, hcons, List.cons_append,
           List.getElem?_cons_zero] at this
         exact this
-      have hpln := hpl ln (by rw [hcons]; exact List.mem_cons_self ..)
-      cases ln with
-      | ins x t => exact RL.firstArr_of_inside hR hj0 hin (Nat.le_refl _) hpn
-      | _ => simp [Line.plain] at hpln
-  · rw [RL.segLen_straight_iff, hWs, relaxLines_plain hpl, hn0]
+      obtain ⟨x, t, rfl⟩ := hins ln (by rw [hcons]; exact List.mem_cons_self ..)
+      exact RL.firstArr_of_inside hR hj0 hin (Nat.le_refl _) hpn
+  · rw [RL.segLen_straight_iff, hWs, hrelax, hn0]
     simp
   · refine RL.frFree_inside hR hdrop' (Nat.le_refl _) (frLine_lines (hl1 ps1)) hpc (fun h0 => ?_) hin
     have hne : ls1 ≠ [] := fun he => absurd (hn0.mpr he) (by omega)
@@ -146,11 +145,43 @@ theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : 
       simp only [List.getElem?_drop, Nat.add_zero, hcons, List.cons_append,
         List.getElem?_cons_zero] at this
       exact this
-    have hpln := hpl ln (by rw [hcons]; exact List.mem_cons_self ..)
-    refine ⟨by rw [hcons]; simp, ?_⟩
-    cases ln with
-    | ins x t => exact ⟨x, t, hj0⟩
-    | _ => simp [Line.plain] at hpln
+    obtain ⟨x, t, rfl⟩ := hins ln (by rw [hcons]; exact List.mem_cons_self ..)
+    exact ⟨by rw [hcons]; simp, x, t, hj0⟩
+
+/-- Straight-line specialization of frame-free realization. -/
+theorem realizes_op_coreXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : Arm.ArmState}
+    {b k : Nat} {allocs : Array Loc}
+    {its : List RItem} {m : Loc → CV} {w : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
+    (hq : QW R s j ps1 T (.run ⟨b, .op k allocs :: its, m, w⟩))
+    {vb : VBlock} {i : MInst} {ops : Array Operand} {outs : List CV} {w' : Arm.ArmState}
+    (hvb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i) (hops : i.operands = .ok ops)
+    (hsz : allocs.size = ops.size)
+    (hsem : R.sem i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w =
+      some (outs, w', .next))
+    (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
+    (hk : k + 1 < vb.insts.size)
+    {exec : Env → MInst → Arm.ArmState → Option Arm.ArmState}
+    (hOS : ∀ env, OperandsSoundCtlAtI R.F R.FK
+      (fun i' => ∃ regs, allocs = regs.map Loc.reg ∧ i.assign regs = .ok i') (exec env) R.sem i .next s)
+    {Pre : Arm.ArmState → Prop} (hpre : Pre s)
+    (hL : ∀ regs i', i.assign regs = .ok i' → allocs = regs.map Loc.reg →
+      (∃ env s s', exec env i' s = some s') →
+      (∃ (c : CheckCtx) (wh : String), c.checkStatic wh ops (regs.map Loc.reg) i.clobbers = .ok ()) →
+      ∃ ls1, (∀ ps, i'.lines R.ctx ps = .ok (ls1, ps)) ∧
+      (∀ ln ∈ ls1, ln.plain = true) ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
+      RunsAsNA R Y exec i' ls1 Pre)
+    (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
+    ∃ n c'', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, m, w⟩) c'' ∧
+      R.SegNA Y s j ps1 T (.run ⟨b, .op k allocs :: its, m, w⟩) c'' n ∧ R.FRFree s n := by
+  refine realizes_op_core_relaxXNAF hR hq hvb hi hops hsz hsem hlen hk hOS hpre ?_ hW'
+  intro regs i' ha hr he hs
+  obtain ⟨ls, hl, hp, hna, hnr, hrun⟩ := hL regs i' ha hr he hs
+  refine ⟨ls, hl, relaxLines_plain hp, ?_, hna, hnr, hrun⟩
+  intro ln hln
+  have hh := hp ln hln
+  cases ln with
+  | ins x t => exact ⟨x, t, rfl⟩
+  | _ => simp [Line.plain] at hh
 
 /-- `realizes_op_coreXNR` from `QW`, on `RunsAsNA`: the next item at the straight witness, at the
 first arrival. -/
