@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
 """Choose the Full gate build the stock comparison takes its Lean executables from (#1018).
 
-The comparison runs four Lean executables (EXES). Their import cone is a small part of the tree,
-but a plain `lake build` of it on one hosted runner (16 GB, no swap) lost the runner or ran out
-of time after every Lean source change. The Full gate (.github/workflows/full-gate.yml) builds
-the same modules on many runners and publishes the result as the artifact `lake-full`, a staged
-Lake cache. Lake's cache is keyed by each module's inputs (its source, its imports, the
-toolchain and the Lake configuration), so any such build is a correct starting point: Lake
-restores what matches and builds the rest. No module of the cone reads a file while it
-elaborates (the executables read their inputs when they run), so there is no input Lake does
-not trace (#1012 is about modules outside the cone).
+The comparison executables (EXES) need only part of the tree. The Full gate
+(.github/workflows/full-gate.yml) builds their modules and publishes `lake-full`,
+a staged Lake cache. The stock planning job restores matching outputs and
+redistributes only those in the comparison's import cone to its own runners.
+Lake keys each module by its source, imports, toolchain and configuration. No
+module of the cone reads a file while it elaborates (the executables read inputs
+at runtime), so there is no input Lake does not trace (#1012 is outside the cone).
 
 This script picks the build that leaves the least to build for the tested commit:
 
@@ -25,10 +23,10 @@ would be built (scripts/ci-build-plan.py's rule); the candidate with the fewest 
 of them wins, the first one with nothing to build ends the search.
 
 Writes `--out`: {"run", "head_sha", "branch", "same_commit", "to_build", "cone", "estimate_s",
-"reason"} (`run` is null when there is no usable build: everything in the cone is then built by
-scripts/lake-serial-build.py, within memory and a time limit, see
-.github/scripts/stock-comparison-lean.sh). With --github-output, appends `run=<id or empty>` to
-$GITHUB_OUTPUT. A failed lookup (the API, git) exits non-zero: the job fails with that message
+"reason"} (`run` is null when there is no usable build; the planner can still
+use this workflow's own earlier outputs or shard a cold build). With --github-output,
+appends `run=<id or empty>` to $GITHUB_OUTPUT. A failed lookup (the API, git)
+exits non-zero: the job fails with that message
 instead of building everything. Transient API failures are retried first
 (scripts/stock_comparison_gh.py).
 Needs `gh` with GH_TOKEN (actions: read) and a checkout of the tested commit as HEAD.

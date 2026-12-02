@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
-# The Lean executables of the stock comparison (.github/workflows/stock-compiler-comparison.yml),
-# without a cold build on one runner (#1018).
-#
-# Before this script the job has unstaged into the Lake cache (.github/actions/fv-lean) the Full
-# gate build scripts/stock-comparison-lean-build.py chose and this workflow's own saved outputs.
-# Lake restores from the cache every module whose inputs match; the others are built here by
-# scripts/lake-serial-build.py with the limits the Full gate's shards use
-# (.github/scripts/full-gate-shard.sh): heavy modules alone, light ones packed within the
-# runner's memory, swap usable. A plain `lake build` starts one `lean` per core: that lost the
-# runner at the same place twice and ran out of 60 minutes once (#1018).
+# Restore and link the stock comparison executables after the planning and
+# shard jobs. Small rebuilds and any remaining cache misses use the same
+# memory-aware scheduler as the shards; a plain `lake build` on stale modules
+# can lose the runner (#1018).
 #
 # usage: .github/scripts/stock-comparison-lean.sh OUT STAGE
 #   OUT    logs (the scheduler's in OUT/sched)
 #   STAGE  `lake cache stage` directory of what is up to date at the end, for the workflow's
-#          cache: all four executables after a complete build, otherwise the modules that built
+#          cache: all comparison executables after a complete build, otherwise the modules that built
 #          (a re-run continues from them)
 # STOCK_LEAN_LIMIT_S: seconds for the whole script (default 9000); when they are over, the
 # script stops the build and fails. Appends to $GITHUB_OUTPUT `stage=full|partial|none` and
