@@ -599,4 +599,60 @@ theorem nativeStackArg_holds {F : BitVec 64 → Prop} {sig : Clif.Signature}
       Bool.false_eq_true, ↓reduceIte, BitVec.setWidth_setWidth_of_le _ (show v.ty.width ≤ 128 by omega),
       BitVec.setWidth_setWidth_of_le _ hw] using hread
 
+/-- Source-indexed stack rows. Destinations are the checked parameter virtual
+register identifiers, in parameter order. -/
+def nativeStackSchedule (dests : List Nat) (locs : List ArgLoc) (args : List Clif.Val) :
+    List (NativeStackArg × Clif.Val) :=
+  (dests.zip (locs.zip args)).filterMap fun (d, loc, v) =>
+    match loc with
+    | .reg _ => none
+    | .stack off => some (⟨d, tyClass v.ty, off, v.ty.bytes⟩, v)
+
+private theorem nativeStackSchedule_row {dests : List Nat} {locs : List ArgLoc}
+    {args : List Clif.Val} {q : NativeStackArg} {v : Clif.Val}
+    (h : (q, v) ∈ nativeStackSchedule dests locs args) :
+    (.stack q.off, v) ∈ locs.zip args ∧ q.cls = tyClass v.ty ∧ q.bytes = v.ty.bytes := by
+  obtain ⟨⟨d, loc, v'⟩, hm, he⟩ := List.mem_filterMap.mp h
+  have hr := (List.of_mem_zip hm).2
+  cases loc <;> simp at he
+  case stack off =>
+    obtain ⟨rfl, rfl⟩ := he
+    exact ⟨hr, rfl, rfl⟩
+
+/-- The stack schedule derived from ABI locations reads the source payloads
+and executes under the scalar and Q load contracts. -/
+theorem nativeStackSchedule_run {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    {sig : Clif.Signature} {args : List Clif.Val} {locs : List ArgLoc} {area : Nat}
+    (dests : List Nat) (ρ : Nat → CV) (w : Arm.ArmState)
+    (h : NativeQArgsAtEntry F sig args w)
+    (hl : sigArgLocsWithQMem true sig = .ok (locs, area))
+    (ht : ∀ v ∈ args, nativeQValTyOk v.ty = true)
+    (hr : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k)) :
+    let rows := nativeStackSchedule dests locs args
+    ∃ w', SameWorld F w' w ∧
+      (∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ rows → VHolds v (q.payload w)) ∧
+      seqRun (withQMem F Rd ctx base) (rows.map (·.1.inst)) ρ w =
+        some (.fall (rows.foldl (fun regs (q, _) => upd regs q.dst (q.payload w)) ρ) w') := by
+  let rows := nativeStackSchedule dests locs args
+  have hrow : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ rows →
+      q.WidthOk ∧ Avoids F q.bytes (q.addr w) ∧ VHolds v (q.payload w) := by
+    intro q v hm
+    obtain ⟨hv, hc, hb⟩ := nativeStackSchedule_row hm
+    have hty := ht v (List.of_mem_zip hv).2
+    have hw : q.WidthOk := by
+      rw [NativeStackArg.WidthOk, hc, hb]
+      cases ht' : v.ty <;> first | exact False.elim (by rw [ht'] at hty; contradiction) | decide
+    exact ⟨hw, nativeStackArg_holds h hl q v hv hb hw⟩
+  obtain ⟨w', hw', hs⟩ := nativeStackArgs_run (Rd := Rd) hM hFP
+    (rows.map fun p => (p.1, p.1.payload w)) ρ w (by
+      intro p hp
+      obtain ⟨⟨q, v⟩, hm, rfl⟩ := List.mem_map.mp hp
+      obtain ⟨ho, ha, _⟩ := hrow q v hm
+      exact ⟨ho, ha, hr q v hm, rfl⟩)
+  exact ⟨w', hw', fun q v hm => (hrow q v hm).2.2, by
+    simpa only [List.map_map, List.foldl_map, Function.comp_def] using hs⟩
+
 end E2E
