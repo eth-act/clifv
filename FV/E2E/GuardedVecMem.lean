@@ -669,6 +669,35 @@ theorem qMemRun_guarded {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {X : ExtSem}
   exact qMemRun_ok (withQMem_refines_base hb) hMR hL hS (nativeQCtxCheck_sound hctx)
     hMRo hi hic hvb hc hrun
 
+private def fragmentMatches (body code : Array MInst) (k : Nat) : Nat → Bool
+  | 0 => true
+  | i + 1 => decide (body[k + i]? = code[i]?) && fragmentMatches body code k i
+
+private theorem fragmentMatches_at {body code : Array MInst} {k n : Nat}
+    (h : fragmentMatches body code k n = true) {i : Nat} (hi : i < n) :
+    body[k + i]? = code[i]? := by
+  induction n with
+  | zero => omega
+  | succ n ih =>
+    simp only [fragmentMatches, Bool.and_eq_true, decide_eq_true_eq] at h
+    by_cases he : i = n
+    · simpa [he] using h.1
+    · exact ih h.2 (by omega)
+
+/-- Tie a successful selector run to an exact contiguous range of emitted
+VCode, leaving at least one instruction for the continuation. -/
+def qMemFragmentB (vb : VBlock) (k : Nat) (code : Array MInst) : Bool :=
+  decide (k + code.size < vb.insts.size) && fragmentMatches vb.insts code k code.size
+
+theorem qMemFragmentB_sound {vb : VBlock} {k : Nat} {code : Array MInst}
+    (h : qMemFragmentB vb k code = true) :
+    Driver.SegAt vb k code.toList ∧ k + code.size < vb.insts.size := by
+  simp only [qMemFragmentB, Bool.and_eq_true, decide_eq_true_eq] at h
+  refine ⟨?_, h.1⟩
+  intro i hi
+  have hj : i < code.size := by simpa using hi
+  simpa [Array.getElem?_eq_getElem hj] using fragmentMatches_at h.2 hj
+
 /-- Execute a selected native memory statement at its actual block offset.
 The fragment premise ties the selector's output to the VCode being run. -/
 theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
@@ -677,7 +706,7 @@ theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
     {ms : List MInst} (hinst : LowerInstOkR Rd isem MR env p lctx inst results st rss st' ms)
     (hemit : st'.emitted = st.emitted ++ ms.toArray) (hempty : st.emitted = #[])
     {vc : VCode} {b k : Nat} {vb : VBlock} (hvb : vc.blocks[b]? = some vb)
-    (hseg : Driver.SegAt vb k st'.emitted.toList) (hbody : k + st'.emitted.size < vb.insts.size)
+    (hcheck : qMemFragmentB vb k st'.emitted = true)
     {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState}
     (hf : fr.func = lctx.func) (hv : ValsHeld fr ρ) (hd : DFGCons lctx fr)
     (hm : MR fr.slots cm w) (hr : InitIn Rd cm)
@@ -688,6 +717,7 @@ theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
   have hrun := hinst.run fr cm ρ w hf hv hd hm hr
   rw [hs] at hrun
   obtain ⟨_, ρ', w', hseq, hval, hmem⟩ := hrun
+  obtain ⟨hseg, hbody⟩ := qMemFragmentB_sound hcheck
   rw [hemit, hempty] at hseg hbody
   refine ⟨ρ', w', Driver.seqRun_fall_star hvb ?_ ?_ hseq, hval, hmem⟩
   · simpa using hseg
