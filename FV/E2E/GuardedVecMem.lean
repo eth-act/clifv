@@ -732,7 +732,7 @@ theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
   obtain ⟨hseg, hbody⟩ := qMemFragmentB_sound hcheck
   rw [hemit, hempty] at hseg hbody
   refine ⟨ρ', w', Driver.seqRun_fall_star hvb ?_ ?_ hseq, hval, hmem⟩
-  · simpa using hseg
+  · simpa [Driver.SegAt] using hseg
   · simpa using hbody
 
 /-- Compose a checked selector run with execution at its certified block offset. -/

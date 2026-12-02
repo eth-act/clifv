@@ -151,4 +151,21 @@ theorem nativeReturn_source_values {V W : Type} {sem : ISem V W}
   exact ⟨_, by simp only [List.getElem?_map, List.getElem?_eq_getElem hi, Option.map_some, Function.comp_def],
     hreg _ _ ha⟩
 
+/-- A checked result alias equates the two virtual-register indices used
+by the actual finalized code. -/
+theorem nativeReceiptResolvedAlias {d : DState} {info : IInfo} {r : LowerStmtReceipt}
+    (h : Driver.nativeReceiptAliasesB d info r = true)
+    {i dest src : Nat} {c : RegClass}
+    (hd : info.results[i]? = some dest) (hs : r.results[i]? = some [Reg.vreg src c]) :
+    nativeResolvedNum d.alias (d.alias.size + 1) dest =
+      nativeResolvedNum d.alias (d.alias.size + 1) src := by
+  have he := (Driver.nativeReceiptAliasesB_sound h).2 i dest src c hd hs
+  rw [nativeResolve_vreg, nativeResolve_vreg] at he
+  exact (Reg.vreg.inj he).1
+
+theorem nativeResolvedNum_outside {d : DState} {n : Nat} (hn : d.alias.size ≤ n) :
+    nativeResolvedNum d.alias (d.alias.size + 1) n = n := by
+  unfold nativeResolvedNum
+  rw [Driver.resolve_outside_alias _ _ _ _ hn]
+
 end E2E

@@ -509,7 +509,8 @@ theorem nativeQFragment_rename_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {
     hg ((nativeQSem_driver hdsem).rename g gn hg) (D := D) (fun d h => htemp d h.1)
     hok.defs (fun i hi u huu => hclass u (hu i hi u huu)) (fun _ _ => rfl)).1 hseq
   obtain ⟨hseg, hlt⟩ := qMemFragmentB_sound hfrag
-  have hstar := Driver.seqRun_fall_star hblock (by simpa using hseg) (by simpa using hlt) hseq'
+  have hstar := Driver.seqRun_fall_star hblock (by simpa [Driver.SegAt] using hseg)
+    (by simpa using hlt) hseq'
   refine ⟨ρ', w', by simpa using hstar, ?_, ?_, hmem⟩
   · intro x v hx
     have hsx : (fr.regs x).isSome := by simp [hx]
