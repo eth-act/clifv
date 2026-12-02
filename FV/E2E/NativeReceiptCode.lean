@@ -91,4 +91,39 @@ theorem nativeBodyReceiptsB_code {f : Clif.Function} {ctx : Ctx} {d : DState}
       rw [Array.getElem?_append_left (Array.getElem?_eq_some_iff.mp hb).1, hb]
     exact ⟨_, Driver.finishLoweredVCode_block f d hraw, qMemFragmentB_mapRegs hc _⟩
 
+/-- A successful native body check retains the exact lowering context and
+the raw state that will be finalized into VCode. This is not ABI admission. -/
+structure NativeCheckedBody (f : Clif.Function) where
+  ctx : Ctx
+  state : DState
+  checked : nativeBodyReceiptsB f ctx state = true
+
+def NativeCheckedBody.vcode {f : Clif.Function} (b : NativeCheckedBody f) : VCode :=
+  finishLoweredVCode f b.state
+
+/-- Capture and validate the statement receipts in a single lowering pass. -/
+def lowerNativeCheckedBody (f : Clif.Function) : Except String (NativeCheckedBody f) := do
+  let (ctx, d) ← lowerFunctionWithState true f Prod.mk true
+  if h : nativeBodyReceiptsB f ctx d = true then
+    pure ⟨ctx, d, h⟩
+  else
+    throw "native SIMD body receipt rejected"
+
+/-- Each source body statement has an alias-checked receipt and an exact
+fragment of the VCode returned by this checked lowering. -/
+theorem NativeCheckedBody.statement {f : Clif.Function} (b : NativeCheckedBody f)
+    {i bi : Nat} {stmt : Clif.Stmt} (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, stmt)) :
+    ∃ r info vb, b.state.receipts[i]? = some r ∧ r.block = bi ∧ b.ctx.insts[r.inst]? = some info ∧
+      info.clif = some stmt.inst ∧ info.results = stmt.results ∧
+      Driver.nativeReceiptAliasesB b.state info r = true ∧ b.vcode.blocks[bi]? = some vb ∧
+      qMemFragmentB vb r.offset (r.after.emitted.map
+        (MInst.mapRegs (lowerFunction.resolve b.state.alias (b.state.alias.size + 1)))) = true := by
+  have h := b.checked
+  simp only [nativeBodyReceiptsB, Bool.and_eq_true] at h
+  obtain ⟨r, info, hr, hbi, hctx, hclif, hresults, halias⟩ :=
+    Driver.nativeSourceReceiptsB_sound h.1.1 hs
+  obtain ⟨vb, hblock, hcode⟩ := nativeBodyReceiptsB_code b.checked hr
+  rw [hbi] at hblock
+  exact ⟨r, info, vb, hr, hbi, hctx, hclif, hresults, halias, hblock, hcode⟩
+
 end E2E
