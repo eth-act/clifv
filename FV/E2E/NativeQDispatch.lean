@@ -71,6 +71,27 @@ theorem nativeReceipt_step_guarded {R : RL} {Y : BitVec 64 → Prop}
     · exact hs
     · contradiction
 
+/-- Preserve the complete allocated receipt trace when the read guard holds
+at each reachable instruction. Endpoints, including return values and the
+outgoing world, are unchanged. -/
+theorem nativeReceipt_star_guarded {R : RL} {Y : BitVec 64 → Prop}
+    {Ok : Arm.ArmState → (BitVec 64 → Prop) → Prop} {start finish : MConf CV Arm.ArmState}
+    (h : Star (MStep R.vc (E2E.nativeQSem R.F (fun x => ¬ Y x) R.ctx R.sem) ckeep R.rf)
+      start finish)
+    (hg : ∀ c, Star (MStep R.vc (E2E.nativeQSem R.F (fun x => ¬ Y x) R.ctx R.sem) ckeep R.rf)
+      start c → ∀ b k allocs its m w vb i ops, c = .run ⟨b, .op k allocs :: its, m, w⟩ →
+      R.vc.blocks[b]? = some vb → vb.insts[k]? = some i → i.operands = .ok ops →
+      (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) →
+      (∀ d am fl, i ≠ .store .fpuStore128 (.vreg d .float) am fl) →
+      WGuardS R.F R.ctx R.X Ok i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w) :
+    Star (MStep R.vc (E2E.withQMem R.F (fun x => ¬ Y x) R.ctx (R.semGS Ok)) ckeep R.rf)
+      start finish := by
+  induction h with
+  | refl c => exact .refl c
+  | @step a b c hab _ ih =>
+    refine .step (nativeReceipt_step_guarded hab (hg a (.refl a))) ?_
+    exact ih (fun x hx => hg x (.step hab hx))
+
 private theorem legacy_not_qMem {ctx : FnCtx} {i : MInst}
     (h : i.isCtl = true ∨ FormOk ctx i = true ∨ i.isPoolLoad = true ∨ IsQSelectForm i) :
     (∀ d am fl, i ≠ .load .fpuLoad128 (.vreg d .float) am fl) ∧
