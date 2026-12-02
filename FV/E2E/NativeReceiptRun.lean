@@ -1,5 +1,8 @@
 import FV.E2E.NativeReceiptEdge
 import FV.Backend.Proof.LowerSpec
+import FV.Backend.Proof.PrepareSound
+import FV.Backend.Proof.RegallocFwd
+import FV.Backend.Proof.RegallocOperands
 
 namespace E2E
 
@@ -969,5 +972,98 @@ theorem NativeCheckedBody.refines_runWith {F Rd : BitVec 64 → Prop} {fn : FnCt
     NativeProjectedRun.refines_entry hbase hdsem hMR hM hFP hctx hMRo hready hdefs hret hfun henter
       hp hcheck hfixed (by simpa using cert) ρ w hargs hstack hm
   exact ⟨outs, world, shadow, final, hrun, hmem, hfree, hlen, hout⟩
+
+private theorem nativeRun_last {α : Type} {r : α → α → Prop} {a c : α}
+    (h : Star r a c) (hne : a ≠ c) : ∃ b, Star r a b ∧ r b c := by
+  induction h with
+  | refl a => exact (hne rfl).elim
+  | @step a mid c first rest ih =>
+    by_cases he : mid = c
+    · subst he
+      exact ⟨a, .refl _, first⟩
+    · obtain ⟨b, hp, hl⟩ := ih he
+      exact ⟨b, .step first hp, hl⟩
+
+/-- Preserve the completed native run, including its actual ABI return pins,
+through checked preparation. -/
+theorem nativePreparedReturn {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {vc vcp : VCode} (hds : Driver.DriverSem base) (hp : Driver.prepCheck vc vcp = true)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    {ρ : Nat → CV} {w w' : Arm.ArmState} {outs : List CV}
+    (h : Star (VStep vc (nativeQSem F Rd fn base)) (.run ⟨0, 0, ρ, w⟩) (.ret outs w')) :
+    ∃ pins, Driver.VRetFrom vcp (nativeQSem F Rd fn base) ⟨0, 0, ρ, w⟩ pins outs w' ∧
+      Star (VStep vcp (nativeQSem F Rd fn base)) (.run ⟨0, 0, ρ, w⟩) (.ret outs w') := by
+  obtain ⟨_, hprefix, hlast⟩ := nativeRun_last h (by intro he; cases he)
+  cases hlast with
+  | step hb hi ho hs hlen hn =>
+    cases hn with
+    | @ret pins he =>
+      cases he
+      have hpr := (Driver.prep_sound (nativeQSem_driver hds) hp ρ w).1
+        pins _ _ ⟨_, _, _, _, _, _, _, hprefix, hb, hi, ho, rfl, hs⟩
+      refine ⟨pins, hpr, ?_⟩
+      obtain ⟨b, k, file, world, vb, ops, outputs, hpre, hblock, hi', ho', hv, hsem⟩ := hpr
+      rw [hret] at hs hsem
+      have hd : (ops.toList.filter Operand.isDef).length = 0 := by
+        have he := Except.ok.inj (ho'.symm.trans ho)
+        rw [he, ← hlen]
+        exact congrArg List.length (congrArg Prod.fst (Option.some.inj hs.symm))
+      apply hpre.trans
+      refine Star.single (VStep.step hblock hi' ho' (hret pins _ _) (by simp [hd]) ?_)
+      have hw := congrArg (fun p : List CV × Arm.ArmState × Ctl => p.2.1) (Option.some.inj hsem)
+      unfold vuses at hv
+      change world = w' at hw
+      rw [hv, ← hw]
+      exact VNext.ret rfl
+
+private theorem nativeAllocStar {V W : Type} {vc : VCode} {rf : RFunc} {sem : ISem V W}
+    {keep : Reg → V → V} {R : MConf V W → VConf V W → Prop}
+    (hR : IsSimulation vc rf sem keep R) {v v' : VConf V W}
+    (hv : Star (VStep vc sem) v v') {m : MConf V W} (hm : R m v) :
+    ∃ m', Star (MStep vc sem keep rf) m m' ∧ R m' v' := by
+  have one : ∀ {a b}, VStep vc sem a b → ∀ k (c : MConf V W), c.measure ≤ k → R c a →
+      ∃ c', Star (MStep vc sem keep rf) c c' ∧ R c' b := by
+    intro a b hs k
+    induction k using Nat.strongRecOn with
+    | ind k ih =>
+      intro c hk hc
+      obtain ⟨c', hc'⟩ := hR.progress hc hs
+      rcases hR.step hc hc' with ⟨hr, hlt⟩ | ⟨b', hb', hr⟩
+      · obtain ⟨c'', ht, he⟩ := ih c'.measure (by omega) c' (Nat.le_refl _) hr
+        exact ⟨c'', .step hc' ht, he⟩
+      · exact ⟨c', Star.single hc', VStep_det hb' hs ▸ hr⟩
+  induction hv generalizing m with
+  | refl => exact ⟨m, .refl _, hm⟩
+  | step hs _ ih =>
+    obtain ⟨m', hp, hr⟩ := one hs m.measure m (Nat.le_refl _) hm
+    obtain ⟨m'', ht, hf⟩ := ih hr
+    exact ⟨m'', hp.trans ht, hf⟩
+
+/-- Checked allocation realizes the prepared native return. Callee saves
+are restored only to their ABI-preserved part (`ckeep`). -/
+theorem nativeAllocatedReturn {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {vc vcp : VCode} {rf : RFunc} (hds : Driver.DriverSem base)
+    (hp : Driver.prepCheck vc vcp = true) (ha : AllocChecked vcp rf)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    (m : Loc → CV) (w : Arm.ArmState) {post : List CV → Arm.ArmState → Prop}
+    (h : ∀ ρ, ∃ outs w', Star (VStep vc (nativeQSem F Rd fn base)) (.run ⟨0, 0, ρ, w⟩)
+      (.ret outs w') ∧ post outs w') :
+    ∃ outs m' w', Star (MStep vcp (nativeQSem F Rd fn base) ckeep rf)
+      (MConf.init rf m w) (.ret outs m' w') ∧ post outs w' ∧
+      ∀ r ∈ calleeSaved, ckeep r (m' (.reg r)) = ckeep r (m (.reg r)) := by
+  obtain ⟨ρ, R, hR, hi, hsave⟩ :=
+    allocChecked_sound vcp rf (nativeQSem F Rd fn base) ckeep ha m w
+  obtain ⟨outs, w', hv, hpost⟩ := h ρ
+  obtain ⟨_, _, hprep⟩ := nativePreparedReturn hds hp hret hv
+  obtain ⟨c, hsteps, hc⟩ := nativeAllocStar hR hprep hi
+  cases c with
+  | run s =>
+    obtain ⟨_, he⟩ := hR.run hc
+    cases he
+  | halt _ => cases hR.halt hc
+  | ret vs m' world =>
+    have he := VConf.ret.inj (hR.ret hc)
+    obtain ⟨rfl, rfl⟩ := he
+    exact ⟨outs, m', w', hsteps, hpost, hsave hc⟩
 
 end E2E
