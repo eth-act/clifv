@@ -816,6 +816,39 @@ theorem nativeSetMany_restrict {fr : Clif.Frame} {A B xs : List Clif.ValueId}
       exact Driver.restrict_regs_of_mem ((hkeep x hx).resolve_right hw)
   · simp [Driver.restrict, hx]
 
+private theorem nativeSetMany_exists (r : Clif.Regs) {xs : List Clif.ValueId}
+    {vs : List Clif.Val} (h : xs.length = vs.length) :
+    ∃ tracked, r.setMany xs vs = some tracked := by
+  induction xs generalizing vs r with
+  | nil =>
+    cases vs with
+    | nil => exact ⟨r, rfl⟩
+    | cons => simp at h
+  | cons x xs ih =>
+    cases vs with
+    | nil => simp at h
+    | cons v vs =>
+      have hlen : xs.length = vs.length := by simpa using h
+      simpa only [Clif.Regs.setMany_cons] using ih (r.set x v) hlen
+
+/-- The original instruction's outcome is replayable with only its available
+operands, and publishing the results gives the same next projected file. -/
+theorem nativeEval_project {fr : Clif.Frame} {cm cm' : Clif.Mem} {stmt : Clif.Stmt}
+    {A B : List Clif.ValueId} {vals : List Clif.Val} {full : Clif.Regs}
+    (he : Clif.evalInst fr cm stmt.inst = .ok (vals, cm'))
+    (hf : fr.regs.setMany stmt.results vals = some full)
+    (hargs : ∀ x ∈ Driver.instArgs stmt.inst, x ∈ A)
+    (hnd : stmt.results.Nodup) (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ stmt.results) :
+    Clif.evalInst (Driver.restrict fr A) cm stmt.inst = .ok (vals, cm') ∧
+    ∃ tracked, (Driver.restrict fr A).regs.setMany stmt.results vals = some tracked ∧
+      (Driver.restrict { fr with regs := tracked } B).regs =
+        (Driver.restrict { fr with regs := full } B).regs := by
+  refine ⟨?_, ?_⟩
+  · exact (Driver.evalInst_congr (fr := fr) (fr' := Driver.restrict fr A) rfl rfl cm stmt.inst
+      (fun x hx => Driver.restrict_regs_of_mem (hargs x hx))).trans he
+  · obtain ⟨tracked, ht⟩ := nativeSetMany_exists (Driver.restrict fr A).regs (Driver.setMany_length hf)
+    exact ⟨tracked, ht, nativeSetMany_restrict hf ht hnd hkeep⟩
+
 /-- Recover per-statement receipt witnesses from an actual successful CLIF
 trace, carrying DFG consistency forward from block entry. -/
 theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeCheckedBody f)
