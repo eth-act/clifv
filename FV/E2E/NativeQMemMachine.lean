@@ -2,6 +2,7 @@ import FV.Backend.Proof.RegallocCover
 import FV.E2E.GuardedVecMem
 import FV.E2E.ExecReads
 import FV.E2E.RegLevelOpNA
+import FV.E2E.RegLevelCall
 
 namespace Backend.Proof
 
@@ -152,5 +153,48 @@ theorem runsAsNA_guardedQMem {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {base
     · exact (withQMem_load_linesReads hops hok hasg hw hs (hl {}) env).mono
         (fun _ h => .inr (.inr (.inl ⟨h.2, h.1⟩)))
     · exact withQMem_store_linesReads hasg hs (hl {}) env
+
+/-- A successful guarded native memory operation reestablishes the
+register-level relation at the next operation of the allocated function. -/
+theorem realizes_guardedQMemNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {base : Sem}
+    {s w w' : Arm.ArmState} {b k j d : Nat} {allocs : Array Loc} {its : List RItem}
+    {m : Loc → CV} {ps : PState} {T : List Line} {vb : VBlock}
+    {i : MInst} {am : AMode} {fl : Clif.MemFlags} {ops : Array Operand} {outs : List CV}
+    (hq : QW R s j ps T (.run ⟨b, .op k allocs :: its, m, w⟩))
+    (hvb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i)
+    (hform : i = .load .fpuLoad128 (.vreg d .float) am fl ∨
+      i = .store .fpuStore128 (.vreg d .float) am fl)
+    (hm : QMemAddr am) (hops : i.operands = .ok ops) (hsz : allocs.size = ops.size)
+    (hsem : E2E.withQMem R.F (fun a => ¬ Y a) R.ctx base i
+      (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w = some (outs, w', .next))
+    (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
+    (hk : k + 1 < vb.insts.size)
+    (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
+    ∃ steps c', MStep R.vc (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx base) ckeep R.rf
+        (.run ⟨b, .op k allocs :: its, m, w⟩) c' ∧
+      R.SegNA Y s j ps T (.run ⟨b, .op k allocs :: its, m, w⟩) c' steps ∧ R.FRFree s steps := by
+  refine realizes_op_core_relaxXNAF hR hq hvb hi hops hsz hsem hlen hk
+    (exec := fun env => execMInst R.ctx env) ?_ (Pre := fun u => u = s) rfl ?_ hW'
+  · intro env
+    have hs : OperandsSound R.F (execMInst R.ctx env)
+        (E2E.withQMem R.F (fun a => ¬ Y a) R.ctx base) i := by
+      rcases hform with rfl | rfl
+      · exact E2E.os_withQMem_load d am fl
+      · exact E2E.os_withQMem_store d am fl
+    exact (hs.at (fun _ => RL.FK_F) s).toI _
+  · intro regs i' hasg hal _ hs
+    obtain ⟨c, wh, hst⟩ := hs
+    have hc : i.clobbers = [] := by rcases hform with rfl | rfl <;> rfl
+    have hok := allocOk_of_checkStatic (hc ▸ hst)
+    obtain ⟨ls, hl, hrel, hins, hna, hnr, hrun⟩ :=
+      runsAsNA_guardedQMem (Y := Y) (base := base) hR hform hops hok hasg hm
+    refine ⟨ls, hl, hrel, hins, hna, hnr, hrun.mono ?_⟩
+    intro u rfl
+    have hsr := q_stRel hq.q
+    refine ⟨w, (outs, w', .next), hsr.world, ?_⟩
+    have hstore : ∀ r, r.allocatable = true → m (.reg r) = regVal u r := fun r hr =>
+      hsr.store (.reg r) (fun r' e => by cases e; exact hr) trivial
+    rw [hal, useVals_of_store hst hstore] at hsem
+    exact hsem
 
 end Backend.Proof

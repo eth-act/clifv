@@ -31,20 +31,21 @@ theorem RunsAsNA.mono {R : RL} {Y : BitVec 64 → Prop}
   fun j T s m w s' hd hst hpc hp hex => h j T s m w s' hd hst hpc (hPQ s hp) hex
 
 /-- **`realizes_op_coreXNA` with the segment's lines** (`RL.FRFree`). -/
-theorem realizes_op_core_relaxXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {s : Arm.ArmState}
+theorem realizes_op_core_relaxXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop} {sem : Sem}
+    {s : Arm.ArmState}
     {b k : Nat} {allocs : Array Loc}
     {its : List RItem} {m : Loc → CV} {w : Arm.ArmState} {j : Nat} {ps1 : PState} {T : List Line}
     (hq : QW R s j ps1 T (.run ⟨b, .op k allocs :: its, m, w⟩))
     {vb : VBlock} {i : MInst} {ops : Array Operand} {outs : List CV} {w' : Arm.ArmState}
     (hvb : R.vc.blocks[b]? = some vb) (hi : vb.insts[k]? = some i) (hops : i.operands = .ok ops)
     (hsz : allocs.size = ops.size)
-    (hsem : R.sem i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w =
+    (hsem : sem i (((ops.zip allocs).toList.filter (·.1.isUse)).map (m ·.2)) w =
       some (outs, w', .next))
     (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length)
     (hk : k + 1 < vb.insts.size)
     {exec : Env → MInst → Arm.ArmState → Option Arm.ArmState}
     (hOS : ∀ env, OperandsSoundCtlAtI R.F R.FK
-      (fun i' => ∃ regs, allocs = regs.map Loc.reg ∧ i.assign regs = .ok i') (exec env) R.sem i .next s)
+      (fun i' => ∃ regs, allocs = regs.map Loc.reg ∧ i.assign regs = .ok i') (exec env) sem i .next s)
     {Pre : Arm.ArmState → Prop} (hpre : Pre s)
     (hL : ∀ regs i', i.assign regs = .ok i' → allocs = regs.map Loc.reg →
       (∃ env s s', exec env i' s = some s') →
@@ -54,7 +55,7 @@ theorem realizes_op_core_relaxXNAF {R : RL} (hR : R.Wf) {Y : BitVec 64 → Prop}
       (∀ ln ∈ ls1, ∃ x t, ln = .ins x t) ∧ (∀ ds, i' ≠ .args ds) ∧ (∀ us, i' ≠ .rets us) ∧
       RunsAsNA R Y exec i' ls1 Pre)
     (hW' : Arm.r .ERR w' = .None ∧ w'.program = w.program) :
-    ∃ n c'', MStep R.vc R.sem ckeep R.rf (.run ⟨b, .op k allocs :: its, m, w⟩) c'' ∧
+    ∃ n c'', MStep R.vc sem ckeep R.rf (.run ⟨b, .op k allocs :: its, m, w⟩) c'' ∧
       R.SegNA Y s j ps1 T (.run ⟨b, .op k allocs :: its, m, w⟩) c'' n ∧ R.FRFree s n := by
   obtain ⟨hT0, hq'⟩ := hq.qws_lt hvb hk
   have hne : its ≠ [] := by
