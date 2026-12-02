@@ -10,8 +10,7 @@ cat > "$d/witness.lean" <<'LEAN'
 import FV.Backend.Asm
 import FV.Backend.Regalloc
 import FV.E2E.NativeQABI
-import FV.E2E.NativeReceiptSim
-import FV.E2E.NativeReceiptEdge
+import FV.E2E.NativeReceiptRun
 import FV.Front.Raw
 
 open Backend
@@ -64,6 +63,11 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "rejected actual native receipt layout")
   if E2E.nativeBlockLayoutB body 0 0 (load.offset + 1) then
     throw (IO.userError "accepted a statement entry shifted past the first receipt")
+  let live := E2E.nativeProjectedAvailability body
+  unless E2E.nativeProjectedCFGB body live && E2E.nativeProjectedLayoutB body load.offset do
+    throw (IO.userError "rejected availability for load/select/bitcast")
+  if E2E.nativeProjectedCFGB body (fun bi j => if j = 0 then (live bi j).filter (· != 0) else live bi j) then
+    throw (IO.userError "accepted availability missing the load address")
   let some (_, loadStmt) := (Backend.Proof.Driver.nativeSourceStmts rf).head?
     | throw (IO.userError "missing source load")
   if E2E.nativeStatementReadyB body loadStmt { load with trace := 0 :: load.trace } then
@@ -77,6 +81,9 @@ def main (args : List String) : IO Unit := do
   let jump ← checked (E2E.lowerNativeCheckedBody jf)
   unless E2E.nativeTermsB jump do
     throw (IO.userError "rejected static vector jump and return blocks")
+  unless E2E.nativeProjectedCFGB jump (E2E.nativeProjectedAvailability jump) &&
+      E2E.nativeProjectedLayoutB jump 1 && E2E.nativeProjectedNoEntryB jf do
+    throw (IO.userError "rejected availability or layout for native vector edge")
   let resolve := lowerFunction.resolve jump.state.alias (jump.state.alias.size + 1)
   unless E2E.nativeJumpB jf jump.ctx jump.vcode resolve 0 1 do
     throw (IO.userError "rejected actual vector jump")

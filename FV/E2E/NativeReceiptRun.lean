@@ -905,4 +905,69 @@ theorem NativeProjectedRun.refines_entry {F Rd : BitVec 64 → Prop} {fn : FnCtx
     h.refines hbase hdsem hMR hctx hMRo hready hdefs hret file world hheld hdfg hw
   exact ⟨outs, w', hprefix.trans hrun, hmem, hfree, hlen, hvals⟩
 
+/-- Check that no CLIF edge repeats the ABI entry setup. -/
+def nativeProjectedNoEntryB (f : Clif.Function) : Bool :=
+  f.blocks.all fun b => (Driver.succIds b.term).all fun id =>
+    decide (Driver.blockIdx? f id ≠ some 0)
+
+theorem nativeProjectedNoEntryB_sound {f : Clif.Function} (h : nativeProjectedNoEntryB f = true) :
+    ∀ b ∈ f.blocks, ∀ id ∈ Driver.succIds b.term, Driver.blockIdx? f id ≠ some 0 := by
+  simpa only [nativeProjectedNoEntryB, List.all_eq_true, decide_eq_true_eq] using h
+
+/-- Returning original CLIF executions refine through the checked native
+ABI and VCode without requiring a separately supplied source certificate. -/
+theorem NativeCheckedBody.refines_runWith {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
+    {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hM : MemRefines F fn.slotBase syms base) (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    {name : String} {args vals : List Clif.Val} {cm cm' resultMem : Clif.Mem}
+    {fr : Clif.Frame} {dests : List Nat} {locs : List ArgLoc} {area fuel : Nat} {pins : List (Reg × Reg)}
+    (hfun : p.func? name = some f) (henter : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (hcheck : nativeEntryStaticB f body.ctx
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
+      locs area dests pins = true)
+    (hfixed : dests.all (fun d =>
+      nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d) = true)
+    (hcfg : nativeProjectedCFGB body (nativeProjectedAvailability body) = true)
+    (hlayout : nativeProjectedLayoutB body (1 + (nativeStackSchedule dests locs args).length) = true)
+    (hnoEntry : nativeProjectedNoEntryB f = true)
+    (hread : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u → InitIn Rd u.mem)
+    (hhidden : ∀ u, Star (fun s t => Clif.step env p s = .next t) ⟨fr, [], cm'⟩ u →
+      ∀ vs mem, Clif.step env p u = .done vs mem → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
+    (hsource : Clif.runWith env p name args cm fuel = .returned vals resultMem)
+    (ρ : Nat → CV) (w : Arm.ArmState) (hargs : NativeQArgsAtEntry F f.sig args w)
+    (hstack : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hm : MR fr.slots cm' w) :
+    ∃ (outs : List CV) (w' : Arm.ArmState) (shadow : List Clif.Val) (final : Clif.State),
+      Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨0, 0, ρ, w⟩) (.ret outs w') ∧
+      MR final.frame.slots final.mem w' ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
+      outs.length = (vals ++ shadow).length ∧
+      ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  obtain ⟨b, _, hb, _, _, _, _, hfr⟩ := Opt.enterFunc_ok henter
+  have row (b : Clif.Block) (h : f.entry? = some b) : f.blocks[0]? = some b := by
+    change f.blocks.head? = some b at h
+    cases he : f.blocks <;> simpa [he] using h
+  have hzero := row b hb
+  have hinit : Clif.initState p name args cm = .ok ⟨fr, [], cm'⟩ := by
+    simp [Clif.initState, hfun, henter, Clif.Res.ofOption, Clif.Res.ok_bind, Clif.Res.pure_eq]
+  have hs : Clif.runLoop env p fuel ⟨fr, [], cm'⟩ = .returned vals resultMem := by
+    simpa only [Clif.runWith, hinit] using hsource
+  obtain ⟨shadow, final, cert⟩ := body.projected_of_run hctx hready hcfg hlayout
+    (nativeProjectedNoEntryB_sound hnoEntry) hread hhidden hzero
+    (congrArg Clif.Frame.body hfr) (congrArg Clif.Frame.func hfr) (congrArg Clif.Frame.term hfr)
+    rfl (.refl _) hs
+  have hp : ∀ b, f.entry? = some b → (b.params.map Prod.fst).Nodup ∧ nativeEntryDFGB body.ctx b = true :=
+    fun _ hb =>
+      let h := nativeProjectedCFGB_block hcfg (row _ hb)
+      ⟨h.1, h.2.1⟩
+  obtain ⟨_, outs, world, hrun, hmem, hfree, hlen, hout⟩ :=
+    NativeProjectedRun.refines_entry hbase hdsem hMR hM hFP hctx hMRo hready hdefs hret hfun henter
+      hp hcheck hfixed (by simpa using cert) ρ w hargs hstack hm
+  exact ⟨outs, world, shadow, final, hrun, hmem, hfree, hlen, hout⟩
+
 end E2E

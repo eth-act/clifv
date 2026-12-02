@@ -137,3 +137,5 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.nativeProjectedLayoutB_block
 #print axioms E2E.NativeCheckedBody.returning_terminator
 #print axioms E2E.NativeCheckedBody.projected_of_run
+#print axioms E2E.nativeProjectedNoEntryB_sound
+#print axioms E2E.NativeCheckedBody.refines_runWith
