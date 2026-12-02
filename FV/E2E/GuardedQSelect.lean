@@ -447,4 +447,32 @@ theorem nativeQStmt_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
         (p := p) (ctx := lctx) (sh := sh) (results := info.results) hc
     exact ⟨[], _, by simpa using he, ho, hs.toR⟩
 
+/-- Execute a checked native statement at its certified VCode offset. -/
+theorem nativeQStmt_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hb : Refines F base)
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {lctx : Ctx}
+    (hMR : MRStable F MR) (hctx : nativeQCtxCheck f lctx = true)
+    (hMRo : MemRelOk F ctx.slotBase syms f MR)
+    {ii : Nat} {info : IInfo} {inst : Clif.Inst}
+    (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
+    {st st' : LState} {tr : List Isle.RuleId} {out : V} (hvb : ValsBelow lctx st)
+    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
+    (hc : qMemTraceB lctx inst tr = true ∨ nativeSelectRunB lctx ii st st' out = true ∨
+      ∃ sh fl x, inst = .bitcast (.vec sh) fl x ∧ nativeBitcastB fl x st st' out = true)
+    (hempty : st.emitted = #[]) {vc : VCode} {b k : Nat} {vb : VBlock}
+    (hblock : vc.blocks[b]? = some vb) (hfrag : qMemFragmentB vb k st'.emitted = true)
+    {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hf : fr.func = lctx.func) (hv : ValsHeld fr ρ) (hd : DFGCons lctx fr)
+    (hm : MR fr.slots cm w) (hr : InitIn Rd cm) {vals : List Clif.Val} {cm' : Clif.Mem}
+    (hs : instOutcome env p fr cm inst = .ok (vals, cm')) :
+    ∃ rss ρ' w', out = .regsVec rss ∧
+      Star (VStep vc (nativeQSem F Rd ctx base)) (.run ⟨b, k, ρ, w⟩)
+        (.run ⟨b, k + st'.emitted.size, ρ', w'⟩) ∧
+      (info.results = [] ∨ ResultsHeld st.nextVreg fr rss vals ρ') ∧ MR fr.slots cm' w' := by
+  obtain ⟨ms, rss, he, ho, hok⟩ :=
+    nativeQStmt_sound (Rd := Rd) (env := env) (p := p) hb hMR hctx hMRo hi hic hvb hrun hc
+  obtain ⟨ρ', w', hsteps, hres, hmem⟩ :=
+    qMemFragment_steps hok he hempty hblock hfrag hf hv hd hm hr hs
+  exact ⟨rss, ρ', w', ho, by simpa [he, hempty] using hsteps, hres, hmem⟩
+
 end E2E
