@@ -693,6 +693,28 @@ theorem qMemFragment_steps {Rd : BitVec 64 → Prop} {isem : Sem}
   · simpa using hseg
   · simpa using hbody
 
+/-- Preserve the trap code when a selected statement has an explicit source
+trap and its emitted fragment occupies the checked block offset. -/
+theorem qMemFragment_trap {Rd : BitVec 64 → Prop} {isem : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {lctx : Ctx}
+    {inst : Clif.Inst} {results : List Nat} {st st' : LState} {rss : List (List Reg)}
+    {ms : List MInst} (hinst : LowerInstOkR Rd isem MR env p lctx inst results st rss st' ms)
+    (hemit : st'.emitted = st.emitted ++ ms.toArray) (hempty : st.emitted = #[])
+    {vc : VCode} {b k : Nat} {vb : VBlock} (hvb : vc.blocks[b]? = some vb)
+    (hseg : Driver.SegAt vb k st'.emitted.toList)
+    {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState}
+    (hf : fr.func = lctx.func) (hv : ValsHeld fr ρ) (hd : DFGCons lctx fr)
+    (hm : MR fr.slots cm w) (hr : InitIn Rd cm) {c : Clif.TrapCode}
+    (hs : instOutcome env p fr cm inst = .trap c) (hexp : explicitTrapInst inst = true) :
+    Driver.VTrapFrom vc isem ⟨b, k, ρ, w⟩ c := by
+  have hrun := hinst.run fr cm ρ w hf hv hd hm hr
+  rw [hs] at hrun
+  obtain ⟨_, j, i, ops, ρ₁, w₁, outs, w₂, hseq, hcode⟩ := hrun hexp
+  rw [hemit, hempty] at hseg
+  have hsegment : Driver.SegAt vb k ms := by simpa using hseg
+  obtain ⟨hsteps, _, hi, hop, hsem, _, _⟩ := Driver.seqRun_stop_star hvb hsegment hseq
+  exact ⟨b, k + j, ρ₁, w₁, vb, i, ops, outs, w₂, hsteps, hvb, hi, hop, hsem, hcode⟩
+
 /-- Accepted operands for a guarded Q load execute under arbitrary checked allocation. -/
 theorem os_withQMem_load {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {env : Env}
     {base : Sem} (d : Nat) (am : AMode) (fl : Clif.MemFlags) :
