@@ -40,9 +40,8 @@ theorem probeHit_above_entry {af : AFunc} {sp a : BitVec 64}
 
 /-- Incoming stack argument bytes are unchanged at body entry, including when
 the prologue uses inline stack probes. -/
-theorem stackArg_bodyBytes {af : AFunc} {entry body : Arm.ArmState}
-    (h : BodyEntry af entry body)
-    (hroom : 16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat)
+theorem stackArg_bodyBytes {af : AFunc} {entry body : Arm.ArmState} {K : Nat}
+    (h : BodyEntry af entry body) (hroom : StackAvail K af entry)
     {off bytes : Nat} (hfit : (spv entry).toNat + off + bytes ≤ 2 ^ 64) :
     Arm.read_mem_bytes bytes (spv entry + BitVec.ofNat 64 off) body =
       Arm.read_mem_bytes bytes (spv entry + BitVec.ofNat 64 off) entry := by
@@ -50,17 +49,21 @@ theorem stackArg_bodyBytes {af : AFunc} {entry body : Arm.ArmState}
   intro k hk
   rw [h.mem]
   apply probeMem_of_not
-  apply probeHit_above_entry hroom
-  rw [BitVec.add_assoc, ← BitVec.ofNat_add]
-  have hok : (BitVec.ofNat 64 (off + k)).toNat = off + k := by
-    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
-  rw [BitVec.toNat_add_of_lt (by rw [hok]; omega), hok]
-  omega
+  by_cases hf : af.frame = true
+  · have hp := probeCount_le af hf
+    have hs := hroom.probe.1
+    apply probeHit_above_entry (by omega)
+    rw [BitVec.add_assoc, ← BitVec.ofNat_add]
+    have hok : (BitVec.ofNat 64 (off + k)).toNat = off + k := by
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    rw [BitVec.toNat_add_of_lt (by rw [hok]; omega), hok]
+    omega
+  · simp [probeHit, Bool.eq_false_iff.mpr hf]
 
 /-- The callee's actual frame-relative load reads the complete incoming Q payload. -/
-theorem qStackArg_load_entry {af : AFunc} {entry body : Arm.ArmState}
+theorem qStackArg_load_entry {af : AFunc} {entry body : Arm.ArmState} {K : Nat}
     (h : BodyEntry af entry body) (hframe : af.frame = true)
-    (hroom : 16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat)
+    (hroom : StackAvail K af entry)
     (halign : Arm.CheckSPAlignment body) (ctx : FnCtx) (env : Env)
     {v : Clif.Val} {off d : Nat} (hd : d < 32) (hb : v.ty.bytes = 16)
     (harg : StackArgAt v off entry) :
@@ -131,7 +134,7 @@ theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
 
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
-theorem qStackArg_call {v : Clif.Val} {off src dst : Nat} (hb : v.ty.bytes = 16)
+theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
     (hs : src < 32) (hd : dst < 32) (ctx : FnCtx) (env : Env)
     (caller : Arm.ArmState) (halign : Arm.CheckSPAlignment caller)
     (hv : VHolds v (regVal caller (.v src)))
@@ -142,7 +145,7 @@ theorem qStackArg_call {v : Clif.Val} {off src dst : Nat} (hb : v.ty.bytes = 16)
       ∀ (pc lr : BitVec 64) (af : AFunc) (body : Arm.ArmState),
         let entry := Arm.w .PC pc (Arm.w (.GPR 30#5) lr stored)
         BodyEntry af entry body → af.frame = true →
-        16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat →
+        StackAvail K af entry →
         Arm.CheckSPAlignment body →
         ∃ loaded, execMInst ctx env (.load .fpuLoad128 (.v dst)
           (.fpOffset (16 + (off : Int))) trustedFlags) body = some loaded ∧
@@ -219,9 +222,9 @@ theorem nativeQArgsIn_call {sig : Clif.Signature} {args : List Clif.Val} {s : Ar
 /-- The actual prologue preserves each argument of the native signature: register
 arguments stay in their pins and stack arguments are read relative to entry SP. -/
 theorem nativeQArgsIn_body {sig : Clif.Signature} {args : List Clif.Val}
-    {af : AFunc} {entry body : Arm.ArmState} (hsig : nativeQStackLayoutB sig = true)
+    {af : AFunc} {entry body : Arm.ArmState} {K : Nat} (hsig : nativeQStackLayoutB sig = true)
     (h : NativeQArgsIn sig args entry) (hbody : BodyEntry af entry body)
-    (hroom : 16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ (spv entry).toNat) :
+    (hroom : StackAvail K af entry) :
     ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
       locs.length = args.length ∧ ∀ loc v, (loc, v) ∈ locs.zip args →
         match loc with
