@@ -688,6 +688,11 @@ theorem NativeCheckedBody.projected_direct_call_step {F Rd : BitVec 64 → Prop}
     (hfull : s.frame.regs.setMany results outputs = some full)
     (hlive : ∀ x ∈ args, x ∈ A) (hnd : results.Nodup)
     (hkeep : ∀ x ∈ B, x ∈ A ∨ x ∈ results)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hdefs : nativeBodyDefsB body = true)
+    (hfresh : ∀ x ∈ results, x ∉ A)
+    (hclosed : ∀ S ∈ [A, B], ∀ x ∈ S, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ S)
     (hfunc : s.frame.func = body.ctx.func) (hd : DFGCons body.ctx (Driver.restrict s.frame A))
     (hread : InitIn Rd s.mem) {ρ : Nat → CV} {w : Arm.ArmState} (hm : MR s.frame.slots s.mem w) :
     let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
@@ -696,7 +701,8 @@ theorem NativeCheckedBody.projected_direct_call_step {F Rd : BitVec 64 → Prop}
     ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd ctx base)) (.run ⟨bi, r.offset, ρ, w⟩)
       (.run ⟨bi, r.offset + r.after.emitted.size, ρ', w'⟩) ∧
       ValsHeld (Driver.restrict { s.frame with regs := full, body := rest } B) (ρ' ∘ gn) ∧
-      MR s.frame.slots mem w' := by
+      MR s.frame.slots mem w' ∧
+      DFGCons body.ctx (Driver.restrict { s.frame with regs := full, body := rest } B) := by
   intro gn hheld hno
   obtain ⟨tracked, hio, hset, _, hregs⟩ :=
     nativeAtomicCall_project (B := B) hbody href hargs hty hlocal henv hout hresult hfull hlive hnd hkeep
@@ -705,15 +711,38 @@ theorem NativeCheckedBody.projected_direct_call_step {F Rd : BitVec 64 → Prop}
       (fr := Driver.restrict s.frame A) (fr' := { s.frame with regs := tracked })
       hfunc hd hm hread hio hset hnd rfl hheld
       (fun x hx => hno x (Driver.restrict_regs_isSome hx))
-  refine ⟨file, world, hstar, ?_, hmem⟩
-  intro x v hv
-  have hv' : (Driver.restrict { s.frame with regs := tracked } B).regs x = some v := by
-    rw [hregs]
-    exact hv
-  have hx : x ∈ B := Driver.restrict_regs_isSome (fr := { s.frame with regs := tracked })
-    (by rw [hv']; rfl)
-  rw [Driver.restrict_regs_of_mem hx] at hv'
-  exact hvals x v hv'
+  have hnext := body.direct_call_dfg_after (fr := Driver.restrict s.frame A)
+    hs hr hctx hdefs hfunc href hresult hd hset hnd
+    (fun x d info cl v _ hv hd' hi hc hp y hy hw => by
+      have hx : x ∈ A := Driver.restrict_regs_isSome (fr := s.frame) (by rw [hv]; rfl)
+      exact hfresh y hw (hclosed A (by simp) x hx d info cl hd' hi hc hp y hy))
+  have hproj : DFGCons body.ctx (Driver.restrict { s.frame with regs := tracked } B) :=
+    nativeDFG_restrict hnext (hclosed B (by simp))
+  refine ⟨file, world, hstar, ?_, hmem, ?_⟩
+  · intro x v hv
+    have hv' : (Driver.restrict { s.frame with regs := tracked } B).regs x = some v := by
+      rw [hregs]
+      exact hv
+    have hx : x ∈ B := Driver.restrict_regs_isSome (fr := { s.frame with regs := tracked })
+      (by rw [hv']; rfl)
+    rw [Driver.restrict_regs_of_mem hx] at hv'
+    exact hvals x v hv'
+  · refine ⟨?_, ?_⟩
+    · intro x d info cl v hx hi hc hp hv
+      have hv' : (Driver.restrict { s.frame with regs := tracked } B).regs x = some v := by
+        rw [hregs]
+        exact hv
+      obtain ⟨vs, he, hval⟩ := hproj.1 x d info cl v hx hi hc hp hv'
+      refine ⟨vs, fun cm => ?_, hval⟩
+      refine (Driver.evalInst_congr
+        (fr := Driver.restrict { s.frame with regs := tracked } B)
+        (fr' := Driver.restrict { s.frame with regs := full, body := rest } B)
+        rfl rfl cm cl (fun y _ => ?_)).trans (he cm)
+      exact (congrFun hregs y).symm
+    · intro x ty v hx hv
+      apply hproj.2 x ty v hx
+      rw [hregs]
+      exact hv
 
 /-- Recover the source arguments, results and memory of a successful atomic
 direct call, together with the exact caller continuation. -/
