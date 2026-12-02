@@ -397,4 +397,57 @@ theorem nativeQEntryLoads_run (F Rd : BitVec 64 → Prop) (ctx : FnCtx) (base : 
     simp only [List.map_cons, List.foldl_cons, seqRun, hops, hu, hl]
     simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, htail, SeqEnd.succ]
 
+/-- Scalar stack arguments in a native function use the original typed load
+and bind the same VCode value, with the Q guard active for the continuation. -/
+theorem nativeScalarEntryLoad_seq {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {syms : String → Option Nat} (hM : MemRefines F ctx.slotBase syms base)
+    (hFP : MemRefinesFP (fun _ => True) F ctx.slotBase base)
+    (d off n : Nat) (c : RegClass) (ρ : Nat → CV) (w : Arm.ArmState)
+    (hn : n = 1 ∨ n = 2 ∨ n = 4 ∨ n = 8) (hc : c = .float → n = 4 ∨ n = 8)
+    (hav : Avoids F n (xreg 29 w + BitVec.ofInt 64 (16 + (off : Int)))) :
+    ∃ w', SameWorld F w' w ∧ ∀ tail,
+      seqRun (withQMem F Rd ctx base)
+        (stackArgLoad (.vreg d c) n (.fpOffset (16 + (off : Int))) :: tail) ρ w =
+      (seqRun (withQMem F Rd ctx base) tail
+        (upd ρ d (match c with
+          | .int => ofX (loadVal (loadOpOfBytes n) (xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))) w)
+          | .float => (Arm.read_mem_bytes n (xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))) w).setWidth 128)) w').map
+        SeqEnd.succ := by
+  let a := xreg 29 w + BitVec.ofInt 64 (16 + (off : Int))
+  cases c with
+  | int =>
+    have hb : (loadOpOfBytes n).bytes = n := by rcases hn with rfl | rfl | rfl | rfl <;> rfl
+    have hop : loadOpOfBytes n ≠ .fpuLoad128 := by rcases hn with rfl | rfl | rfl | rfl <;> decide
+    obtain ⟨w', hs, hw⟩ := hM.1 (loadOpOfBytes n) d (.fpOffset (16 + (off : Int)))
+      trustedFlags [] w a hop rfl (by rw [hb]; exact hav)
+    refine ⟨w', hw, fun tail => ?_⟩
+    have hsem := hs
+    rw [← withQMem_intLoad (F := F) (Rd := Rd) (ctx := ctx) (base := base)
+      (loadOpOfBytes n) d (.fpOffset (16 + (off : Int))) trustedFlags [] w] at hsem
+    have hops : (MInst.load (loadOpOfBytes n) (.vreg d .int)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .int, .def, .late, .reg⟩] := rfl
+    have hu : vuses #[(⟨d, .int, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    simp only [stackArgLoad, Reg.homeCls, seqRun, hops, hu, hsem]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, a]
+  | float =>
+    have h48 := hc rfl
+    let sz : ScalarSize := if n == 4 then .size32 else .size64
+    have hsz : sz = .size32 ∨ sz = .size64 := by simp only [sz]; split <;> simp
+    have hb : sz.bytes = n := by rcases h48 with rfl | rfl <;> rfl
+    obtain ⟨w', hs, hw⟩ := hFP.1 sz d (.fpOffset (16 + (off : Int)))
+      trustedFlags [] w a hsz rfl (by rw [hb]; exact hav) (fun _ _ => trivial)
+    refine ⟨w', hw, fun tail => ?_⟩
+    have hsem := hs
+    rw [← withQMem_scalarLoad (F := F) (Rd := Rd) (ctx := ctx) (base := base)
+      sz d (.fpOffset (16 + (off : Int))) trustedFlags [] w, hb] at hsem
+    have hops : (MInst.fpuLoad sz (.vreg d .float)
+        (.fpOffset (16 + (off : Int))) trustedFlags).operands =
+        .ok #[⟨d, .float, .def, .late, .reg⟩] := rfl
+    have hu : vuses #[(⟨d, .float, .def, .late, .reg⟩ : Operand)] ρ = [] := rfl
+    change seqRun (withQMem F Rd ctx base)
+        (.fpuLoad sz (.vreg d .float) (.fpOffset (16 + (off : Int))) trustedFlags :: tail) ρ w = _
+    simp only [seqRun, hops, hu, hsem]
+    simp [Operand.isDef, Operand.isEarly, Operand.isLate, vdefUpd, writeV, a]
+
 end E2E
