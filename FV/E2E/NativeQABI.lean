@@ -720,6 +720,30 @@ theorem nativeArgs_seed_checked {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base 
     exact of_decide_eq_true (Array.all_eq_true.mp h.2 i hi)
   · cases h
 
+/-- Compute the entry stack code from types alone, before any argument values
+exist. The verifier does not need to inspect run-time values to check the prefix. -/
+def nativeStackCode (dests : List Nat) (locs : List ArgLoc) (tys : List Clif.Ty) : List MInst :=
+  (dests.zip (locs.zip tys)).filterMap fun (d, loc, ty) =>
+    match loc with
+    | .reg _ => none
+    | .stack off => some (NativeStackArg.inst ⟨d, tyClass ty, off, ty.bytes⟩)
+
+theorem nativeStackSchedule_code (dests : List Nat) (locs : List ArgLoc) (args : List Clif.Val) :
+    (nativeStackSchedule dests locs args).map (·.1.inst) =
+      nativeStackCode dests locs (args.map Clif.Val.ty) := by
+  induction dests generalizing locs args with
+  | nil => rfl
+  | cons d dests ih =>
+    cases locs with
+    | nil => rfl
+    | cons loc locs =>
+      cases args with
+      | nil => rfl
+      | cons v args =>
+        have h := ih locs args
+        cases loc <;>
+          simp [nativeStackSchedule, nativeStackCode] at h ⊢ <;> rw [h]
+
 /-- Combine ABI register seeding and mixed stack loads on the actual checked
 VCode entry prefix, not on a separate instruction list. -/
 theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
@@ -736,14 +760,21 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
     (hd : Driver.DriverSem base) (hseed : nativeArgsSeedB pins = true)
     (hcheck : nativeQEntryCheck f lctx rename vc = true)
     (hp : nativeQEntryPrefix f lctx rename =
-      .ok (.args pins :: (nativeStackSchedule dests locs args).map (·.1.inst)))
-    (hbody : 1 + (nativeStackSchedule dests locs args).length <
+      .ok (.args pins :: nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)))
+    (hbody : 1 + (nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty)).length <
       (vc.blocks[0]?.map (·.insts.size)).getD 0) :
     let rows := nativeStackSchedule dests locs args
     ∃ ops w', (MInst.args pins).operands = .ok ops ∧ SameWorld F w' w ∧
       Star (VStep vc (withQMem F Rd ctx base)) (.run ⟨0, 0, ρ, w⟩)
         (.run ⟨0, 1 + rows.length, rows.foldl (fun file (q, _) => upd file q.dst (q.payload w))
           (vdefUpd ops (pins.map fun p => regVal w p.2) ρ), w'⟩) := by
+  have h' := h
+  obtain ⟨_, _, _, hty, _, _⟩ := h'
+  have hcode : (nativeStackSchedule dests locs args).map (·.1.inst) =
+      nativeStackCode dests locs (f.sig.params.map Clif.AbiParam.ty) := by
+    rw [nativeStackSchedule_code, hty]
+  rw [← hcode] at hp hbody
+  simp only [List.length_map] at hbody
   obtain ⟨ops, hop, hreg⟩ := nativeArgs_seed_checked (F := F) (Rd := Rd) (ctx := ctx) hd pins hseed ρ w
   obtain ⟨w', hw, _, hstack⟩ := nativeStackSchedule_run (Rd := Rd) hM hFP dests _ w h hl ht hr
   have hrun := seqRun_append_fall' _ hreg hstack
