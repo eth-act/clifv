@@ -446,6 +446,46 @@ theorem nativeArgStores_run_layout {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {ba
   rw [zip3_map, nativeArgStores_map]
   exact hr
 
+private theorem nativeStoreOperands (cls : Nat → RegClass) :
+    ∀ (rows : List (Nat × Nat × Nat)),
+      (∀ e ∈ rows, e.2.2 = 16 → cls e.2.1 = .float) →
+      ∀ m ∈ nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b)),
+        ∃ e ∈ rows, m.operands = .ok #[⟨e.2.1, cls e.2.1, .use, .early, .reg⟩]
+  | [], _, m, hm => by simp [nativeArgStores] at hm
+  | (off, x, b) :: rows, hc, m, hm => by
+    have he : nativeArgStores (((off, x, b) :: rows).map
+        fun (off, x, b) => ((.stack off, .vreg x (cls x)), b)) =
+        (if b = 16 then MInst.store .fpuStore128 (.vreg x (cls x)) (.spOffset off) trustedFlags
+          else stackArgStore (.vreg x (cls x)) b (.spOffset off)) ::
+        nativeArgStores (rows.map fun (off, x, b) => ((.stack off, .vreg x (cls x)), b)) := by
+      by_cases hb : b = 16 <;> simp [nativeArgStores, hb]
+    rw [he, List.mem_cons] at hm
+    rcases hm with rfl | hm
+    · refine ⟨(off, x, b), List.mem_cons_self, ?_⟩
+      by_cases hb : b = 16
+      · have hf := hc (off, x, b) List.mem_cons_self hb
+        simp only [hb, hf, ite_true]
+        rfl
+      · simpa [hb, argStoreC] using operands_argStoreC cls (off, x, b)
+    · obtain ⟨e, he, hop⟩ :=
+        nativeStoreOperands cls rows (fun e he => hc e (List.mem_cons_of_mem _ he)) m hm
+      exact ⟨e, List.mem_cons_of_mem _ he, hop⟩
+
+/-- The generated store prefix reads only source call arguments and defines
+no virtual registers. This is the footprint needed by alias transport. -/
+theorem nativeArgStores_footprint (cls : Nat → RegClass)
+    (locs : List ArgLoc) (args bytes : List Nat)
+    (hc : ∀ e ∈ stackEnts ((locs.zip args).zip bytes), e.2.2 = 16 → cls e.2.1 = .float)
+    {m : MInst} (hm : m ∈ nativeArgStores ((locs.zip (args.map fun x => .vreg x (cls x))).zip bytes)) :
+    vdefs m = [] ∧ ∀ x ∈ vuseNums m, x ∈ args := by
+  rw [zip3_map, nativeArgStores_map] at hm
+  obtain ⟨e, he, hop⟩ := nativeStoreOperands cls _ hc m hm
+  refine ⟨by simp [vdefs, hop, Operand.isDef], ?_⟩
+  intro x hx
+  have h : x = e.2.1 := by simpa [vuseNums, hop, Operand.isUse] using hx
+  rw [h]
+  exact map_zip_args (mem_args_of_stackEnts he)
+
 /-- Execute the checked outgoing store prefix and the mixed-class direct
 call as one fragment. The call contract sees the actual post-store world
 and its exact outgoing stack image, not an independently chosen world. -/
