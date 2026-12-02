@@ -1,4 +1,5 @@
 import FV.E2E.NativeReceiptEdge
+import FV.Backend.Proof.LowerSpec
 
 namespace E2E
 
@@ -348,6 +349,103 @@ theorem nativeProjectedEdgeB_sound {ctx : Ctx} {call : Clif.BlockCall} {target :
     exact ⟨nativeProjectedClosedB_sound hc x hx d info cl hd hi hcl hp y hy,
       fun hy' => Bool.noConfusion ((hl.2 y hy).symm.trans (List.contains_iff_mem.mpr hy'))⟩
 
+/-- Validate statement transfer, register bounds, and closure through the terminator. -/
+def nativeProjectedBlockB {f : Clif.Function} (body : NativeCheckedBody f)
+    (bi : Nat) (b : Clif.Block) (A : Nat → List Clif.ValueId) : Bool :=
+  (List.range (b.body.length + 1)).all (fun j => nativeProjectedClosedB body.ctx (A j)) &&
+    (List.range b.body.length).all fun j =>
+      match b.body[j]?, body.state.receipts[nativeBlockStart f bi + j]? with
+      | some stmt, some r =>
+        nativeProjectedFlowB stmt (A j) (A (j + 1)) &&
+        (A j).all fun x =>
+          decide (nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg)
+      | _, _ => false
+
+theorem nativeProjectedBlockB_closed {f : Clif.Function} {body : NativeCheckedBody f}
+    {bi : Nat} {b : Clif.Block} {A : Nat → List Clif.ValueId}
+    (h : nativeProjectedBlockB body bi b A = true) {j : Nat} (hj : j ≤ b.body.length) :
+    nativeProjectedClosedB body.ctx (A j) = true := by
+  simp only [nativeProjectedBlockB, Bool.and_eq_true, List.all_eq_true] at h
+  exact h.1 j (List.mem_range.mpr (by omega))
+
+theorem nativeProjectedBlockB_stmt {f : Clif.Function} {body : NativeCheckedBody f}
+    {bi j : Nat} {b : Clif.Block} {A : Nat → List Clif.ValueId}
+    {stmt : Clif.Stmt} {r : LowerStmtReceipt}
+    (h : nativeProjectedBlockB body bi b A = true)
+    (hs : b.body[j]? = some stmt) (hr : body.state.receipts[nativeBlockStart f bi + j]? = some r) :
+    nativeProjectedFlowB stmt (A j) (A (j + 1)) = true ∧
+    ∀ x ∈ A j, nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg := by
+  simp only [nativeProjectedBlockB, Bool.and_eq_true, List.all_eq_true] at h
+  have hj := h.2 j (List.mem_range.mpr (List.getElem?_eq_some_iff.mp hs).1)
+  simpa only [hs, hr, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] using hj
+
+/-- Must-availability is shared with the scalar lowering validator; native
+checks below validate its claims against the native receipts and CFG. -/
+def nativeProjectedAvailability {f : Clif.Function} (body : NativeCheckedBody f) :
+    Nat → Nat → List Clif.ValueId :=
+  Driver.availOf f (Driver.availIn f body.ctx)
+
+def nativeProjectedTermB {f : Clif.Function} (body : NativeCheckedBody f)
+    (A : Nat → Nat → List Clif.ValueId) (bi : Nat) (b : Clif.Block) : Bool :=
+  let live := A bi b.body.length
+  let edge := fun (call : Clif.BlockCall) =>
+    match Driver.blockIdx? f call.block with
+    | none => false
+    | some ti =>
+      match f.blocks[ti]? with
+      | none => false
+      | some target => nativeProjectedEdgeB body.ctx call target live (A ti 0)
+  match b.term with
+  | .ret xs => (xs ++ sretRet f).all live.contains
+  | .jump call => edge call
+  | .brif x yes no => live.contains x && edge yes && edge no
+  | _ => false
+
+/-- Check all source blocks, including unused blocks and both branch arms. -/
+def nativeProjectedCFGB {f : Clif.Function} (body : NativeCheckedBody f)
+    (A : Nat → Nat → List Clif.ValueId) : Bool :=
+  (List.range f.blocks.length).all fun bi =>
+    match f.blocks[bi]? with
+    | none => false
+    | some b =>
+      decide (b.params.map Prod.fst).Nodup && nativeEntryDFGB body.ctx b &&
+      nativeProjectedBlockB body bi b (A bi) && nativeProjectedTermB body A bi b
+
+theorem nativeProjectedCFGB_block {f : Clif.Function} {body : NativeCheckedBody f}
+    {A : Nat → Nat → List Clif.ValueId} {bi : Nat} {b : Clif.Block}
+    (h : nativeProjectedCFGB body A = true) (hb : f.blocks[bi]? = some b) :
+    (b.params.map Prod.fst).Nodup ∧ nativeEntryDFGB body.ctx b = true ∧
+    nativeProjectedBlockB body bi b (A bi) = true ∧ nativeProjectedTermB body A bi b = true := by
+  simp only [nativeProjectedCFGB, List.all_eq_true] at h
+  have hc := h bi (List.mem_range.mpr (List.getElem?_eq_some_iff.mp hb).1)
+  simp only [hb, Bool.and_eq_true, decide_eq_true_eq] at hc
+  exact ⟨hc.1.1.1, hc.1.1.2, hc.1.2, hc.2⟩
+
+theorem nativeProjectedTermB_edge {f : Clif.Function} {body : NativeCheckedBody f}
+    {A : Nat → Nat → List Clif.ValueId} {bi : Nat} {b : Clif.Block} {fr : Clif.Frame}
+    {call : Clif.BlockCall} (h : nativeProjectedTermB body A bi b = true)
+    (ht : fr.term = b.term) (hs : NativeSourceEdge fr call) :
+    ∃ ti target, Driver.blockIdx? f call.block = some ti ∧ f.blocks[ti]? = some target ∧
+      nativeProjectedEdgeB body.ctx call target (A bi b.body.length) (A ti 0) = true := by
+  have hc : (match Driver.blockIdx? f call.block with
+    | none => false
+    | some ti =>
+      match f.blocks[ti]? with
+      | none => false
+      | some target => nativeProjectedEdgeB body.ctx call target (A bi b.body.length) (A ti 0)) = true := by
+    rcases hs with hj | ⟨cond, yes, no, v, hterm, _, rfl⟩
+    · simpa only [nativeProjectedTermB, ht.symm.trans hj] using h
+    · simp only [nativeProjectedTermB, ht.symm.trans hterm, Bool.and_eq_true] at h
+      by_cases hv : Clif.Sem.truthy v.bits = true
+      · simpa only [hv, ite_true] using h.1.2
+      · simpa only [hv, Bool.false_eq_true, ite_false] using h.2
+  cases hi : Driver.blockIdx? f call.block with
+  | none => simp [hi] at hc
+  | some ti =>
+    cases hb : f.blocks[ti]? with
+    | none => simp [hi, hb] at hc
+    | some target => exact ⟨ti, target, rfl, hb, by simpa only [hi, hb] using hc⟩
+
 /-- Source-side certificate for a block whose machine simulation tracks only
 the registers admitted by a CFG availability map. -/
 structure NativeProjectedBlock {f : Clif.Function} (body : NativeCheckedBody f)
@@ -366,17 +464,39 @@ structure NativeProjectedBlock {f : Clif.Function} (body : NativeCheckedBody f)
   sourceTerm : s.frame.term = block.term
   steps : ∀ j < block.body.length, Clif.step env p (trace j) = .next (trace (j + 1))
   readable : ∀ j < block.body.length, (trace j).mem.allocs = s.mem.allocs → InitIn Rd (trace j).mem
-  flow : ∀ j < block.body.length, ∀ stmt,
-    (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
-    (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A bi j) ∧
-    (∀ x ∈ A bi (j + 1), x ∈ A bi j ∨ x ∈ stmt.results) ∧
-    (∀ x ∈ stmt.results, x ∉ A bi j)
-  closed : ∀ j ≤ block.body.length, ∀ x ∈ A bi j, ∀ d info cl,
-    body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
-    pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A bi j
-  bound : ∀ j < block.body.length, ∀ r, body.state.receipts[nativeBlockStart f bi + j]? = some r →
-    ∀ x ∈ A bi j, nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg
+  checked : nativeProjectedBlockB body bi block (A bi) = true
   callers : s.callers = []
+
+theorem NativeProjectedBlock.closed {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {A : Nat → Nat → List Clif.ValueId} {bi entry : Nat} {s : Clif.State}
+    (seg : NativeProjectedBlock body Rd env p A bi entry s) (j : Nat) (hj : j ≤ seg.block.body.length) :
+    ∀ x ∈ A bi j, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A bi j :=
+  nativeProjectedClosedB_sound (nativeProjectedBlockB_closed seg.checked hj)
+
+theorem NativeProjectedBlock.flow {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {A : Nat → Nat → List Clif.ValueId} {bi entry : Nat} {s : Clif.State}
+    (seg : NativeProjectedBlock body Rd env p A bi entry s) (j : Nat) (hj : j < seg.block.body.length)
+    (stmt : Clif.Stmt)
+    (hs : (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt)) :
+    (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A bi j) ∧
+    (∀ x ∈ A bi (j + 1), x ∈ A bi j ∨ x ∈ stmt.results) ∧ (∀ x ∈ stmt.results, x ∉ A bi j) := by
+  have hat : seg.block.body[j]? = some seg.block.body[j] := List.getElem?_eq_getElem hj
+  have he : seg.block.body[j] = stmt :=
+    congrArg Prod.snd (Option.some.inj ((nativeSourceAt seg.source hat).symm.trans hs))
+  obtain ⟨r, hr, _⟩ := body.statement_at seg.source hj
+  exact nativeProjectedFlowB_sound ((nativeProjectedBlockB_stmt seg.checked (he ▸ hat) hr).1)
+
+theorem NativeProjectedBlock.bound {f : Clif.Function} {body : NativeCheckedBody f}
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {A : Nat → Nat → List Clif.ValueId} {bi entry : Nat} {s : Clif.State}
+    (seg : NativeProjectedBlock body Rd env p A bi entry s) (j : Nat) (hj : j < seg.block.body.length)
+    (r : LowerStmtReceipt) (hr : body.state.receipts[nativeBlockStart f bi + j]? = some r) :
+    ∀ x ∈ A bi j, nativeResolvedNum body.state.alias (body.state.alias.size + 1) x < r.before.nextVreg :=
+  (nativeProjectedBlockB_stmt seg.checked (List.getElem?_eq_getElem hj) hr).2
 
 inductive NativeProjectedRun {f : Clif.Function} (body : NativeCheckedBody f)
     (Rd : BitVec 64 → Prop) (env : Clif.Env) (p : Clif.Program) (A : Nat → Nat → List Clif.ValueId) :
@@ -385,7 +505,7 @@ inductive NativeProjectedRun {f : Clif.Function} (body : NativeCheckedBody f)
       (term : seg.block.term = .ret xs)
       (done : Clif.step env p (seg.trace seg.block.body.length) = .done vals cm)
       (hidden : (seg.trace seg.block.body.length).frame.getMany (sretRet f) = .ok shadow)
-      (available : ∀ x ∈ xs ++ sretRet f, x ∈ A bi seg.block.body.length) :
+      (available : (xs ++ sretRet f).all (A bi seg.block.body.length).contains = true) :
       NativeProjectedRun body Rd env p A bi entry s vals shadow cm (seg.trace seg.block.body.length)
   | next {bi entry ti s t vals shadow cm final call target}
       (seg : NativeProjectedBlock body Rd env p A bi entry s)
@@ -393,15 +513,260 @@ inductive NativeProjectedRun {f : Clif.Function} (body : NativeCheckedBody f)
       (selected : NativeSourceEdge (seg.trace seg.block.body.length).frame call)
       (dest : Driver.blockIdx? f call.block = some ti)
       (source : f.blocks[ti]? = some target) (distinct : (target.params.map Prod.fst).Nodup)
-      (cond : ∀ x yes no, seg.block.term = .brif x yes no → x ∈ A bi seg.block.body.length)
-      (args : ∀ x ∈ call.args, x ∈ A bi seg.block.body.length)
-      (keep : ∀ x ∈ A ti 0, x ∈ A bi seg.block.body.length ∨ x ∈ target.params.map Prod.fst)
+      (cond : (match seg.block.term with
+        | .brif x _ _ => (A bi seg.block.body.length).contains x
+        | _ => true) = true)
+      (edge : nativeProjectedEdgeB body.ctx call target (A bi seg.block.body.length) (A ti 0) = true)
       (params : nativeEntryDFGB body.ctx target = true)
-      (stable : ∀ x ∈ A ti 0, x ∉ target.params.map Prod.fst → ∀ d info cl,
-        body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
-        pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A ti 0 ∧ y ∉ target.params.map Prod.fst)
       (rest : NativeProjectedRun body Rd env p A ti 0 t vals shadow cm final) :
       NativeProjectedRun body Rd env p A bi entry s vals shadow cm final
+
+/-- Segment a successful interpreter run at the end of its non-call block
+body. The resulting trace retains the original frames and memory. -/
+theorem nativeRunLoop_block {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {stmts : List Clif.Stmt} {fuel : Nat} {vals : List Clif.Val} {cm : Clif.Mem}
+    (hbody : s.frame.body = stmts) (hnc : ∀ stmt ∈ stmts, nativeNonCallB stmt.inst = true)
+    (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
+    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
+      fuel = stmts.length + remaining ∧
+      (∀ j < stmts.length, Clif.step env p (trace j) = .next (trace (j + 1))) ∧
+      Clif.runLoop env p remaining (trace stmts.length) = .returned vals cm := by
+  induction stmts generalizing s fuel with
+  | nil => exact ⟨fun _ => s, fuel, rfl, by simp, by simp, hrun⟩
+  | cons stmt rest ih =>
+    have hnon := hnc stmt List.mem_cons_self
+    have heq := Clif.step_inst env p s stmt rest hbody
+      (fun fn args he => by simp [he, nativeNonCallB] at hnon)
+      (fun sig callee args he => by simp [he, nativeNonCallB] at hnon)
+    cases fuel with
+    | zero => simp at hrun
+    | succ fuel =>
+      rw [Clif.runLoop_succ, heq] at hrun
+      cases he : Clif.evalInst s.frame s.mem stmt.inst with
+      | stuck msg => simp [he, Clif.StepResult.ofRes] at hrun
+      | trap c => simp [he, Clif.StepResult.ofRes] at hrun
+      | ok pair =>
+        obtain ⟨vs, cm'⟩ := pair
+        simp only [he, Clif.StepResult.ofRes_ok, Clif.continueWith] at hrun
+        cases hset : s.frame.regs.setMany stmt.results vs with
+        | some regs =>
+          simp only [hset] at hrun
+          let t : Clif.State := { s with frame := { s.frame with regs, body := rest }, mem := cm' }
+          obtain ⟨trace, remaining, hstart, hfuel, hsteps, htail⟩ :=
+            ih (s := t) rfl (fun st hm => hnc st (List.mem_cons_of_mem _ hm)) hrun
+          let all : Nat → Clif.State := fun | 0 => s | j + 1 => trace j
+          refine ⟨all, remaining, rfl, by simp only [List.length_cons]; omega, ?_, htail⟩
+          intro j hj
+          cases j with
+          | zero => simp only [all, hstart, heq, he, Clif.StepResult.ofRes_ok, Clif.continueWith, hset, t]
+          | succ j => exact hsteps j (by simpa using hj)
+        | none => simp [hset] at hrun
+
+/-- Every original statement in a checked block takes the interpreter's
+non-call path. This is obtained from the actual indexed receipt. -/
+theorem NativeCheckedBody.block_noncall {f : Clif.Function} (body : NativeCheckedBody f)
+    {bi : Nat} {b : Clif.Block} (hb : f.blocks[bi]? = some b)
+    (hready : nativeBodyReadyB body = true) :
+    ∀ stmt ∈ b.body, nativeNonCallB stmt.inst = true := by
+  intro stmt hs
+  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hs
+  obtain ⟨r, hr, _⟩ := body.statement_at hb (List.getElem?_eq_some_iff.mp hj).1
+  exact (nativeStatementReadyB_sound (nativeBodyReadyB_sound hready (nativeSourceAt hb hj) hr)).2.2.2.1
+
+/-- The initial block follows the ABI setup; later blocks start at zero. -/
+def nativeProjectedLayoutB {f : Clif.Function} (body : NativeCheckedBody f) (entry : Nat) : Bool :=
+  (List.range f.blocks.length).all fun bi =>
+    nativeBlockLayoutB body bi (nativeBlockStart f bi) (if bi = 0 then entry else 0) &&
+      nativeBlockTermB body bi
+
+theorem nativeProjectedLayoutB_block {f : Clif.Function} {body : NativeCheckedBody f}
+    {entry bi : Nat} {b : Clif.Block}
+    (h : nativeProjectedLayoutB body entry = true) (hb : f.blocks[bi]? = some b) :
+    nativeBlockLayoutB body bi (nativeBlockStart f bi) (if bi = 0 then entry else 0) = true ∧
+      nativeBlockTermB body bi = true := by
+  simp only [nativeProjectedLayoutB, List.all_eq_true, Bool.and_eq_true] at h
+  exact h bi (List.mem_range.mpr (List.getElem?_eq_some_iff.mp hb).1)
+
+/-- Invert one returning block terminator in the original interpreter.
+Internal calls and all non-returning outcomes are outside this receipt scope. -/
+theorem NativeCheckedBody.returning_terminator {f : Clif.Function} (body : NativeCheckedBody f)
+    {env : Clif.Env} {p : Clif.Program} {s : Clif.State} {bi fuel : Nat} {b : Clif.Block}
+    {vals : List Clif.Val} {cm : Clif.Mem}
+    (hb : f.blocks[bi]? = some b) (hc : nativeBlockTermB body bi = true)
+    (he : s.frame.body = []) (ht : s.frame.term = b.term) (hstack : s.callers = [])
+    (hrun : Clif.runLoop env p (fuel + 1) s = .returned vals cm) :
+    (∃ xs, b.term = .ret xs ∧ Clif.step env p s = .done vals cm) ∨
+    ∃ call t, NativeSourceEdge s.frame call ∧ Clif.step env p s = .next t ∧
+      Clif.runLoop env p fuel t = .returned vals cm := by
+  have edge : ∀ call, NativeSourceEdge s.frame call →
+      ∃ t, Clif.step env p s = .next t ∧ Clif.runLoop env p fuel t = .returned vals cm := by
+    intro call hsel
+    have hs : Clif.step env p s =
+        Clif.StepResult.ofRes (Clif.enterBlock s.frame call) (fun fr => .next {s with frame := fr}) := by
+      rcases hsel with hj | ⟨x, yes, no, v, hterm, hval, rfl⟩
+      · simp only [Clif.step, he, hj, Clif.stepTerm]
+      · simp only [Clif.step, he, hterm, Clif.stepTerm, hval, Clif.StepResult.ofRes_ok]
+    rw [Clif.runLoop_succ, hs] at hrun
+    cases henter : Clif.enterBlock s.frame call with
+    | stuck msg => simp [henter, Clif.StepResult.ofRes] at hrun
+    | trap code => simp [henter, Clif.StepResult.ofRes] at hrun
+    | ok fr =>
+      exact ⟨{ s with frame := fr }, by rw [hs, henter, Clif.StepResult.ofRes_ok],
+        by simpa only [henter, Clif.StepResult.ofRes_ok] using hrun⟩
+  cases hbterm : b.term with
+  | ret xs =>
+    refine Or.inl ⟨xs, rfl, ?_⟩
+    have hn : ∀ t, Clif.step env p s ≠ .next t := by
+      intro t hn
+      exact (Driver.stepTerm_ret hstack).1 t (by simpa only [Clif.step, he, ht, hbterm] using hn)
+    rw [Clif.runLoop_succ] at hrun
+    cases hs : Clif.step env p s with
+    | next t => exact (hn t hs).elim
+    | done vs m => simpa only [hs, Clif.Outcome.returned.injEq, Clif.StepResult.done.injEq] using hrun
+    | trapped code => simp [hs] at hrun
+    | stuck msg => simp [hs] at hrun
+  | jump call =>
+    have hsel : NativeSourceEdge s.frame call := Or.inl (ht.trans hbterm)
+    obtain ⟨t, hs, hr⟩ := edge call hsel
+    exact Or.inr ⟨call, t, hsel, hs, hr⟩
+  | brif x yes no =>
+    have hterm := ht.trans hbterm
+    cases hx : s.frame.get x with
+    | trap code => simp [Clif.runLoop_succ, Clif.step, he, hterm, Clif.stepTerm, hx, Clif.StepResult.ofRes] at hrun
+    | stuck msg => simp [Clif.runLoop_succ, Clif.step, he, hterm, Clif.stepTerm, hx, Clif.StepResult.ofRes] at hrun
+    | ok v =>
+      let call := if Clif.Sem.truthy v.bits then yes else no
+      have hsel : NativeSourceEdge s.frame call := Or.inr ⟨x, yes, no, v, hterm, hx, rfl⟩
+      obtain ⟨t, hs, hr⟩ := edge call hsel
+      exact Or.inr ⟨call, t, hsel, hs, hr⟩
+  | _ => simp [nativeBlockTermB, hb, hbterm] at hc
+
+/-- Construct a projected branch certificate from the whole-function check
+and the actual source successor. -/
+theorem NativeProjectedRun.checkedNext {Rd : BitVec 64 → Prop}
+    {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {body : NativeCheckedBody f}
+    {A : Nat → Nat → List Clif.ValueId} {bi entry ti : Nat} {s t final : Clif.State}
+    {vals shadow : List Clif.Val} {cm : Clif.Mem} {call : Clif.BlockCall}
+    (cfg : nativeProjectedCFGB body A = true)
+    (seg : NativeProjectedBlock body Rd env p A bi entry s)
+    (ht : (seg.trace seg.block.body.length).frame.term = seg.block.term)
+    (step : Clif.step env p (seg.trace seg.block.body.length) = .next t)
+    (sel : NativeSourceEdge (seg.trace seg.block.body.length).frame call)
+    (dest : Driver.blockIdx? f call.block = some ti)
+    (rest : NativeProjectedRun body Rd env p A ti 0 t vals shadow cm final) :
+    NativeProjectedRun body Rd env p A bi entry s vals shadow cm final := by
+  have hc := (nativeProjectedCFGB_block cfg seg.source).2.2.2
+  obtain ⟨idx, target, hi, hb, he⟩ := nativeProjectedTermB_edge hc ht sel
+  have heq := Option.some.inj (hi.symm.trans dest)
+  subst idx
+  obtain ⟨hnd, hp, _, _⟩ := nativeProjectedCFGB_block cfg hb
+  have hcond : (match seg.block.term with
+    | .brif x _ _ => (A bi seg.block.body.length).contains x
+    | _ => true) = true := by
+    cases hterm : seg.block.term with
+    | brif x yes no =>
+      simp only [nativeProjectedTermB, hterm, Bool.and_eq_true] at hc
+      exact hc.1.1
+    | _ => rfl
+  exact .next seg step sel dest hb hnd hcond he hp rest
+
+/-- The function check covers both explicit and hidden return operands. -/
+theorem NativeProjectedRun.checkedRet {Rd : BitVec 64 → Prop}
+    {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {body : NativeCheckedBody f}
+    {A : Nat → Nat → List Clif.ValueId} {bi entry : Nat} {s : Clif.State}
+    {vals shadow : List Clif.Val} {cm : Clif.Mem} {xs : List Nat}
+    (cfg : nativeProjectedCFGB body A = true)
+    (seg : NativeProjectedBlock body Rd env p A bi entry s)
+    (ht : seg.block.term = .ret xs)
+    (step : Clif.step env p (seg.trace seg.block.body.length) = .done vals cm)
+    (hidden : (seg.trace seg.block.body.length).frame.getMany (sretRet f) = .ok shadow) :
+    NativeProjectedRun body Rd env p A bi entry s vals shadow cm (seg.trace seg.block.body.length) :=
+  .ret seg ht step hidden (by
+    simpa only [nativeProjectedTermB, ht] using (nativeProjectedCFGB_block cfg seg.source).2.2.2)
+
+/-- Construct the native certificate directly from a successful CLIF run.
+Readability and hidden returns are required only at reachable source states. -/
+theorem NativeCheckedBody.projected_of_run {f : Clif.Function} (body : NativeCheckedBody f)
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {A : Nat → Nat → List Clif.ValueId} {entry : Nat} {root : Clif.State}
+    (hctx : nativeQCtxCheck f body.ctx = true) (hready : nativeBodyReadyB body = true)
+    (hcfg : nativeProjectedCFGB body A = true) (hlayout : nativeProjectedLayoutB body entry = true)
+    (hnoEntry : ∀ b ∈ f.blocks, ∀ id ∈ Driver.succIds b.term, Driver.blockIdx? f id ≠ some 0)
+    (hread : ∀ u, Star (fun s t => Clif.step env p s = .next t) root u → InitIn Rd u.mem)
+    (hhidden : ∀ u, Star (fun s t => Clif.step env p s = .next t) root u →
+      ∀ vals cm, Clif.step env p u = .done vals cm → ∃ shadow, u.frame.getMany (sretRet f) = .ok shadow)
+    {fuel bi : Nat} {s : Clif.State} {b : Clif.Block} {vals : List Clif.Val} {cm : Clif.Mem}
+    (hb : f.blocks[bi]? = some b) (hbody : s.frame.body = b.body)
+    (hf : s.frame.func = f) (ht : s.frame.term = b.term) (hcall : s.callers = [])
+    (hreach : Star (fun s t => Clif.step env p s = .next t) root s)
+    (hrun : Clif.runLoop env p fuel s = .returned vals cm) :
+    ∃ shadow final, NativeProjectedRun body Rd env p A bi (if bi = 0 then entry else 0)
+      s vals shadow cm final := by
+  induction fuel using Nat.strongRecOn generalizing bi s b with
+  | ind fuel ih =>
+    obtain ⟨trace, remaining, hstart, hlen, hsteps, htail⟩ :=
+      nativeRunLoop_block hbody (body.block_noncall hb hready) hrun
+    have reachable : ∀ j ≤ b.body.length, Star (fun s t => Clif.step env p s = .next t) root (trace j) := by
+      intro j
+      induction j with
+      | zero => intro _; rw [hstart]; exact hreach
+      | succ j ihj =>
+        intro hj
+        exact (ihj (by omega)).trans (Star.single (hsteps j (by omega)))
+    have hrd : ∀ j < b.body.length,
+        (trace j).mem.allocs = (trace 0).mem.allocs → InitIn Rd (trace j).mem :=
+      fun j hj _ => hread _ (reachable j (by omega))
+    obtain ⟨_, _, _, he, hfunc, hterm, hstack⟩ := body.trace_shape hb hready
+      (by simpa only [hstart] using hbody)
+      (by simpa only [hstart] using hf.trans (nativeQCtxCheck_sound hctx).func.symm) hsteps hrd
+    rw [hstart] at hfunc hterm hstack
+    have hf' := hfunc.trans hf
+    have ht' := hterm.trans ht
+    have hc' := hstack.trans hcall
+    obtain ⟨hl, htermB⟩ := nativeProjectedLayoutB_block hlayout hb
+    obtain ⟨vb, hv⟩ : ∃ vb, body.vcode.blocks[bi]? = some vb := by
+      cases hv : body.vcode.blocks[bi]? with
+      | none => simp [nativeBlockLayoutB, hb, hv] at hl
+      | some vb => exact ⟨vb, rfl⟩
+    let seg : NativeProjectedBlock body Rd env p A bi (if bi = 0 then entry else 0) s :=
+      ⟨b, vb, trace, hstart, hb, hv, hl, htermB, hbody, hf, ht, hsteps,
+        fun j hj _ => hread _ (reachable j (by omega)), (nativeProjectedCFGB_block hcfg hb).2.2.1, hcall⟩
+    cases remaining with
+    | zero => simp at htail
+    | succ n =>
+      rcases body.returning_terminator hb htermB he ht' hc' htail with ⟨xs, hret, hdone⟩ |
+          ⟨call, t, hsel, hs, hrest⟩
+      · obtain ⟨shadow, hshadow⟩ := hhidden _ (reachable _ (Nat.le_refl _)) _ _ hdone
+        exact ⟨shadow, _, NativeProjectedRun.checkedRet hcfg seg hret hdone hshadow⟩
+      · obtain ⟨ti, target, hi, htarget, _⟩ :=
+          nativeProjectedTermB_edge (nativeProjectedCFGB_block hcfg hb).2.2.2 ht' hsel
+        have hbt : call.block ∈ Driver.succIds b.term := by
+          rcases hsel with hj | ⟨x, yes, no, v, hh, _, rfl⟩
+          · simp [Driver.succIds, Driver.dests, ht'.symm.trans hj]
+          · rw [ht'.symm.trans hh]
+            split <;> simp [Driver.succIds, Driver.dests]
+        have hn : ti ≠ 0 := fun hz =>
+          hnoEntry b (List.mem_iff_getElem?.mpr ⟨bi, hb⟩) call.block hbt (hz ▸ hi)
+        obtain ⟨henter, hcaller, _⟩ := nativeEdge_source he hsel hs
+        have hb' := hf' ▸ nativeBlock_lookup hi htarget
+        obtain ⟨tb, args, regs, htb, _, _, _, hfr⟩ := Driver.enterBlock_spec henter
+        rw [hb'] at htb
+        cases htb
+        obtain ⟨shadow, final, hcert⟩ := ih n (by omega) htarget
+          (by rw [hfr]) (by rw [hfr]; exact hf') (by rw [hfr]) (hcaller.trans hc')
+          ((reachable _ (Nat.le_refl _)).trans (Star.single hs)) hrest
+        exact ⟨shadow, final, NativeProjectedRun.checkedNext hcfg seg ht' hs hsel hi
+          (by simpa only [hn, ite_false] using hcert)⟩
+
+theorem NativeProjectedRun.entryClosedB {Rd : BitVec 64 → Prop}
+    {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {body : NativeCheckedBody f}
+    {A : Nat → Nat → List Clif.ValueId} {bi entry : Nat} {s final : Clif.State}
+    {vals shadow : List Clif.Val} {cm : Clif.Mem}
+    (h : NativeProjectedRun body Rd env p A bi entry s vals shadow cm final) :
+    nativeProjectedClosedB body.ctx (A bi 0) = true := by
+  cases h with
+  | ret seg _ _ _ _ => exact nativeProjectedBlockB_closed seg.checked (Nat.zero_le _)
+  | next seg _ _ _ _ _ _ _ _ _ => exact nativeProjectedBlockB_closed seg.checked (Nat.zero_le _)
 
 theorem NativeProjectedRun.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
     {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
@@ -441,14 +806,16 @@ theorem NativeProjectedRun.refines {F Rd : BitVec 64 → Prop} {fn : FnCtx} {bas
     have hstack := hs.trans (by simpa only [seg.starts] using seg.callers)
     obtain ⟨outs, hr, hcm, hlen, hout⟩ :=
       body.projected_term_return seg.source seg.lowered hterm ht he hc hret hstack hdone hhidden
-        havail file world hh
+        (fun x hx => List.contains_iff_mem.mp (List.all_eq_true.mp havail x hx)) file world hh
     exact ⟨outs, world, hp.trans (Star.single hr), hm, hcm, hlen, hout⟩
-  | next seg hstep hsel hdest htgt hnd hcond hargs hkeep hparams hstable rest ih =>
+  | next seg hstep hsel hdest htgt hnd hcond hedgeB hparams rest ih =>
+    obtain ⟨hargs, hkeep, hstable⟩ := nativeProjectedEdgeB_sound hedgeB rest.entryClosedB
     obtain ⟨file, world, hp, hh, hm, he, hf, ht, hs, hd⟩ := runPrefix seg ρ w held dfg mem
     have hstack := hs.trans (by simpa only [seg.starts] using seg.callers)
     obtain ⟨file', world', hedge, hh', hm'⟩ := body.projected_term_next hbase hdsem hMR hctx
       seg.source seg.lowered seg.term hf he ht hstack hstep hsel hdest htgt hnd
-      (fun x y n hc => hcond x y n (ht.symm.trans hc)) hargs hkeep
+      (fun x y n hc => List.contains_iff_mem.mp (by simpa only [ht.symm.trans hc] using hcond))
+      hargs hkeep
       hd file world hh hm
     obtain ⟨henter, _, _⟩ := nativeEdge_source he hsel hstep
     have htarget := hf ▸ nativeBlock_lookup hdest htgt
@@ -472,7 +839,7 @@ theorem NativeProjectedRun.source_returns {Rd : BitVec 64 → Prop}
       _ = Clif.runLoop env p (seg.block.body.length + 1) (seg.trace 0) :=
         congrArg (Clif.runLoop env p (seg.block.body.length + 1)) seg.starts.symm
       _ = _ := by rw [nativeRunLoop_prefix seg.steps, Clif.runLoop_succ, hd]
-  | next seg hs _ _ _ _ _ _ _ _ _ _ ih =>
+  | next seg hs _ _ _ _ _ _ _ _ ih =>
     obtain ⟨fuel, hfuel⟩ := ih
     refine ⟨seg.block.body.length + (fuel + 1), ?_⟩
     calc
@@ -531,12 +898,7 @@ theorem NativeProjectedRun.refines_entry {F Rd : BitVec 64 → Prop} {fn : FnCtx
     have hx : x ∈ A 0 0 := Driver.restrict_regs_isSome (fr := fr) (by rw [hv]; rfl)
     rw [Driver.restrict_regs_of_mem hx] at hv
     exact hh x v hv
-  have hclosed : ∀ x ∈ A 0 0, ∀ d info cl,
-      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
-      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A 0 0 := by
-    cases h with
-    | ret seg _ _ _ _ => exact seg.closed 0 (Nat.zero_le _)
-    | next seg _ _ _ _ _ _ _ _ _ _ _ => exact seg.closed 0 (Nat.zero_le _)
+  have hclosed := nativeProjectedClosedB_sound h.entryClosedB
   obtain ⟨hnd, hparamB⟩ := hparam b hb
   have hdfg := nativeDFG_restrict (nativeEntryDFGB_sound hb henter hnd hparamB) hclosed
   obtain ⟨outs, w', hrun, hmem, hfree, hlen, hvals⟩ :=

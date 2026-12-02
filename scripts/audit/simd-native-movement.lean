@@ -126,3 +126,14 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.nativeProjectedFlowB_sound
 #print axioms E2E.nativeProjectedClosedB_sound
 #print axioms E2E.nativeProjectedEdgeB_sound
+#print axioms E2E.nativeProjectedBlockB_closed
+#print axioms E2E.nativeProjectedBlockB_stmt
+#print axioms E2E.nativeProjectedCFGB_block
+#print axioms E2E.nativeProjectedTermB_edge
+#print axioms E2E.NativeProjectedRun.checkedNext
+#print axioms E2E.NativeProjectedRun.checkedRet
+#print axioms E2E.nativeRunLoop_block
+#print axioms E2E.NativeCheckedBody.block_noncall
+#print axioms E2E.nativeProjectedLayoutB_block
+#print axioms E2E.NativeCheckedBody.returning_terminator
+#print axioms E2E.NativeCheckedBody.projected_of_run

@@ -61,7 +61,7 @@ theorem NativeCheckedBody.stmt_step {F Rd : BitVec 64 → Prop} {fn : FnCtx} {ba
     (fun j dest src c hdest hsrc => nativeReceiptResolvedAlias halias (hresults.symm ▸ hdest) hsrc)
   exact ⟨ρ', w', by simpa [hem, hemp] using hstep, hpublish, hslots.symm ▸ hmem⟩
 
-private def nativeNonCallB : Clif.Inst → Bool
+def nativeNonCallB : Clif.Inst → Bool
   | .call .. | .callIndirect .. => false
   | _ => true
 
