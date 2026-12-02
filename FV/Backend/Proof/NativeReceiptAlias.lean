@@ -64,4 +64,35 @@ theorem nativeSourceReceiptsB_sound {f : Clif.Function} {ctx : Ctx} {d : DState}
     simp only [hc, Bool.and_eq_true, decide_eq_true_eq] at hh
     exact ⟨r, info, hr, hh.1.symm, hc, hh.2.1.1, hh.2.1.2, hh.2.2⟩
 
+private def receiptOffsets (rs : Array LowerStmtReceipt) : Nat → Bool
+  | 0 => true
+  | i + 1 =>
+    (match rs[i]?, rs[i + 1]? with
+    | some a, some b => a.block != b.block || a.offset + a.after.emitted.size == b.offset
+    | _, _ => false) && receiptOffsets rs i
+
+/-- Two consecutive source statements in the same block must also be
+consecutive in raw VCode. Empty bitcast receipts consume no instructions. -/
+def nativeReceiptOffsetsB (rs : Array LowerStmtReceipt) : Bool :=
+  receiptOffsets rs (rs.size - 1)
+
+theorem nativeReceiptOffsetsB_sound {rs : Array LowerStmtReceipt}
+    (h : nativeReceiptOffsetsB rs = true) {i : Nat} {a b : LowerStmtReceipt}
+    (ha : rs[i]? = some a) (hb : rs[i + 1]? = some b) (hblock : a.block = b.block) :
+    a.offset + a.after.emitted.size = b.offset := by
+  have hi := (Array.getElem?_eq_some_iff.mp hb).1
+  have aux : ∀ n, receiptOffsets rs n = true → i < n →
+      a.offset + a.after.emitted.size = b.offset := by
+    intro n
+    induction n with
+    | zero => intro _ hn; omega
+    | succ n ih =>
+      intro hn hil
+      simp only [receiptOffsets, Bool.and_eq_true] at hn
+      by_cases he : i = n
+      · subst n
+        simpa [ha, hb, hblock] using hn.1
+      · exact ih hn.2 (by omega)
+  exact aux _ h (by omega)
+
 end Backend.Proof.Driver
