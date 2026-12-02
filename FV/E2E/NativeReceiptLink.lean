@@ -5,6 +5,32 @@ namespace E2E
 
 open Backend Backend.Proof
 
+/-- Trace the first source block of an original returning linked run in the
+atomic per-activation environment. The original run determines the final
+values and memory; representing calls atomically does not change either. -/
+theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
+    {f : Clif.Function} {syms : String → Option Nat} {M N : Nat} {s : Clif.State}
+    {vals : List Clif.Val} {cm : Clif.Mem}
+    (hnd : (P.funcs.map (·.name)).Nodup) (hf : f ∈ P.funcs)
+    (hP : ∀ g ∈ P.funcs, Clif.LinkFree g)
+    (hio : ¬ Clif.IndFree f → Clif.IndScope P base syms)
+    (hN : N ≤ M + 1) (hI : Clif.LInv P s) (hIf : Clif.LInv (P.only f) s)
+    (hsy : ¬ Clif.IndFree f → s.mem.symbols = syms)
+    (hforms : ∀ stmt ∈ s.frame.body,
+      nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args)
+    (hrun : Clif.runLoop base P N s = .returned vals cm) :
+    let env := Clif.linkEnvN P base M
+    ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
+      (∀ j < s.frame.body.length, Clif.step env P.bare (trace j) = .next (trace (j + 1))) ∧
+      Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
+  obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
+    rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
+    (fun msg => by rw [hrun]; intro hc; cases hc)
+    (by rw [hrun]; intro hc; cases hc)
+  obtain ⟨trace, remaining, hstart, _, hsteps, hrest⟩ :=
+    nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
+  exact ⟨trace, remaining, hstart, hsteps, hrest⟩
+
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
 def NativeReceiptArtifact.linkArt {f : Clif.Function} {k : Nat} {rf : RFunc}
