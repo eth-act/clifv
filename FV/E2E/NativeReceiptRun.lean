@@ -134,4 +134,53 @@ theorem NativeRunTrace.source_returns {Rd : BitVec 64 → Prop}
         congrArg (Clif.runLoop env p (seg.block.body.length + (fuel + 1))) seg.starts.symm
       _ = _ := by rw [nativeRunLoop_prefix seg.steps, Clif.runLoop_succ, hs]; exact hfuel
 
+/-- The certified VCode run starts before the native ABI setup and corresponds
+to `runWith` on the original function and arguments. -/
+theorem NativeRunTrace.refines_entry {F Rd : BitVec 64 → Prop} {fn : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
+    {syms : String → Option Nat} {body : NativeCheckedBody f}
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hM : MemRefines F fn.slotBase syms base) (hFP : MemRefinesFP (fun _ => True) F fn.slotBase base)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F fn.slotBase syms f MR)
+    (hready : nativeBodyReadyB body = true) (htypes : nativeBodyTypesB body = true)
+    (hbounds : nativeBodyBoundsB body = true)
+    (hret : ∀ pins us w, nativeQSem F Rd fn base (.rets pins) us w = some ([], w, .ret))
+    {name : String} {args vals shadow : List Clif.Val} {cm cm' resultMem : Clif.Mem}
+    {fr : Clif.Frame} {final : Clif.State} {dests : List Nat} {locs : List ArgLoc}
+    {area : Nat} {pins : List (Reg × Reg)}
+    (hfun : p.func? name = some f) (henter : Clif.enterFunc f args cm = .ok (fr, cm'))
+    (hcheck : nativeEntryStaticB f body.ctx
+      (lowerFunction.resolve body.state.alias (body.state.alias.size + 1)) body.vcode
+      locs area dests pins = true)
+    (hfixed : dests.all (fun d =>
+      nativeResolvedNum body.state.alias (body.state.alias.size + 1) d == d) = true)
+    (h : NativeRunTrace body Rd env p 0 (1 + (nativeStackSchedule dests locs args).length)
+      ⟨fr, [], cm'⟩ vals shadow resultMem final)
+    (ρ : Nat → CV) (w : Arm.ArmState) (hargs : NativeQArgsAtEntry F f.sig args w)
+    (hread : ∀ (q : NativeStackArg) (v : Clif.Val), (q, v) ∈ nativeStackSchedule dests locs args →
+      q.bytes = 16 → ∀ k < 16, Rd (q.addr w + BitVec.ofNat 64 k))
+    (hm : MR fr.slots cm' w) :
+    (∃ fuel, Clif.runWith env p name args cm fuel = .returned vals resultMem) ∧
+    ∃ outs w', Star (VStep body.vcode (nativeQSem F Rd fn base)) (.run ⟨0, 0, ρ, w⟩) (.ret outs w') ∧
+      MR final.frame.slots final.mem w' ∧ resultMem = (final.mem.free (final.frame.slots.map (·.2))).leave ∧
+      outs.length = (vals ++ shadow).length ∧
+      ∀ (j : Nat) v, (vals ++ shadow)[j]? = some v → ∃ a, outs[j]? = some a ∧ VHolds v a := by
+  obtain ⟨fuel, hsource⟩ := h.source_returns
+  have hinit : Clif.initState p name args cm = .ok ⟨fr, [], cm'⟩ := by
+    simp [Clif.initState, hfun, henter, Clif.Res.ofOption, Clif.Res.ok_bind, Clif.Res.pure_eq]
+  refine ⟨⟨fuel, by simpa only [Clif.runWith, hinit] using hsource⟩, ?_⟩
+  obtain ⟨b, regs, hb, _, _, hset, _, hframe⟩ := Opt.enterFunc_ok henter
+  have hd := (nativeEntryStaticB_sound hcheck).2.2.2.1
+  change f.blocks.head? = some b at hb
+  have hdest : b.params.map Prod.fst = dests := by simpa [hb] using hd
+  have hregs : Clif.Regs.empty.setMany dests args = some fr.regs := by
+    rw [← hdest, hframe]
+    exact hset
+  obtain ⟨file, world, hprefix, hh, hw⟩ :=
+    body.entry_to_body (s := ⟨fr, [], cm'⟩) (ρ := ρ) hM hFP hMR hdsem
+      hregs hargs hread hcheck hfixed hm
+  obtain ⟨outs, w', hrun, hmem, hfree, hlen, hvals⟩ :=
+    h.refines hbase hdsem hMR hctx hMRo hready htypes hbounds hret file world hh hw
+  exact ⟨outs, w', hprefix.trans hrun, hmem, hfree, hlen, hvals⟩
+
 end E2E
