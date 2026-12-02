@@ -151,4 +151,28 @@ theorem retRegsK_pins {k : Nat} {cs : List RegClass} {rs : List Reg}
     · rw [List.all_append, hpin]
       simp [nativeQArgLocB]
 
+/-- A successful native argument-byte check reports the source type's exact
+width, including the sixteen bytes of a Q parameter. -/
+theorem nativeQArgBytes_eq {p : Clif.AbiParam} {n : Nat} (h : nativeQArgBytes p = .ok n) :
+    n = p.ty.bytes := by
+  cases ht : p.ty <;> cases hp : p.purpose <;>
+    simp [nativeQArgBytes, sigArgBytes, ht, hp, pure, Except.pure,
+      Clif.Ty.isVec, Clif.Ty.bytes, Clif.Ty.width, Clif.VShape.width] at h ⊢ <;> omega
+
+/-- The ABI byte schedule has one exact width for every declared parameter. -/
+theorem nativeQArgBytes_map {ps : List Clif.AbiParam} {ns : List Nat}
+    (h : ps.mapM nativeQArgBytes = .ok ns) : ns = ps.map (·.ty.bytes) := by
+  induction ps generalizing ns with
+  | nil => exact Except.ok.inj h.symm
+  | cons p ps ih =>
+    cases hp : nativeQArgBytes p with
+    | error e => simp [List.mapM_cons, hp, bind, Except.bind] at h
+    | ok n =>
+      cases hs : ps.mapM nativeQArgBytes with
+      | error e => simp [List.mapM_cons, hp, hs, bind, Except.bind] at h
+      | ok sizes =>
+        simp [List.mapM_cons, hp, hs, bind, Except.bind, pure, Except.pure] at h
+        rw [← h, nativeQArgBytes_eq hp, ih hs]
+        rfl
+
 end Backend.Proof
