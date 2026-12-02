@@ -6,6 +6,21 @@ namespace E2E
 
 open Backend Backend.Proof
 
+/-- Package the native return observations into the shared AAPCS64 contract. -/
+theorem nativeArmRet {ra : BitVec 64} {s t : Arm.ArmState}
+    (hpc : Arm.r .PC t = ra) (herr : Arm.r .ERR t = .None)
+    (hsp : spv t = spv s) (hfp : xreg 29 t = xreg 29 s)
+    (hsave : ∀ r ∈ calleeSaved, slotVal t r = slotVal s r) : ArmRet ra s t := by
+  refine ⟨hpc, herr, hsp, ?_, ?_⟩
+  · intro j hj
+    simp only [calleeSavedX, List.mem_map, List.mem_range] at hj
+    obtain ⟨i, hi, rfl⟩ := hj
+    by_cases he : i = 10
+    · subst i; exact hfp
+    · exact hsave (.x (19 + i)) (calleeSaved_x (by omega) (by omega)).1
+  · intro j hj₁ hj₂
+    exact hsave (.v j) (calleeSaved_v hj₁ hj₂).1
+
 /-- Trace the first source block of an original returning linked run in the
 atomic per-activation environment. The original run determines the final
 values and memory; representing calls atomically does not change either. -/
@@ -198,9 +213,7 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
       let t := linkedCall (ArmStepX X H r.asm) a caller
       r.vc.blocks[b]? = some vb ∧ vb.insts[k']? = some (.rets pins) ∧
       pins.length = (vals ++ shadow).length ∧
-      Arm.r .PC t = Arm.r .PC caller + 4 ∧ Arm.r .ERR t = .None ∧ spv t = spv caller ∧
-      xreg 29 t = xreg 29 caller ∧
-      (∀ reg ∈ calleeSaved, slotVal t reg = slotVal caller reg) ∧
+      ArmRet (Arm.r .PC caller + 4) caller t ∧
       t.program = caller.program ∧ (∀ addr, ¬ F addr → t.mem addr = world.mem addr) ∧
       (∀ field, ¬ Masked field → field ≠ .GPR 29#5 → field ≠ .GPR 31#5 →
         Arm.r field t = Arm.r field world) ∧
@@ -227,7 +240,7 @@ theorem NativeReceiptArtifact.linked_refines_runWith {f : Clif.Function} {k : Na
     r.linked_return hmatch hra hret
   refine ⟨b, k', vb, pins, world, shadow, final, hb, hi, hlen, ?_⟩
   rw [hcall, runX_eq]
-  refine ⟨?_, ?_, ?_, ?_, ?_, rfl, hmem, ?_, ?_, hw, hfree, ?_⟩
+  refine ⟨nativeArmRet ?_ ?_ ?_ ?_ ?_, rfl, hmem, ?_, ?_, hw, hfree, ?_⟩
   · simpa only [r_set_program] using hpc
   · simpa only [r_set_program] using he
   · simpa only [spv, r_set_program] using hsp.trans (spv_enterAt a caller)
