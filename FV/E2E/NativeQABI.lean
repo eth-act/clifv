@@ -4,6 +4,7 @@ import FV.Backend.Proof.NativeQABI
 import FV.E2E.GuardedVecMem
 import FV.Backend.Proof.NativeQContext
 import FV.Backend.Proof.IselCmpRun
+import FV.Backend.Proof.LowerContract
 
 namespace E2E
 
@@ -686,5 +687,27 @@ theorem nativeEntrySchedule_steps {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {bas
   exact ⟨w', hw, by
     simpa [Nat.add_comm] using
       nativeQEntryCheck_steps hcheck hp (by simpa [Nat.add_comm] using hbody) hrun⟩
+
+/-- Native argument copies retain the base driver's full-width physical
+register reads. Fixed late definitions need no virtual input values. -/
+theorem nativeArgs_seed {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hd : Driver.DriverSem base) (pins : List (Reg × Reg)) (ops : Array Operand)
+    (hop : (MInst.args pins).operands = .ok ops)
+    (hdefs : ∀ o ∈ ops.toList, o.kind = .def)
+    (hlen : ops.size = pins.length)
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    seqRun (withQMem F Rd ctx base) [.args pins] ρ w =
+      some (.fall (vdefUpd ops (pins.map fun p => regVal w p.2) ρ) w) := by
+  have hu : vuses ops ρ = [] := by
+    simp only [vuses, List.map_eq_nil_iff, List.filter_eq_nil_iff]
+    intro o ho
+    simp [Operand.isUse, hdefs o ho]
+  have hlen' : (pins.map fun p => regVal w p.2).length =
+      (ops.toList.filter Operand.isDef).length := by
+    rw [List.filter_eq_self.mpr (fun o ho => by simp [Operand.isDef, hdefs o ho])]
+    simpa using hlen.symm
+  have hs : withQMem F Rd ctx base (.args pins) [] w =
+      some (pins.map (fun p => regVal w p.2), w, .next) := hd.args pins w
+  simp only [seqRun, hop, hu, hs, hlen', ite_true, Option.map_some, SeqEnd.succ]
 
 end E2E
