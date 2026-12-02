@@ -238,6 +238,27 @@ theorem qStackArg_store_suffix_keeps (ctx : FnCtx) (env : Env)
     have hfit := harg.fits
     exact ih (qStackArg_store_keeps_disjoint ctx env halign hd harg (by omega) hsep hexec)
 
+/-- When the remaining Q stores come from the checked outgoing layout,
+separation for the already written head slot follows from `slotsOk`. -/
+theorem qStackArg_checked_suffix_keeps (ctx : FnCtx) (env : Env)
+    {s t : Arm.ArmState} {v : Clif.Val} {off lo area : Nat} {rest : List (Nat × Nat)}
+    (harg : StackArgAt v off s) (hbytes : 0 < v.ty.bytes)
+    (hl : slotsOk ((off, v.ty.bytes) :: rest) lo area = true)
+    (hrun : Star (fun u w : Arm.ArmState =>
+      ∃ dst d : Nat, (dst, 16) ∈ rest ∧ d < 32 ∧ Arm.CheckSPAlignment u ∧
+        (spv u).toNat + area ≤ 2 ^ 64 ∧
+        execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset dst) trustedFlags) u = some w) s t) :
+    StackArgAt v off t := by
+  apply qStackArg_store_suffix_keeps ctx env harg
+  clear harg
+  induction hrun with
+  | refl => exact .refl _
+  | @step u w z hstep _ ih =>
+    obtain ⟨dst, d, hm, hd, ha, hf, he⟩ := hstep
+    have hs := outgoingSlots_head_separate (spv u) hl hf hbytes hm (by decide : 0 < 16)
+    refine .step ⟨dst, d, hd, ha, ?_, he⟩ ih
+    simpa only [Nat.reduceSub] using hs
+
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
 theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
