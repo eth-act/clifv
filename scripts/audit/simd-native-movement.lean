@@ -232,3 +232,4 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeAtomicCall_tail
 #print axioms E2E.nativeAtomicDirectCall_step
 #print axioms E2E.nativeRunLoop_block_atomicDirect
+#print axioms E2E.nativeLinkedRun_block_atomicDirect
