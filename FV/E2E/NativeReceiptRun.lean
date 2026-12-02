@@ -272,6 +272,82 @@ theorem NativeCheckedBody.projected_prefix {F Rd : BitVec 64 → Prop} {fn : FnC
   rw [hfinal] at hp
   exact ⟨file, world, hp, hh, hw, he, hfunc.trans hf, hterm.trans ht, hcaller, hd _ (Nat.le_refl _)⟩
 
+/-- Check local available-set transfer against the original statement.
+Results cannot already be tracked, and newly tracked values must be produced
+by the statement. -/
+def nativeProjectedFlowB (stmt : Clif.Stmt) (before after : List Clif.ValueId) : Bool :=
+  (Driver.instArgs stmt.inst).all before.contains &&
+  after.all (fun x => before.contains x || stmt.results.contains x) &&
+  stmt.results.all (fun x => !before.contains x)
+
+theorem nativeProjectedFlowB_sound {stmt : Clif.Stmt} {before after : List Clif.ValueId}
+    (h : nativeProjectedFlowB stmt before after = true) :
+    (∀ x ∈ Driver.instArgs stmt.inst, x ∈ before) ∧
+    (∀ x ∈ after, x ∈ before ∨ x ∈ stmt.results) ∧ (∀ x ∈ stmt.results, x ∉ before) := by
+  simp only [nativeProjectedFlowB, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true,
+    Bool.not_eq_true', List.contains_iff_mem] at h
+  exact ⟨h.1.1, h.1.2, fun x hx hm =>
+    (h.2 x hx).symm.trans (List.contains_iff_mem.mpr hm) |> Bool.noConfusion⟩
+
+/-- Check that keeping a pure definition also keeps every original operand
+that evaluating the definition may read. -/
+def nativeProjectedClosedB (ctx : Ctx) (live : List Clif.ValueId) : Bool :=
+  live.all fun x =>
+    match ctx.defInst? x with
+    | none => true
+    | some d =>
+      match ctx.insts[d]? with
+      | none => true
+      | some info =>
+        match info.clif with
+        | none => true
+        | some cl => !pureInst cl || (Driver.instArgs cl).all live.contains
+
+theorem nativeProjectedClosedB_sound {ctx : Ctx} {live : List Clif.ValueId}
+    (h : nativeProjectedClosedB ctx live = true) :
+    ∀ x ∈ live, ∀ d info cl, ctx.defInst? x = some d → ctx.insts[d]? = some info →
+      info.clif = some cl → pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ live := by
+  intro x hx d info cl hd hi hc hp
+  have hx' := List.all_eq_true.mp h x hx
+  simpa only [hd, hi, hc, hp, Bool.not_true, Bool.false_or, List.all_eq_true,
+    List.contains_iff_mem] using hx'
+
+/-- Check available edge operands, predecessor retention and parameter writes. -/
+def nativeProjectedEdgeB (ctx : Ctx) (call : Clif.BlockCall) (target : Clif.Block)
+    (before after : List Clif.ValueId) : Bool :=
+  let params := target.params.map Prod.fst
+  call.args.all before.contains &&
+    after.all (fun x => params.contains x || (before.contains x &&
+      match ((ctx.defInst? x).bind (fun d => ctx.insts[d]?)).bind IInfo.clif with
+      | none => true
+      | some cl => !pureInst cl || (Driver.instArgs cl).all (fun y => !params.contains y)))
+
+theorem nativeProjectedEdgeB_sound {ctx : Ctx} {call : Clif.BlockCall} {target : Clif.Block}
+    {before after : List Clif.ValueId} (h : nativeProjectedEdgeB ctx call target before after = true)
+    (hc : nativeProjectedClosedB ctx after = true) :
+    (∀ x ∈ call.args, x ∈ before) ∧
+    (∀ x ∈ after, x ∈ before ∨ x ∈ target.params.map Prod.fst) ∧
+    (∀ x ∈ after, x ∉ target.params.map Prod.fst → ∀ d info cl,
+      ctx.defInst? x = some d → ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ after ∧ y ∉ target.params.map Prod.fst) := by
+  simp only [nativeProjectedEdgeB, Bool.and_eq_true, List.all_eq_true] at h
+  obtain ⟨hargs, hlive⟩ := h
+  refine ⟨fun x hx => List.contains_iff_mem.mp (hargs x hx), ?_, ?_⟩
+  · intro x hx
+    have hl := hlive x hx
+    simp only [Bool.or_eq_true, Bool.and_eq_true, List.contains_iff_mem] at hl
+    exact hl.elim Or.inr (fun hi => Or.inl hi.1)
+  · intro x hx hn d info cl hd hi hcl hp y hy
+    have hl := hlive x hx
+    have hnone : (target.params.map Prod.fst).contains x = false := by
+      cases he : (target.params.map Prod.fst).contains x
+      · rfl
+      · exact (hn (List.contains_iff_mem.mp he)).elim
+    simp only [hnone, Bool.false_or, hd, hi, hcl, Option.bind_some, hp, Bool.not_true,
+      Bool.and_eq_true, List.all_eq_true, Bool.not_eq_true'] at hl
+    exact ⟨nativeProjectedClosedB_sound hc x hx d info cl hd hi hcl hp y hy,
+      fun hy' => Bool.noConfusion ((hl.2 y hy).symm.trans (List.contains_iff_mem.mpr hy'))⟩
+
 /-- Source-side certificate for a block whose machine simulation tracks only
 the registers admitted by a CFG availability map. -/
 structure NativeProjectedBlock {f : Clif.Function} (body : NativeCheckedBody f)

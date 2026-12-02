@@ -123,3 +123,6 @@ import FV.E2E.NativeReceiptRun
 #print axioms E2E.NativeProjectedRun.source_returns
 #print axioms E2E.NativeProjectedRun.refines_entry
 #print axioms E2E.NativeTraceStep.projectDFG
+#print axioms E2E.nativeProjectedFlowB_sound
+#print axioms E2E.nativeProjectedClosedB_sound
+#print axioms E2E.nativeProjectedEdgeB_sound
