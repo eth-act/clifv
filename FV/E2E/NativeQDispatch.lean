@@ -334,6 +334,31 @@ theorem realizes_nativeQ_forward {R : RL} (hR : R.Wf) {P : Arm.ArmState → Prop
       exact hPstep _ ih
   exact ⟨n, d, hstep, ⟨hpN n, _, _, _, hq'⟩, fun i hi => (ht i hi).1⟩
 
+/-- Advance through the VCode prefix using the checker relation, and stop
+before the final allocated return instruction so the epilogue can run. -/
+theorem nativeQ_forward_before_return {R : RL} {P : Arm.ArmState → Prop}
+    {sem : ISem CV Arm.ArmState} {rel : MConf CV Arm.ArmState → VConf CV Arm.ArmState → Prop}
+    (hSim : IsSimulation R.vc R.rf sem ckeep rel)
+    (hReal : Realizes R.vc R.rf sem ckeep R.step
+      (fun s c => P s ∧ ∃ j ps T, QWA R s j ps T c) R.GoodX)
+    {v : VConf CV Arm.ArmState} {last : VState CV Arm.ArmState}
+    {vals : List CV} {w s : Arm.ArmState} {c : MConf CV Arm.ArmState}
+    (hprefix : Star (VStep R.vc sem) v (.run last))
+    (finish : VStep R.vc sem (.run last) (.ret vals w))
+    (hrel : rel c v) (hp : P s) {j : Nat} {ps : PState} {T : List Line}
+    (hq : QWA R s j ps T c) :
+    ∃ n before after, let t := iterN R.step n s
+      (∀ i < n, R.GoodX (iterN R.step i s)) ∧ P t ∧
+      (∃ j ps T, QWA R t j ps T before) ∧ rel before (.run last) ∧
+      MStep R.vc sem ckeep R.rf before after ∧ rel after (.ret vals w) := by
+  obtain ⟨a, mid, hmid, hrmid, ha⟩ :=
+    forward hSim hReal hprefix hrel ⟨hp, j, ps, T, hq⟩
+  obtain ⟨b, before, after, ⟨hp', hq'⟩, hr, hs, hr', hb⟩ :=
+    forward_last hSim hReal finish mid.measure mid _ (Nat.le_refl _) hrmid hmid
+  refine ⟨a + b, before, after, trace_add ha hb, ?_⟩
+  rw [iterN_add]
+  exact ⟨hp', hq', hr, hs, hr'⟩
+
 /-- Compose counted machine segments along a guarded allocation trace. The
 no-havoc and no-clobber conditions preserve the supplied trace's exact
 successor, rather than replacing it with a shape-equivalent configuration. -/
