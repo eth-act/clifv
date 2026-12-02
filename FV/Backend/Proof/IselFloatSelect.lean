@@ -289,4 +289,268 @@ theorem select_float_okT (F : BitVec 64 → Prop) (isem : Sem) (MR : MemRelT) (e
 
 end Root
 
+set_option maxHeartbeats 2000000 in
+/-- The pinned `vec_csel` constructor allocates a fresh Q register and builds the
+branch-backed select with the original two operands and condition. -/
+theorem vec_csel_ok {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {n : Nat} (hn : 30 ≤ n) {c a b : V}
+    {s s' : LState × Array RuleId} {v : V}
+    (h : ApplyInternal p (sem ctx) cfg n 49 407 [c, a, b] s v s') :
+    s'.1 = (s.1.fresh .float).2 ∧
+      v = .data 49 3 [.data 58 106 [.reg (s.1.fresh .float).1, a, b, c],
+        .reg (s.1.fresh .float).1] := by
+  isel_split' hp hc h 407
+  isel_inv' hp [ctor_temp_writable_reg_i8x16_iff] at hm he
+
+/-- The pinned Q select descriptor decodes with the original operand order. -/
+theorem ofV_vecCSel (rd rn rm : Reg) (c : V) :
+    MInst.ofV (.data 58 106 [.reg rd, .reg rn, .reg rm, c]) = c.cond?.map (.vecCSel rd rn rm) := by
+  have h : MInst.ofV (.data 58 106 [.reg rd, .reg rn, .reg rm, c]) =
+      (do return .vecCSel rd rn rm (← c.cond?)) := rfl
+  rw [h]
+  cases c.cond? <;> rfl
+
+set_option maxHeartbeats 4000000 in
+/-- The pinned 128-bit vector `lower_select_cond` rule emits the flag instruction
+and then a full-width select with a fresh destination. -/
+theorem lower_select_cond_q_rule {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {k n : Nat} (hn : 60 ≤ n) {ty : CTy}
+    {mi cd : V} {x y : Nat} {s s1 s' : LState × Array RuleId} {v : V} {bindings : Interp.Env V}
+    (hm : (matchRule p (sem ctx) cfg (k + 10) rule_inst_5345
+      [.ty ty, .data 47 1 [mi], cd, .value x, .value y]).run s = .ok (some bindings, s1))
+    (he : (evalExpr p (sem ctx) cfg n rule_inst_5345.rhs bindings).run s1 = .ok (some v, s')) :
+    ∃ m1 rx ry c, MInst.ofV mi = some m1 ∧ ctx.valueReg? x = some rx ∧ ctx.valueReg? y = some ry ∧
+      cd.cond? = some c ∧ v = .regs [(s.1.fresh .float).1] ∧
+      s'.1 = (((s.1.fresh .float).2.emit m1).emit (.vecCSel (s.1.fresh .float).1 rx ry c)) := by
+  obtain ⟨N, rfl⟩ : ∃ N, n = N + 60 := ⟨n - 60, by omega⟩
+  have hp' := hp
+  isel_inv' hp [] at hm he
+  obtain ⟨h407⟩ : Nonempty (ApplyInternal p (sem ctx) cfg _ 49 407 _ _ _ _) := ⟨‹_›⟩
+  obtain ⟨hs1, rfl⟩ := vec_csel_ok hp' hc (by omega) h407
+  obtain ⟨h254⟩ : Nonempty (ApplyInternal p (sem ctx) cfg _ 22 254 _ _ _ _) := ⟨‹_›⟩
+  obtain ⟨m1, m2, hm1, hm2, rfl, hs2⟩ := with_flags_ok hp' hc (by omega) h254
+  rw [ofV_vecCSel, Option.map_eq_some_iff] at hm2
+  obtain ⟨c, hcd, rfl⟩ := hm2
+  refine ⟨_, hm1, _, ‹_›, _, ‹_›, c, hcd, rfl, ?_⟩
+  simp only at hs1 hs2
+  rw [hs2, hs1]
+
+set_option maxHeartbeats 4000000 in
+/-- At Q width, none of the scalar or paired-GPR conditional-select rules can match. -/
+theorem lower_select_cond_okQ {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {fuel : Nat} (hf : 100 ≤ fuel)
+    {lane lanes : Nat} {fp : Bool} (hw : lane * lanes = 128) {mi cd : V} {x y : Nat}
+    {s s' : LState × Array RuleId} {v : V}
+    (h : ApplyInternal p (sem ctx) cfg fuel 22 660
+      [.ty (.vec lane lanes fp), .data 47 1 [mi], cd, .value x, .value y] s v s') :
+    ∃ m1 rx ry c, MInst.ofV mi = some m1 ∧ ctx.valueReg? x = some rx ∧ ctx.valueReg? y = some ry ∧
+      cd.cond? = some c ∧ v = .regs [(s.1.fresh .float).1] ∧
+      s'.1 = (((s.1.fresh .float).2.emit m1).emit (.vecCSel (s.1.fresh .float).1 rx ry c)) := by
+  isel_split' hp hc h 660
+  · isel_refute hp at hm
+  · isel_refute hp at hm
+  · obtain ⟨m1, rx, ry, c, h1, h2, h3, h4, h5, h6⟩ :=
+      lower_select_cond_q_rule hp hc (Nat.le_trans (by decide : 60 ≤ 100) hf) hm he
+    exact ⟨m1, rx, ry, c, h1, h2, h3, h4, h5, h6⟩
+  · isel_refute hp at hm
+    have hb := hm.2.1
+    change lane * lanes ≤ 64 at hb
+    omega
+  · isel_refute hp at hm
+    obtain ⟨_, _, ⟨_, hbad, _⟩, _⟩ := hm
+    change (if (decide (lane * lanes ≤ 64) && true && false)
+      then Isle.ExtResult.ok _ else Isle.ExtResult.fail) = _ at hbad
+    simp at hbad
+  · isel_refute hp at hm
+    obtain ⟨_, _, ⟨_, hbad, _⟩, _⟩ := hm
+    change (if lane * lanes == 64 then Isle.ExtResult.ok _ else Isle.ExtResult.fail) = _ at hbad
+    simp [hw] at hbad
+
+set_option maxHeartbeats 8000000 in
+
+/-- The pinned `lower_select` rules preserve the condition and emit a full-width Q select. -/
+theorem lower_select_okQ {p : Program} (hp : Data p) {ctx : Ctx} {cfg : Config}
+    (hc : cfg.checkOverlap = false) {n : Nat} (hn : 160 ≤ n)
+    {lane lanes : Nat} {fp : Bool} (hw : lane * lanes = 128)
+    {c : V} {P : Nat → Prop} (hsh : CondShape c P) {x y : Nat} {s s' : LState × Array RuleId} {v : V}
+    (h : ApplyInternal p (sem ctx) cfg n 22 659 [.ty (.vec lane lanes fp), c, .value x, .value y] s v s') :
+    ∃ m cond rx ry, CondFlag cmpXzr c m cond ∧ ctx.valueReg? x = some rx ∧ ctx.valueReg? y = some ry ∧
+      v = .regs [(s.1.fresh .float).1] ∧
+      s'.1 = (((s.1.fresh .float).2.emit m).emit (.vecCSel (s.1.fresh .float).1 rx ry cond)) := by
+  rcases hsh with ⟨k, i, sz, rfl, hi, -⟩ | ⟨k, i, sz, rfl, hi, -⟩ | ⟨mi, m, cond, rfl, hm0, -⟩ <;>
+  isel_split' hp hc h 659 <;>
+  (try (isel_refute hp at hm; done))
+  all_goals try (first
+    | (obtain ⟨m', s1, h2⟩ := hpre rule_inst_5320 (List.mem_cons_self ..)
+       revert h2
+       isel_eval [rule_inst_5320, hp.t2236, hp.t2237, hp.t2238]
+       simp
+       done)
+    | (obtain ⟨m', s1, h2⟩ := hpre rule_inst_5322 (List.mem_cons_of_mem _ (List.mem_cons_self ..))
+       revert h2
+       isel_eval [rule_inst_5322, hp.t2236, hp.t2237, hp.t2238]
+       simp
+       done)
+    | (obtain ⟨m', s1, h2⟩ := hpre rule_inst_5324 (List.mem_cons_of_mem _ (List.mem_cons_of_mem _ (List.mem_cons_self ..)))
+       revert h2
+       isel_eval [rule_inst_5324, hp.t2236, hp.t2237, hp.t2238]
+       simp
+       done)
+    )
+  all_goals isel_inv' hp [] at hm he
+  all_goals isel_call hp hc [cmp_ok]
+  all_goals
+    obtain ⟨h660⟩ : Nonempty (ApplyInternal p (sem ctx) cfg _ 22 660 _ _ _ _) := ⟨‹_›⟩
+    obtain ⟨m1, rx, ry, c, hm1, hrx, hry, hc', rfl, hs⟩ :=
+      lower_select_cond_okQ hp hc (hf := by omega) hw h660
+    try simp only at hs
+    clear h660
+    subst_vars
+    first
+      | (rw [ofV_cmpXzr hi] at hm1; cases hm1
+         rw [V.cond?_data, cond_ofIdx_0] at hc'; cases hc'
+         exact ⟨_, _, .inl ⟨k, i, sz, rfl, hi, rfl, rfl⟩, _, hrx, _, hry, by simp_all, by simp_all⟩)
+      | (rw [ofV_cmpXzr hi] at hm1; cases hm1
+         rw [V.cond?_data, cond_ofIdx_1] at hc'; cases hc'
+         exact ⟨_, _, .inr (.inl ⟨k, i, sz, rfl, hi, rfl, rfl⟩), _, hrx, _, hry, by simp_all, by simp_all⟩)
+      | (rw [hm0] at hm1; cases hm1
+         rw [V.cond?_data, cond_ofIdx_idx] at hc'; cases hc'
+         exact ⟨_, _, .inr (.inr ⟨mi, rfl, hm0⟩), _, hrx, _, hry, by simp_all, by simp_all⟩)
+
+/-- A native select reads its two full-width operands and does not modify the world. -/
+def QSelectRefines (F : BitVec 64 → Prop) (isem : Sem) : Prop :=
+  ∀ (d x y : Nat) (ca cb : RegClass) (c : Cond) (a b : CV) (s : Arm.ArmState),
+    ∃ t, isem (.vecCSel (.vreg d .float) (.vreg x ca) (.vreg y cb) c) [a, b] s =
+      some ([if Arm.ConditionHolds c.bits s then a else b], t, .next) ∧ SameWorld F t s
+
+private theorem vdefs_qselect (d a b : Nat) (ca cb : RegClass) (c : Cond) :
+    vdefs (.vecCSel (.vreg d .float) (.vreg a ca) (.vreg b cb) c) = [d] := rfl
+
+private theorem vuseNums_qselect (d a b : Nat) (ca cb : RegClass) (c : Cond) :
+    vuseNums (.vecCSel (.vreg d .float) (.vreg a ca) (.vreg b cb) c) = [a, b] := rfl
+
+private theorem runs_flags_qselect {F : BitVec 64 → Prop} {isem : Sem}
+    (hR : Refines F isem) (hQ : QSelectRefines F isem) {m : MInst} {ρ : Nat → CV} {ps : Arm.PState}
+    {cond : Cond} {b : Bool} (hm : SetsFlags m ρ ps) (hb : condOn cond.bits ps = b)
+    (d x y : Nat) (ca cb : RegClass) (s : Arm.ArmState) :
+    Runs F isem [m, .vecCSel (.vreg d .float) (.vreg x ca) (.vreg y cb) cond] ρ s (fun ρ' _ =>
+      ρ' = upd ρ d (if b then ρ x else ρ y)) := by
+  refine Runs.append (ms1 := [m]) (Runs.flags hR hm s) fun ρ1 w1 ⟨h1, h2⟩ => ?_
+  subst h1
+  obtain ⟨t, h, hw⟩ := hQ d x y ca cb cond (ρ1 x) (ρ1 y) w1
+  rw [h2, hb] at h
+  refine ⟨_, t, ?_, ⟨fun f hf _ => hw.1 f hf, hw.2.1, hw.2.2⟩, rfl⟩
+  have hops : (MInst.vecCSel (.vreg d .float) (.vreg x ca) (.vreg y cb) cond).operands =
+      .ok #[⟨d, .float, .def, .late, .reg⟩, ⟨x, ca, .use, .early, .reg⟩,
+        ⟨y, cb, .use, .early, .reg⟩] := rfl
+  simp [seqRun, hops, vuses, Operand.isUse, Operand.isDef, Operand.isEarly, Operand.isLate,
+    vdefUpd, writeV, h, SeqEnd.succ]
+
+/-- Combine the source condition's flag code with the chosen full Q payload. -/
+theorem condCode_qselect {F : BitVec 64 → Prop} {isem : Sem}
+    (hR : Refines F isem) (hQ : QSelectRefines F isem) {ctx : Ctx} {st st1 : LState} {c : V}
+    {T : Clif.Frame → Bool → Prop} (hcc : CondCode F isem ctx st st1 c T) {m : MInst} {cond : Cond}
+    (hflag : CondFlag cmpXzr c m cond) {x y : Nat}
+    {ca cb : RegClass} (hx : x < st.nextVreg) (hy : y < st.nextVreg) :
+    st.nextVreg ≤ st1.nextVreg ∧
+    ∃ ms, Frag st (((st1.fresh .float).2.emit m).emit
+        (.vecCSel (.vreg st1.nextVreg .float) (.vreg x ca) (.vreg y cb) cond)) ms ∧
+      ∀ (fr : Clif.Frame) (ρ : Nat → CV) (b : Bool), ValsHeld fr ρ → DFGCons ctx fr → T fr b →
+        (fr.regs x).isSome → (fr.regs y).isSome →
+        UsesOk st fr ms ∧ ∀ s, Runs F isem ms ρ s
+          (fun ρ' _ => ρ' st1.nextVreg = (if b then ρ x else ρ y)) := by
+  obtain ⟨ms, hf, hsh, hr⟩ := hcc
+  obtain ⟨-, -, hd, -⟩ := hflag.shape cmpXzr_regs hsh
+  refine ⟨hf.mono, ms ++ [m, .vecCSel (.vreg st1.nextVreg .float) (.vreg x ca) (.vreg y cb) cond],
+    hf.append (Frag.fresh_emit2_c st1 .float hd (by rw [vdefs_qselect]; exact List.Subset.refl _)),
+    fun fr ρ b hh hdf hT hxs hys => ?_⟩
+  obtain ⟨hu, hsh', hrun⟩ := hr fr ρ b hh hdf hT
+  obtain ⟨-, -, -, hum⟩ := hflag.shape cmpXzr_regs hsh'
+  refine ⟨UsesLo.append hu ?_, fun s => ?_⟩
+  · intro i hi u hu'
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at hi
+    rcases hi with rfl | rfl
+    · exact hum u hu'
+    · rw [vuseNums_qselect] at hu'
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at hu'
+      rcases hu' with rfl | rfl
+      · exact .inr hxs
+      · exact .inr hys
+  refine Runs.append ((hrun s).imp fun ρ1 w1 hs1 hc1 => And.intro hs1 hc1) fun ρ1 w1 ⟨hs1, hc1⟩ => ?_
+  obtain ⟨ps, hps, hb⟩ := hflag.sem setsFlags_cmpXzr hc1
+  refine (runs_flags_qselect hR hQ hps hb st1.nextVreg x y ca cb w1).imp fun ρ' _ _ h => ?_
+  rw [h, hf.frame hs1 hx, hf.frame hs1 hy]
+  simp [upd]
+
+set_option maxHeartbeats 8000000 in
+/-- The pinned `select` root refines CLIF's Q-value choice whenever its
+integer condition compilation satisfies the ordinary `CondCode` contract. -/
+theorem select_q_root_ok {p : Program} (hp : Data p) {F : BitVec 64 → Prop}
+    {isem : Sem} {MR : MemRelT} {env : Clif.Env} {cp : Clif.Program}
+    (hR : Refines F isem) (hQ : QSelectRefines F isem) (hMR : MRStable F MR)
+    {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx true)
+    {ii : Nat} {info : IInfo} {sh : Clif.VShape} {c x y : Nat}
+    (hi : ctx.insts[ii]? = some info) (hic : info.clif = some (.select (.vec sh) c x y))
+    (hw : sh.width = 128) {cfg : Config} (hco : cfg.checkOverlap = false)
+    (hcond : ∀ {n s s' v}, ApplyInternal p (sem ctx) cfg n 123 650 [.value c] s v s' →
+      CondCode F isem ctx s.1 s'.1 v
+        (fun fr b => ∃ cv, fr.regs c = some cv ∧ b = Clif.Sem.truthy cv.bits))
+    {m n : Nat} (hm : 10 ≤ m) (hn : 400 ≤ n)
+    {st st' : LState} {tr tr' : Array RuleId} (hvb : ValsBelow ctx st)
+    {bindings : Interp.Env V} {s1 : LState × Array RuleId} {out : V}
+    (hmatch : (matchRule p (sem ctx) cfg m rule_lower_2267 [.inst ii]).run (st, tr) =
+      .ok (some bindings, s1))
+    (heval : (evalExpr p (sem ctx) cfg n rule_lower_2267.rhs bindings).run s1 =
+      .ok (some out, (st', tr'))) :
+    ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
+      LowerInstOk isem MR env cp ctx (.select (.vec sh) c x y) info.results st rss st' ms := by
+  obtain ⟨m', rfl⟩ : ∃ m', m = m' + 10 := ⟨m - 10, by omega⟩
+  obtain ⟨n', rfl⟩ : ∃ n', n = n' + 400 := ⟨n - 400, by omega⟩
+  isel_inv' hp [] at hmatch heval
+  rename_i hins hdd h650 h659
+  obtain ⟨hout⟩ : Nonempty (externCtor ctx T.output _ _ = _) := ⟨‹_›⟩
+  obtain ⟨hva⟩ : Nonempty (externExtract ctx T.value_array_3 _ st = _) := ⟨‹_›⟩
+  rw [hi, Option.some.injEq] at hins
+  subst hins
+  have hdat := hctx.data ii _ _ hi hic
+  rw [← hdd] at hdat
+  have hend : instData f (.select (.vec sh) c x y) (allowQMem := true) =
+      .ok (.data 152 24 [.data 151 65 [], .values [c, x, y]]) := by
+    change (if sh.width == 128 then Except.ok _ else Except.error _) = _
+    rw [hw]
+    rfl
+  rw [hend, Except.ok.injEq, V.data.injEq] at hdat
+  obtain ⟨-, -, hfields⟩ := hdat
+  simp only [List.cons.injEq] at hfields
+  rw [← hfields.2.1, ext_value_array_3] at hva
+  cases hva
+  obtain ⟨tys, htys, hres, -⟩ := hctx.resTys ii _ _ hi hic
+  simp only [Clif.Inst.resultTypes, Option.some.injEq] at htys
+  subst htys
+  rw [hres] at h659
+  simp only [List.map_cons, List.map_nil, List.head?_cons, Option.getD_some, CTy.ofClif] at h659
+  have hC := hcond h650
+  have hw' : sh.laneBits * sh.lanes = 128 := (Nat.mul_comm _ _).trans hw
+  obtain ⟨mf, cond, rx, ry, hflag, hrx, hry, rfl, hs⟩ :=
+    lower_select_okQ hp hco (n := n' + 396) (by omega) hw' hC.shape h659
+  rw [ctor_output'] at hout
+  obtain ⟨rfl, rfl⟩ := hout
+  have hx := hvb x rx hrx
+  have hy := hvb y ry hry
+  rw [hctx.valueReg x rx hrx] at hs
+  rw [hctx.valueReg y ry hry] at hs
+  obtain ⟨hmono, ms, hf, hsem⟩ :=
+    condCode_qselect hR hQ hC hflag (ca := valClassOf ctx x) (cb := valClassOf ctx y) hx hy
+  rw [hs]
+  refine ⟨ms, hf.emitted, _, rfl, lowerInstOk_runs_c hMR hf.mono hf.defs rfl ?_⟩
+  intro fr cm ρ s vals cm' _ hh hdf ho
+  obtain ⟨cv, a, b, hcv, hxa, hyb, rfl, rfl⟩ := evalInst_select_ok ho
+  have hxv := getAs_ok hxa
+  have hyv := getAs_ok hyb
+  obtain ⟨hu, hr⟩ := hsem fr ρ _ hh hdf ⟨cv, hcv, rfl⟩ (by simp [hxv]) (by simp [hyv])
+  exact ⟨rfl, hu, .inl hmono, _, rfl, (hr s).imp fun ρ' _ _ h => by
+    rw [h]
+    unfold Clif.Sem.select
+    split <;> first | exact hh _ _ hxv | exact hh _ _ hyv⟩
+
 end Backend.Proof

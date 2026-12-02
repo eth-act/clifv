@@ -196,6 +196,10 @@ the types at which `instData` accepts the data-movement instructions (`f32const`
 operations. -/
 def valTyOk (ty : Clif.Ty) : Bool := eTy ty || ty.isArithFloat
 
+/-- Register-sized values admitted by the opt-in native Q lowering context. -/
+def nativeQValTyOk (ty : Clif.Ty) : Bool :=
+  valTyOk ty || (match ty with | .vec sh => sh.width == 128 | _ => false)
+
 /-- The register class of a value of type `t` (`regClass?`; `.int` where it has none). -/
 def CTy.valClass (t : CTy) : RegClass := (t.regClass?).getD .int
 
@@ -216,6 +220,12 @@ distinguish `tail`, `winch`, `preserve_all`, `apple_aarch64`). -/
 def aapcsConv (c : Option Clif.CallConv) : Bool :=
   c.isNone || c == some .systemV || c == some .fast
 
+/-- The opt-in indirect-call path extends only AAPCS64 signatures carrying a Q vector. -/
+def nativeQIndirectSig (s : Clif.Signature) : Bool :=
+  let values := s.params ++ s.returns
+  aapcsConv s.callConv && values.any (·.ty.isVec) &&
+    values.all (fun p => p.purpose == .normal && nativeQValTyOk p.ty)
+
 /-- Text of an instruction for error messages. -/
 def instText (i : Clif.Inst) : String := Clif.Print.inst (fun _ => none) i
 
@@ -232,7 +242,8 @@ its `MemFlags`, as `InstructionData::LoadNoOffset`). The float arithmetic of S11
 are proven (`fBinaryOpcode`, `fUnaryOpcode`): `Binary`/`Unary` with the opcode, as Cranelift's
 `InstructionData`; `fcmp` of `f32`/`f64` at a condition of `fccOk` (`FloatCompare`). The
 conversions of S11f-cvt (`fCvtOpcode`, at `fCvtTyOk`): `Unary` with the opcode. -/
-def instData (f : Clif.Function) : Clif.Inst → Except String V
+def instData (f : Clif.Function) (inst : Clif.Inst) (allowQMem : Bool := false) : Except String V :=
+  match inst with
   | .iconst ty imm =>
     if eTy ty then pure (instDataV "UnaryImm" [opcodeV "Iconst", .int (imm64OfIconst ty imm)])
     else if ty = .f32 then pure (instDataV "UnaryIeee32" [opcodeV "F32const", .int imm.toNat])
@@ -265,19 +276,23 @@ def instData (f : Clif.Function) : Clif.Inst → Except String V
   | .ireduce ty x => if eTy ty then pure (instDataV "Unary" [opcodeV "Ireduce", .value x])
     else throw "ireduce.i128"
   | .load op ty flags p off =>
-    if !eTy ty && !(ty.isArithFloat && op == .load) then throw s!"load.{ty.name}"
+    if !eTy ty && !(((allowQMem && ty.isVec && ty.width == 128) || ty.isArithFloat) && op == .load) then
+      throw s!"load.{ty.name}"
     else if flags.endianness == some .big then throw "big-endian load"
     else pure (instDataV "Load" [opcodeV (loadOpcode op), .value p, .op (.memFlags flags), .int off])
   | .store op ty flags x p off =>
-    if !eTy ty && !(ty.isArithFloat && op == .store) then throw s!"store.{ty.name}"
+    if !eTy ty && !(((allowQMem && ty.isVec && ty.width == 128) || ty.isArithFloat) && op == .store) then
+      throw s!"store.{ty.name}"
     else if flags.endianness == some .big then throw "big-endian store"
     else pure (instDataV "Store"
       [opcodeV (storeOpcode op), .values [x, p], .op (.memFlags flags), .int off])
   | .select ty c x y =>
-    if valTyOk ty then pure (instDataV "Ternary" [opcodeV "Select", .values [c, x, y]])
+    if valTyOk ty || (allowQMem && ty.isVec && ty.width == 128) then
+      pure (instDataV "Ternary" [opcodeV "Select", .values [c, x, y]])
     else throw s!"select.{ty.name}"
   | .bitcast ty flags x =>
-    if valTyOk ty then pure (instDataV "LoadNoOffset" [opcodeV "Bitcast", .value x, .op (.memFlags flags)])
+    if valTyOk ty || (allowQMem && ty.isVec && ty.width == 128 && flags.endianness != some .big) then
+      pure (instDataV "LoadNoOffset" [opcodeV "Bitcast", .value x, .op (.memFlags flags)])
     else throw s!"bitcast.{ty.name}"
   | .nop => pure (instDataV "NullAry" [opcodeV "Nop"])
   | .symbolValue ty gv =>
@@ -299,7 +314,7 @@ def instData (f : Clif.Function) : Clif.Inst → Except String V
   | .callIndirect sig callee args =>
     match f.sigDecls.lookup sig with
     | some s =>
-      if sigIntB s then
+      if sigIntB s || (allowQMem && nativeQIndirectSig s) then
         pure (instDataV "CallIndirect"
           [opcodeV "CallIndirect", .values (callee :: args), .op (.sig s)])
       else throw "call_indirect with f32/f64 parameters or returns"
@@ -491,6 +506,15 @@ def sigArgBytes (p : Clif.AbiParam) : Except String Nat :=
 def sigArgs (s : Clif.Signature) : Except String (List Nat) :=
   s.params.mapM sigArgBytes
 
+/-- AAPCS64 short-vector parameters occupy one SIMD register or a naturally
+aligned 16-byte stack argument. Scalar and special-purpose checks are unchanged. -/
+def nativeQArgBytes (p : Clif.AbiParam) : Except String Nat :=
+  match p.ty with
+  | .vec sh =>
+    if sh.width == 128 && p.purpose == .normal then pure 16
+    else throw "native vector parameter must be a normal 128-bit argument"
+  | _ => sigArgBytes p
+
 /-- One step of `paramLocs`' placement of the parameters of an `sret` signature: the `sret`
 parameter in x8, every other parameter at the next location of `rest` (`argLocsC` of the
 non-`sret` parameters). -/
@@ -543,6 +567,30 @@ def stackSlots (locs : List ArgLoc) (bytes : List Nat) : List (Nat × Nat) :=
 def slotsOk : List (Nat × Nat) → Nat → Nat → Bool
   | [], _, _ => true
   | (off, b) :: rest, lo, S => decide (lo ≤ off ∧ off + b ≤ S) && slotsOk rest (off + b) S
+
+/-- Native argument pins exclude control registers and include x8 for sret. -/
+def nativeQArgLocB : ArgLoc → Bool
+  | .reg (.x n) => n < 9
+  | .reg (.v n) => n < 8
+  | .stack _ => true
+  | _ => false
+
+/-- Check native argument arity, stack separation and physical pins. -/
+def nativeQLayoutB (s : Clif.Signature) (bytes : List Nat) (locs : List ArgLoc) (area : Nat) : Bool :=
+  locs.length == s.params.length && bytes.length == s.params.length &&
+    area % 16 == 0 && slotsOk (stackSlots locs bytes) 0 area && locs.all nativeQArgLocB
+
+def nativeQParamLocs (s : Clif.Signature) (bytes : List Nat) : Except String (List ArgLoc × Nat) := do
+  let (locs, area) ← paramLocs s.params bytes
+  if nativeQLayoutB s bytes locs area then pure (locs, area)
+  else throw "invalid native Q argument layout"
+
+/-- Select the checked argument layout for opt-in Q lowering without widening the scalar ABI. -/
+def sigArgLocsWithQMem (allowQMem : Bool) (s : Clif.Signature) : Except String (List ArgLoc × Nat) :=
+  if allowQMem then do
+    let bytes ← s.params.mapM nativeQArgBytes
+    nativeQParamLocs s bytes
+  else sigArgLocs s
 
 /-- No parameter of `s` is an `f16` (#35, interim: the lowering of an `f16` call argument is not
 proven yet; `stackArgStore` has no 2-byte float store). -/
@@ -1108,7 +1156,8 @@ def regsOf? : V → Option (List (List Reg))
 
 open Isle (ExtResult) in
 /-- Extern constructors, dispatched on the term id (`Isle.Aarch64.TId.*`). -/
-def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult (V × LState) :=
+def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) (allowQMem : Bool := false) :
+    ExtResult (V × LState) :=
   let ok (v : V) : ExtResult (V × LState) := .ok (v, st)
   let optOk (o : Option V) : ExtResult (V × LState) := match o with
     | some v => .ok (v, st)
@@ -1208,13 +1257,18 @@ def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult 
   -- `str s`/`str d` by the argument register's class, the parameter's for CLIF the verifier
   -- accepts)
   | TId.gen_call_args, [.op (.sig s), .regsVec rss] =>
-    match sigArgLocs s, rss.mapM (fun | [r] => some r | _ => none) with
+    match sigArgLocsWithQMem allowQMem s, rss.mapM (fun | [r] => some r | _ => none) with
     | .ok (locs, _), some rs =>
-      let bytes := match sigArgs s with | .ok b => b | _ => []
+      let bytes := match (if allowQMem then s.params.mapM nativeQArgBytes else sigArgs s) with
+        | .ok b => b
+        | _ => []
       let (uses, st) := ((locs.zip rs).zip bytes).foldl (init := (#[], st))
         fun (acc, st) ((loc, r), b) => match loc with
           | .reg p => (acc.push (r, p), st)
-          | .stack off => (acc, st.emit (stackArgStore r b (.spOffset off)))
+          | .stack off =>
+            let am := AMode.spOffset off
+            (acc, st.emit (if allowQMem && b == 16 then .store .fpuStore128 r am trustedFlags
+              else stackArgStore r b am))
       .ok (.op (.callArgs uses.toList), st)
     | .error e, _ => .unmodeled s!"gen_call_args: {e}"
     | _, none => .unmodeled "gen_call_args: multi-register value"
@@ -1249,12 +1303,12 @@ def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult 
         ok (.op (.callRets (ps.zip rets ++ extra)))
     | none => .unmodeled "gen_try_call_rets: more than 8 return values"
   | TId.gen_call_info, [.op (.sig s), .op (.extName n), .op (.callArgs us), .op (.callRets ds), _, _] =>
-    match sigArgLocs s with
+    match sigArgLocsWithQMem allowQMem s with
     | .ok (_, stack) =>
       .ok (.op (.callInfo ⟨.sym n, us, ds⟩), { st with outgoing := max st.outgoing stack })
     | .error e => .unmodeled s!"gen_call_info: {e}"
   | TId.gen_call_ind_info, [.op (.sig s), .reg r, .op (.callArgs us), .op (.callRets ds), _] =>
-    match sigArgLocs s with
+    match sigArgLocsWithQMem allowQMem s with
     | .ok (_, stack) =>
       .ok (.op (.callInfo ⟨.reg r, us, ds⟩), { st with outgoing := max st.outgoing stack })
     | .error e => .unmodeled s!"gen_call_ind_info: {e}"
@@ -1408,7 +1462,7 @@ def externCtor (ctx : Ctx) (t : Term) (args : List V) (st : LState) : ExtResult 
   | _, args => .unmodeled s!"constructor {t.name} ({args.length} args)"
 
 /-- The embedding: ISLE constants, data, and the extern helpers. -/
-def sem (ctx : Ctx) : Isle.Sem V LState where
+def sem (ctx : Ctx) (allowQMem : Bool := false) : Isle.Sem V LState where
   int ty i := .int (normInt ty i)
   bool b := .bool b
   prim ty n := if ty == TyId.Type then (CTy.ofName? n).map .ty else none
@@ -1417,7 +1471,7 @@ def sem (ctx : Ctx) : Isle.Sem V LState where
   unData ty v := match v with
     | .data t k fs => if t == ty then some (k, fs) else none
     | _ => none
-  ctor := externCtor ctx
+  ctor t args st := externCtor ctx t args st allowQMem
   extract := externExtract ctx
 
 /-! ## The lowering driver (`machinst/lower.rs`) -/
@@ -1487,7 +1541,9 @@ def slotLayout (slots : List (Nat × Clif.StackSlot)) : List (Nat × Nat) × Nat
 /-- Build the lowering context of a function: instruction table (statements, then the
 terminator, block by block), value types/definitions, and one vreg per value, of the class of
 its type (`CTy.regClass?`: `.int` for `i8..i64`, `.float` for `f32`/`f64`). -/
-def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × LState) := do
+def buildCtx (f : Clif.Function) (allowQMem : Bool := false) :
+    Except String (Ctx × Array (Nat × Nat) × LState) := do
+  let accepts := if allowQMem then nativeQValTyOk else valTyOk
   let sigOf (r : Nat) : Option Clif.Signature := (f.extern? r).map (·.sig)
   -- value ids and types
   let mut maxV := 0
@@ -1502,16 +1558,16 @@ def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × L
   let mut ranges : Array (Nat × Nat) := #[]
   for b in f.blocks do
     for (v, ty) in b.params do
-      if !valTyOk ty then throw s!"block parameter v{v} is {ty.name}"
+      if !accepts ty then throw s!"block parameter v{v} is {ty.name}"
       valTy := valTy.set! v (some (CTy.ofClif ty))
     let start := insts.size
     for s in b.body do
-      let data ← instData f s.inst
+      let data ← instData f s.inst (allowQMem := allowQMem)
       let some tys := s.inst.resultTypes sigOf (f.sigDecls.lookup ·) |
         throw "ill-typed instruction"
       if tys.length != s.results.length then throw "result count mismatch"
       for (r, ty) in s.results.zip tys do
-        if !valTyOk ty then throw s!"value v{r} is {ty.name}"
+        if !accepts ty then throw s!"value v{r} is {ty.name}"
         valTy := valTy.set! r (some (CTy.ofClif ty))
         valDef := valDef.set! r (some insts.size)
       insts := insts.push ⟨data, s.results, tys.map CTy.ofClif, some s.inst⟩
@@ -1526,6 +1582,12 @@ def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × L
     if let some p := addr? then
       if (valTy[p]?).join != some (.int 64) then
         throw s!"`{instText info.clif.get!}`: address v{p} is not i64 (pointer width 64)"
+    if allowQMem then
+      if let some (.bitcast (.vec _) _ x) := info.clif then
+        match (valTy[x]?).join with
+        | some (.vec lane lanes _) =>
+          if lane * lanes != 128 then throw "native Q bitcast source is not 128 bits"
+        | _ => throw "native Q bitcast source is not a vector"
   -- value registers: vreg n for value n, of the class of its type
   let valReg : Array (Option Reg) := (Array.range maxV).map fun v =>
     ((valTy[v]?).join).map fun t => .vreg v t.valClass
@@ -1536,9 +1598,9 @@ def buildCtx (f : Clif.Function) : Except String (Ctx × Array (Nat × Nat) × L
   pure (ctx, ranges, st)
 
 /-- Run the ISLE term `term` on `args`. -/
-def runTerm (ctx : Ctx) (term : String) (args : List V) (st : LState) :
+def runTerm (ctx : Ctx) (term : String) (args : List V) (st : LState) (allowQMem : Bool := false) :
     Except String (Option V × LState × List RuleId) :=
-  match Isle.Interp.run program (sem ctx) {} term args st with
+  match Isle.Interp.run program (sem ctx allowQMem) {} term args st with
   | .ok r => .ok (r.value, r.state, r.trace)
   | .error e => .error s!"ISLE {term}: {repr e}"
 
@@ -1590,16 +1652,40 @@ def loweredCold (f : Clif.Function) (bs : Array VBlock) : Array Bool :=
       | some (.jump t) => clifCold f t
       | _ => false
 
-/-- Lower one function to VCode. -/
-def lowerFunction (f : Clif.Function) : Except String VCode := do
+/-- Check the root rule ID and source facts for a little-endian Q transfer. -/
+def qMemRootIdB (ctx : Ctx) (id : RuleId) : Clif.Inst → Bool
+  | .load .load (.vec sh) fl _ _ =>
+      id == 1049 && sh.width == 128 && fl.endianness != some .big
+  | .store .store (.vec sh) fl value _ _ =>
+      id == 1075 && sh.width == 128 && fl.endianness != some .big &&
+        decide (ctx.valueType? value = some (CTy.ofClif (.vec sh)))
+  | _ => false
+
+/-- The last trace entry is the enclosing lowering rule, not a nested helper. -/
+def qMemTraceB (ctx : Ctx) (i : Clif.Inst) (tr : List RuleId) : Bool :=
+  match tr.getLast? with
+  | some id => qMemRootIdB ctx id i
+  | none => false
+
+/-- Follow a virtual-register alias chain without changing the register class. -/
+def lowerFunction.resolve (alias : Array (Option Nat)) (fuel : Nat) (r : Reg) : Reg :=
+  match fuel, r with
+  | 0, _ => r
+  | fuel + 1, .vreg n c => match (alias[n]?).join with
+    | some o => lowerFunction.resolve alias fuel (.vreg o c)
+    | none => r
+  | _, _ => r
+
+/-- Lower one function to VCode. The native Q mode is not an executable admission check. -/
+def lowerFunctionWithQMem (allowQMem : Bool) (f : Clif.Function) : Except String VCode := do
   if !aapcsConv f.sig.callConv then
     throw s!"calling convention {repr f.sig.callConv}"
-  let paramBytes ← sigParamBytes f.sig
+  let paramBytes ← if allowQMem then f.sig.params.mapM nativeQArgBytes else sigParamBytes f.sig
   if f.sig.returns.any (·.ty == .i128) then throw "i128 return value"
   if f.sig.params.any (·.purpose == .sret) && !f.sig.returns.isEmpty then
     throw "sret parameter together with return values (Cranelift rejects this)"
   if (abiRetRegs f.sig).isNone then throw "more than 8 return values of a register class"
-  let (ctx, ranges, st0) ← buildCtx f
+  let (ctx, ranges, st0) ← buildCtx f allowQMem
   let blockIdx (b : Nat) : Except String Nat :=
     match f.blocks.findIdx? (·.id == b) with
     | some i => pure i
@@ -1610,19 +1696,30 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
     let mut code : Array MInst := #[]
     -- gen_arg_setup
     if bi == 0 then
-      let (locs, _) ← sigArgLocs f.sig
+      let (locs, _) ← if allowQMem then nativeQParamLocs f.sig paramBytes else sigArgLocs f.sig
       let mut pairs : Array (Reg × Reg) := #[]
       for (((v, _), loc), bytes) in (b.params.zip locs).zip paramBytes do
         let some r := ctx.valueReg? v | throw s!"unknown value v{v}"
         match loc with
         | .reg p => pairs := pairs.push (r, p)
         | .stack off =>
-          code := code.push (stackArgLoad r bytes (.fpOffset (16 + off)))
+          let am := AMode.fpOffset (16 + off)
+          code := code.push (if allowQMem && bytes == 16 then .load .fpuLoad128 r am trustedFlags
+            else stackArgLoad r bytes am)
       code := #[MInst.args pairs.toList] ++ code
-    -- body
+
+    -- Body statements: native ABI externs are only needed for calls.
     for i in [start:stop - 1] do
       let info := ctx.insts[i]!
-      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] }
+      let callABI := allowQMem && (match info.clif with
+        | some (.call ..) | some (.callIndirect ..) => true
+        | _ => false)
+      let (out, st, n) ← runTerm ctx "lower" [.inst i] { d.st with emitted := #[] } callABI
+      if allowQMem then
+        match info.clif with
+        | some (src@(.load _ (.vec _) ..)) | some (src@(.store _ (.vec _) ..)) =>
+          if !qMemTraceB ctx src n then throw "native Q memory rule receipt disagrees with source"
+        | _ => pure ()
       let some (.regsVec rss) := out
         | throw s!"no lowering rule for {(repr info.clif).pretty.take 80}"
       -- `lower.rs:953` zips the outputs with the results; only `nop` (no results, one
@@ -1720,7 +1817,7 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
     let (term, args) : String × List V := match b.term with
       | .ret _ | .trap _ => ("lower", [.inst ti])
       | _ => ("lower_branch", [.inst ti, .labels targets.toList])
-    let (out, st, n) ← runTerm ctx' term args { d.st with emitted := #[] }
+    let (out, st, n) ← runTerm ctx' term args { d.st with emitted := #[] } allowQMem
     if out.isNone then throw s!"no lowering rule for terminator {(repr b.term).pretty.take 80}"
     -- the call a `try_call` rule emits last becomes the `tryCall` terminator (its
     -- `CallInfo` with `try_call_info`: `gen_call_info` ignores the `OptionTryCallInfo`)
@@ -1739,13 +1836,7 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
   -- resolve aliases (chains are acyclic: an alias target is defined by the instruction that
   -- defines the aliased value, which only reads earlier values)
   let alias := d.alias
-  let rec resolve (fuel : Nat) (r : Reg) : Reg :=
-    match fuel, r with
-    | 0, _ => r
-    | fuel + 1, .vreg n c => match (alias[n]?).join with
-      | some o => resolve fuel (.vreg o c)
-      | none => r
-    | _, _ => r
+  let resolve := lowerFunction.resolve alias
   let fuel := alias.size + 1
   let fixBlock (vb : VBlock) : VBlock :=
     { vb with insts := vb.insts.map (MInst.mapRegs (resolve fuel)),
@@ -1754,5 +1845,8 @@ def lowerFunction (f : Clif.Function) : Except String VCode := do
   pure { name := f.name, blocks := (d.blocks ++ d.edges).map fixBlock, classes := d.st.classes,
          slotBytes, outgoing := d.st.outgoing, rulesFired := d.rules,
          cold := loweredCold f (d.blocks ++ d.edges), edgeFrom := if d.edges.isEmpty then none else some f.blocks.length }
+
+/-- Lower one function using the scalar driver. -/
+def lowerFunction (f : Clif.Function) : Except String VCode := lowerFunctionWithQMem false f
 
 end Backend

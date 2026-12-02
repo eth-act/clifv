@@ -26,10 +26,64 @@ set_option maxRecDepth 20000
 
 /-! ## `CtxInvT` facts for the address computation -/
 
+/-- The address matchers inspect scalar data tags, disjoint from every form
+whose admission changes in native Q mode. -/
+private theorem instData_addr_of_qmem {f : Clif.Function} {cl : Clif.Inst} {q : Bool}
+    {k : Nat} {vs : List V} (hL : k ≠ 16) (hS : k ≠ 22) (hSel : k ≠ 24)
+    (hCast : k ≠ 17) (hCall : k ≠ 7)
+    (h : instData f cl (allowQMem := q) = .ok (.data 152 k vs)) :
+    instData f cl = .ok (.data 152 k vs) := by
+  cases cl <;> try exact h
+  case load op ty fl p off =>
+    simp only [instData] at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · change Except.ok (V.data 152 16 [opcodeV (loadOpcode op), .value p, .op (.memFlags fl), .int off]) = _ at h
+        simp only [Except.ok.injEq, V.data.injEq] at h
+        exact (hL h.2.1.symm).elim
+  case store op ty fl x p off =>
+    simp only [instData] at h
+    split at h
+    · cases h
+    · split at h
+      · cases h
+      · change Except.ok (V.data 152 22
+          [opcodeV (storeOpcode op), .values [x, p], .op (.memFlags fl), .int off]) = _ at h
+        simp only [Except.ok.injEq, V.data.injEq] at h
+        exact (hS h.2.1.symm).elim
+  case select ty c x y =>
+    simp only [instData] at h
+    split at h
+    · change Except.ok (V.data 152 24 [opcodeV "Select", .values [c, x, y]]) = _ at h
+      simp only [Except.ok.injEq, V.data.injEq] at h
+      exact (hSel h.2.1.symm).elim
+    · cases h
+  case bitcast ty fl x =>
+    simp only [instData] at h
+    split at h
+    · change Except.ok (V.data 152 17 [opcodeV "Bitcast", .value x, .op (.memFlags fl)]) = _ at h
+      simp only [Except.ok.injEq, V.data.injEq] at h
+      exact (hCast h.2.1.symm).elim
+    · cases h
+  case callIndirect sig callee args =>
+    simp only [instData] at h
+    split at h
+    · rename_i s _
+      split at h
+      · change Except.ok (V.data 152 7 [opcodeV "CallIndirect", .values (callee :: args),
+          .op (.sig s)]) = _ at h
+        simp only [Except.ok.injEq, V.data.injEq] at h
+        exact (hCall h.2.1.symm).elim
+      · cases h
+    · cases h
+
 /-- The data of a value's defining instruction is `instData` of its CLIF instruction. -/
-theorem def_dataT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {y j : Nat} {info : IInfo}
+theorem def_dataT {f : Clif.Function} {ctx : Ctx} {q : Bool} (hctx : CtxInvT f ctx q)
+    {y j : Nat} {info : IInfo}
     (hj : ctx.defInst? y = some j) (hi : ctx.insts[j]? = some info) :
-    ∃ cl, ctx.defClif? y = some cl ∧ info.clif = some cl ∧ instData f cl = .ok info.data := by
+    ∃ cl, ctx.defClif? y = some cl ∧ info.clif = some cl ∧ instData f cl q = .ok info.data := by
   have hs := hctx.defClif y j info hj hi
   obtain ⟨cl, hcl⟩ := Option.isSome_iff_exists.mp hs
   refine ⟨cl, ?_, hcl, hctx.data j info cl hi hcl⟩
@@ -38,14 +92,16 @@ theorem def_dataT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {y j : 
   show (ctx.insts[j]? >>= fun d => d.clif) = some cl
   rw [hi]; exact hcl
 
-theorem def_dataT' {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {y j : Nat} {info : IInfo}
+theorem def_dataT' {f : Clif.Function} {ctx : Ctx} {q : Bool} (hctx : CtxInvT f ctx q)
+    {y j : Nat} {info : IInfo}
     {v : V} (hj : ctx.defInst? y = some j) (hi : ctx.insts[j]? = some info) (hd : v = info.data) :
-    ∃ cl, ctx.defClif? y = some cl ∧ info.clif = some cl ∧ instData f cl = .ok v := by
+    ∃ cl, ctx.defClif? y = some cl ∧ info.clif = some cl ∧ instData f cl q = .ok v := by
   subst hd; exact def_dataT hctx hj hi
 
 /-- An integer-position operand of a value's defining instruction is in an integer position. -/
-theorem CtxInvT.intPos_of_def {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {z : Nat}
-    {cl : Clif.Inst} (hd : ctx.defClif? z = some cl) {y : Nat} (hy : y ∈ intArgs cl) :
+theorem CtxInvT.intPos_of_def {f : Clif.Function} {ctx : Ctx} {q : Bool}
+    (hctx : CtxInvT f ctx q) {z : Nat}
+    {cl : Clif.Inst} (hd : ctx.defClif? z = some cl) {y : Nat} (hy : y ∈ intArgsCtx q cl) :
     IntPos ctx y := by
   unfold Ctx.defClif? at hd
   cases hj : ctx.defInst? z with
@@ -173,13 +229,14 @@ elab "mem_dfgT " hctx:ident : tactic => withMainContext do
     let stx ← Term.exprToSyntax e
     evalTactic (← `(tactic| (
       obtain ⟨_, _, _, hdat⟩ := $stx
+      have hscalar := instData_addr_of_qmem (by decide) (by decide) (by decide) (by decide) (by decide) hdat
       first
-        | have := Backend.Proof.inv_iadd hdat
-        | have := Backend.Proof.inv_ishl hdat
-        | have := Backend.Proof.inv_iconst hdat
-        | have := Backend.Proof.inv_uextend hdat
-        | have := Backend.Proof.inv_sextend hdat
-        | have := Backend.Proof.inv_stackAddr hdat
+        | have := Backend.Proof.inv_iadd hscalar
+        | have := Backend.Proof.inv_ishl hscalar
+        | have := Backend.Proof.inv_iconst hscalar
+        | have := Backend.Proof.inv_uextend hscalar
+        | have := Backend.Proof.inv_sextend hscalar
+        | have := Backend.Proof.inv_stackAddr hscalar
       clear hdat
       isel_destruct
       subst_vars)))
@@ -192,12 +249,13 @@ macro "mem_invdT " hp:ident hctx:ident " at " h1:ident h2:ident : tactic =>
   `(tactic| ((mem_inv $hp [] at $h1 $h2); (repeat ((mem_dfgT $hctx); (repeat (mem_inv_simp [] at * <;> isel_destruct <;> subst_vars))))))
 
 /-- `scale_log` over `CtxInvT`. -/
-theorem scale_logT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {jj : Nat} {info : IInfo}
+theorem scale_logBoundT {f : Clif.Function} {ctx : Ctx} {q : Bool}
+    (hctx : CtxInvT f ctx q) {jj : Nat} {info : IInfo}
     {ty1 : Clif.Ty} {z j : Nat} {ty3 : Clif.Ty} {c3 : BitVec ty3.width} {B : Nat}
     (h : true = ((B : Int) == ((u64 (1 * 2 ^ ((((u64 ((u64 (imm64OfIconst ty3 c3) : Nat) : Int) % 256).land
       ((info.resTys.head?.getD CTy.invalid).laneBits - 1) : Nat) : Int).toNat % 64)) : Nat) : Int)))
     (hcl : info.clif = some (.binary .ishl ty1 z j)) (hij : ctx.insts[jj]? = some info)
-    (he3 : eTy ty3 = true) (hb : B = 1 ∨ B = 2 ∨ B = 4 ∨ B = 8) :
+    (he3 : eTy ty3 = true) (hb : B ≤ 16) :
     ty1 = .i64 → log2 B = c3.toNat % 64 := by
   rintro rfl
   obtain ⟨tys, htys, hres, -⟩ := hctx.resTys jj info _ hij hcl
@@ -206,7 +264,16 @@ theorem scale_logT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {jj : 
   rw [hres] at h
   have hw := eTy_width he3
   rw [fb_u64_imm64 hw] at h
-  exact log2_scale (Nat.lt_of_lt_of_le c3.isLt (Nat.pow_le_pow_right (by decide) hw)) hb h
+  exact log2_scale_mem (Nat.lt_of_lt_of_le c3.isLt (Nat.pow_le_pow_right (by decide) hw)) hb h
+
+theorem scale_logT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {jj : Nat} {info : IInfo}
+    {ty1 : Clif.Ty} {z j : Nat} {ty3 : Clif.Ty} {c3 : BitVec ty3.width} {B : Nat}
+    (h : true = ((B : Int) == ((u64 (1 * 2 ^ ((((u64 ((u64 (imm64OfIconst ty3 c3) : Nat) : Int) % 256).land
+      ((info.resTys.head?.getD CTy.invalid).laneBits - 1) : Nat) : Int).toNat % 64)) : Nat) : Int)))
+    (hcl : info.clif = some (.binary .ishl ty1 z j)) (hij : ctx.insts[jj]? = some info)
+    (he3 : eTy ty3 = true) (hb : B = 1 ∨ B = 2 ∨ B = 4 ∨ B = 8) :
+    ty1 = .i64 → log2 B = c3.toNat % 64 := by
+  exact scale_logBoundT hctx h hcl hij he3 (by rcases hb with rfl | rfl | rfl | rfl <;> decide)
 
 section Amode
 variable {p : Program} (hp : Data p) (ctx : Ctx) {cfg : Config} (hc : cfg.checkOverlap = false)
@@ -214,7 +281,7 @@ variable {F : BitVec 64 → Prop} {isem : Sem} {sb : Nat}
 
 include hp hc in
 /-- **`amode_reg_scaled base index`** over `CtxInvT`, the index in an integer position. -/
-theorem amode_reg_scaled_okT {f : Clif.Function} (hctx : CtxInvT f ctx) {d y : Nat}
+theorem amode_reg_scaled_okT {f : Clif.Function} {q : Bool} (hctx : CtxInvT f ctx q) {d y : Nat}
     (hy : IntPos ctx y) {n : Nat} (hn : 40 ≤ n) {s s' : LState × Array RuleId} {v : V}
     (h : ApplyInternal p (sem ctx) cfg n 89 576 [.reg (.vreg d .int), .value y] s v s') :
     s'.1 = s.1 ∧ ∃ am, v.amode? = some am ∧ ScaledOk ctx d y am := by
@@ -222,7 +289,8 @@ theorem amode_reg_scaled_okT {f : Clif.Function} (hctx : CtxInvT f ctx) {d y : N
   mem_split hp hc h 576
   · mem_inv hp [] at hm he
     obtain ⟨cl, hdc, -, hdat⟩ := def_dataT' hctx ‹_› ‹_› ‹_›
-    obtain ⟨ty, x, rfl, rfl, -⟩ := instData_extend_inv hdat (.inl rfl)
+    obtain ⟨ty, x, rfl, rfl, -⟩ := instData_extend_inv
+      (instData_addr_of_qmem (by decide) (by decide) (by decide) (by decide) (by decide) hdat) (.inl rfl)
     simp only [ext_value_type_iff, ctor_put_in_reg_iff, V.ty.injEq, List.cons.injEq, and_true] at *
     isel_destruct; subst_vars
     obtain rfl := hctx.valueReg_int ‹ctx.valueReg? x = some _›
@@ -230,7 +298,8 @@ theorem amode_reg_scaled_okT {f : Clif.Function} (hctx : CtxInvT f ctx) {d y : N
     exact ⟨rfl, _, rfl, scaled_ext_ok (op := .uextend) rfl hdc ‹_› ‹_› (.inl rfl)⟩
   · mem_inv hp [] at hm he
     obtain ⟨cl, hdc, -, hdat⟩ := def_dataT' hctx ‹_› ‹_› ‹_›
-    obtain ⟨ty, x, rfl, rfl, -⟩ := instData_extend_inv hdat (.inr rfl)
+    obtain ⟨ty, x, rfl, rfl, -⟩ := instData_extend_inv
+      (instData_addr_of_qmem (by decide) (by decide) (by decide) (by decide) (by decide) hdat) (.inr rfl)
     simp only [ext_value_type_iff, ctor_put_in_reg_iff, V.ty.injEq, List.cons.injEq, and_true] at *
     isel_destruct; subst_vars
     obtain rfl := hctx.valueReg_int ‹ctx.valueReg? x = some _›
@@ -249,10 +318,11 @@ theorem amode_reg_scaled_okT {f : Clif.Function} (hctx : CtxInvT f ctx) {d y : N
 set_option maxHeartbeats 4000000 in
 include hp hc in
 /-- **`amode_no_more_iconst ty x off`** over `CtxInvT`, the address in an integer position. -/
-theorem amode_nmi_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT f ctx) {n : Nat}
+theorem amode_nmi_bound_okT (hR : Refines F isem) {f : Clif.Function} {q : Bool}
+    (hctx : CtxInvT f ctx q) {n : Nat}
     (hn : 200 ≤ n) {x : Nat} (hx : IntPos ctx x) {t : CTy} {off : Int} {st : LState}
     {tr : Array RuleId} {s' : LState × Array RuleId} {v : V} (hvb : ValsBelow ctx st)
-    (hb : t.bytes = 1 ∨ t.bytes = 2 ∨ t.bytes = 4 ∨ t.bytes = 8)
+    (hb : t.bytes ≤ 16)
     (h : ApplyInternal p (sem ctx) cfg n 89 575 [.ty t, .value x, .int off] (st, tr) v s') :
     ∃ ms am, v.amode? = some am ∧ AmOk F isem sb ctx st s'.1 ms am t.bytes x off := by
   revert hb
@@ -269,7 +339,7 @@ theorem amode_nmi_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT 
     mem_vregsT hctx
     have h577 := ‹ApplyInternal _ _ _ _ 27 577 _ _ _ _›
     have h576 := ‹ApplyInternal _ _ _ _ 89 576 _ _ _ _›
-    have hlog := scale_logT hctx ‹true = _› ‹IInfo.clif _ = some (.binary .ishl _ _ _)› ‹_› ‹_› hb
+    have hlog := scale_logBoundT hctx ‹true = _› ‹IInfo.clif _ = some (.binary .ishl _ _ _)› ‹_› ‹_› hb
     obtain ⟨d, ms, rfl, hadd⟩ := amode_add_ok hp ctx hc hR (by omega) (hvb _ _ (by assumption)) h577
     obtain ⟨hs, am, ham, hsc⟩ := amode_reg_scaled_okT hp ctx hc hctx (by int_posT hctx) (by omega) h576
     obtain ⟨y', hav, hvr', -⟩ := hsc.idx
@@ -283,7 +353,7 @@ theorem amode_nmi_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT 
     mem_vregsT hctx
     have h577 := ‹ApplyInternal _ _ _ _ 27 577 _ _ _ _›
     have h576 := ‹ApplyInternal _ _ _ _ 89 576 _ _ _ _›
-    have hlog := scale_logT hctx ‹true = _› ‹IInfo.clif _ = some (.binary .ishl _ _ _)› ‹_› ‹_› hb
+    have hlog := scale_logBoundT hctx ‹true = _› ‹IInfo.clif _ = some (.binary .ishl _ _ _)› ‹_› ‹_› hb
     obtain ⟨d, ms, rfl, hadd⟩ := amode_add_ok hp ctx hc hR (by omega) (hvb _ _ (by assumption)) h577
     obtain ⟨hs, am, ham, hsc⟩ := amode_reg_scaled_okT hp ctx hc hctx (by int_posT hctx) (by omega) h576
     obtain ⟨y', hav, hvr', -⟩ := hsc.idx
@@ -354,11 +424,22 @@ theorem amode_nmi_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT 
 
 set_option maxHeartbeats 2000000 in
 include hp hc in
-/-- **`amode ty x off`** over `CtxInvT` (all four rules), the address in an integer position. -/
-theorem amode_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT f ctx) {n : Nat}
-    (hn : 300 ≤ n) {x : Nat} (hx : IntPos ctx x) {t : CTy} {off : Int} {st : LState}
+theorem amode_nmi_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT f ctx) {n : Nat}
+    (hn : 200 ≤ n) {x : Nat} (hx : IntPos ctx x) {t : CTy} {off : Int} {st : LState}
     {tr : Array RuleId} {s' : LState × Array RuleId} {v : V} (hvb : ValsBelow ctx st)
     (hb : t.bytes = 1 ∨ t.bytes = 2 ∨ t.bytes = 4 ∨ t.bytes = 8)
+    (h : ApplyInternal p (sem ctx) cfg n 89 575 [.ty t, .value x, .int off] (st, tr) v s') :
+    ∃ ms am, v.amode? = some am ∧ AmOk F isem sb ctx st s'.1 ms am t.bytes x off := by
+  exact amode_nmi_bound_okT hp ctx hc hR hctx hn hx hvb (by rcases hb with h | h | h | h <;> rw [h] <;> decide) h
+
+set_option maxHeartbeats 2000000 in
+include hp hc in
+/-- **`amode ty x off`** over `CtxInvT` (all four rules), the address in an integer position. -/
+theorem amode_bound_okT (hR : Refines F isem) {f : Clif.Function} {q : Bool}
+    (hctx : CtxInvT f ctx q) {n : Nat}
+    (hn : 300 ≤ n) {x : Nat} (hx : IntPos ctx x) {t : CTy} {off : Int} {st : LState}
+    {tr : Array RuleId} {s' : LState × Array RuleId} {v : V} (hvb : ValsBelow ctx st)
+    (hb : t.bytes ≤ 16)
     (h : ApplyInternal p (sem ctx) cfg n 89 574 [.ty t, .value x, .int off] (st, tr) v s') :
     ∃ ms am, v.amode? = some am ∧ AmOk F isem sb ctx st s'.1 ms am t.bytes x off := by
   revert hb
@@ -374,20 +455,30 @@ theorem amode_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT f ct
     mem_invdT hp hctx at hm he
     have h575 := ‹ApplyInternal _ _ _ _ 89 575 _ _ _ _›
     obtain ⟨ms, am, ham, hok⟩ :=
-      amode_nmi_okT hp ctx hc hR hctx (by omega) (by int_posT hctx) hvb hb h575
+      amode_nmi_bound_okT hp ctx hc hR hctx (by omega) (by int_posT hctx) hvb hb h575
     exact ⟨ms, am, ham, amOk_rebase hok (fold_val true ‹_› ‹_›)⟩
   · -- 4040: `iadd x (iconst c)`
     intro hb
     mem_invdT hp hctx at hm he
     have h575 := ‹ApplyInternal _ _ _ _ 89 575 _ _ _ _›
     obtain ⟨ms, am, ham, hok⟩ :=
-      amode_nmi_okT hp ctx hc hR hctx (by omega) (by int_posT hctx) hvb hb h575
+      amode_nmi_bound_okT hp ctx hc hR hctx (by omega) (by int_posT hctx) hvb hb h575
     exact ⟨ms, am, ham, amOk_rebase hok (fold_val false ‹_› ‹_›)⟩
   · -- 4038: `amode_no_more_iconst`
     intro hb
     mem_invdT hp hctx at hm he
     have h575 := ‹ApplyInternal _ _ _ _ 89 575 _ _ _ _›
-    exact amode_nmi_okT hp ctx hc hR hctx (by omega) hx hvb hb h575
+    exact amode_nmi_bound_okT hp ctx hc hR hctx (by omega) hx hvb hb h575
+
+set_option maxHeartbeats 2000000 in
+include hp hc in
+theorem amode_okT (hR : Refines F isem) {f : Clif.Function} (hctx : CtxInvT f ctx) {n : Nat}
+    (hn : 300 ≤ n) {x : Nat} (hx : IntPos ctx x) {t : CTy} {off : Int} {st : LState}
+    {tr : Array RuleId} {s' : LState × Array RuleId} {v : V} (hvb : ValsBelow ctx st)
+    (hb : t.bytes = 1 ∨ t.bytes = 2 ∨ t.bytes = 4 ∨ t.bytes = 8)
+    (h : ApplyInternal p (sem ctx) cfg n 89 574 [.ty t, .value x, .int off] (st, tr) v s') :
+    ∃ ms am, v.amode? = some am ∧ AmOk F isem sb ctx st s'.1 ms am t.bytes x off := by
+  exact amode_bound_okT hp ctx hc hR hctx hn hx hvb (by rcases hb with h | h | h | h <;> rw [h] <;> decide) h
 
 end Amode
 
@@ -486,7 +577,8 @@ end Helpers
 
 /-! ## `LowerInstOkR` of the FP accesses -/
 
-theorem rtOk_ofT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f ctx) {F : BitVec 64 → Prop}
+theorem rtOk_ofT {f : Clif.Function} {ctx : Ctx} {q : Bool}
+    (hctx : CtxInvT f ctx q) {F : BitVec 64 → Prop}
     {sb : Nat} {syms : String → Option Nat} {MR : MemRelT} (hMRo : MemRelOk F sb syms f MR)
     {fr : Clif.Frame} {cm : Clif.Mem} {ρ : Nat → CV} {w : Arm.ArmState} (hf : fr.func = ctx.func)
     (hv : ValsHeld fr ρ) (hdfg : DFGCons ctx fr) (hmr : MR fr.slots cm w) :
@@ -893,7 +985,7 @@ theorem store_f32_okT (hR : Refines F isem) (hMR : MRStable F MR)
   have hH := ‹ApplyInternal _ _ _ _ 46 546 _ _ _ _›
   have hS := ‹ApplyInternal _ _ _ _ 25 243 _ _ _ _›
   exact fstore_root_finish hp hR hMR hFP hctx hMRo hco (by omega) (by omega) hvb ‹_› (hA64 _ rfl)
-    (hIP _ (addr_mem_intArgs_store ..)) ‹_› (t := .float 32) (sz := .size32) rfl (.inl rfl)
+    (hIP _ (by simp [intArgs] <;> split <;> simp)) ‹_› (t := .float 32) (sz := .size32) rfl (.inl rfl)
     (cond_fstore hvt (.inl ⟨rfl, rfl⟩))
     (fun rd amv am h => by rw [ofV_fpuStore32', h]; rfl) hA (fpustore32_helper_ok hp ctx hco (by omega) hH) hS
 
@@ -921,7 +1013,7 @@ theorem store_f64_okT (hR : Refines F isem) (hMR : MRStable F MR)
   have hH := ‹ApplyInternal _ _ _ _ 46 547 _ _ _ _›
   have hS := ‹ApplyInternal _ _ _ _ 25 243 _ _ _ _›
   exact fstore_root_finish hp hR hMR hFP hctx hMRo hco (by omega) (by omega) hvb ‹_› (hA64 _ rfl)
-    (hIP _ (addr_mem_intArgs_store ..)) ‹_› (t := .float 64) (sz := .size64) rfl (.inr rfl)
+    (hIP _ (by simp [intArgs] <;> split <;> simp)) ‹_› (t := .float 64) (sz := .size64) rfl (.inr rfl)
     (cond_fstore hvt (.inr ⟨rfl, rfl⟩))
     (fun rd amv am h => by rw [ofV_fpuStore64', h]; rfl) hA (fpustore64_helper_ok hp ctx hco (by omega) hH) hS
 

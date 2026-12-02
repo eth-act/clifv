@@ -180,7 +180,7 @@ theorem instData_select_inv {f : Clif.Function} {cl : Clif.Inst} {w : V}
     simp only [pure, Except.pure, Except.ok.injEq] at h
     obtain ⟨-, -, h3⟩ := mkVariant_eq_data h
     simp only [List.cons.injEq] at h3
-    exact ⟨he, h3.2.1⟩
+    exact ⟨by simpa using he, h3.2.1⟩
   · cases h
 
 /-- A `select` result type of E is an E type (`CtxInv.resTysE`). -/

@@ -555,6 +555,10 @@ def MInst.lines (c : FnCtx) (m : MInst) (ps : PState) : Except String (List Line
     let (pre, mem) ← memFinalize c mem s.bytes
     pure (pre ++ [.ins (.fpuStore s rd mem) fl.trapCode], ps)
   | .fpuCSel s rd rn rm cond => one (.fpuCSel s rd rn rm cond)
+  | .vecCSel rd rn rm cond =>
+    -- Fixed internal displacements: the diamond neither binds a label nor advances the label counter.
+    pure ([.ins (.bcondRel cond 12), .ins (.fpuMove128 rd rm), .ins (.b .skip),
+      .ins (.fpuMove128 rd rn)], ps)
   | .fpuMoveFPImm rd imm s => one (.fpuMoveFPImm s rd imm.imm.toNat)
   -- `emit.rs` `VecDupImm`: the plain `movi vd.<T>, #imm8` (no inversion, no shift, not the
   -- 64-bit byte mask); the other forms are not expanded

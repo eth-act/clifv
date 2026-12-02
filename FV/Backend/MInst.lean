@@ -517,6 +517,8 @@ inductive MInst where
   | fpuStore (size : ScalarSize) (rd : Reg) (mem : AMode) (flags : Clif.MemFlags)
   /-- `fcsel sd/dd, sn/dn, sm/dm, cond` (Cranelift `FpuCSel32`/`FpuCSel64`). -/
   | fpuCSel (size : ScalarSize) (rd rn rm : Reg) (c : Cond)
+  /-- Select a full SIMD register using NZCV, expanded by the emitter. -/
+  | vecCSel (rd rn rm : Reg) (c : Cond)
   /-- `fmov sd/dd, #imm` (Cranelift `FpuMoveFPImm`). -/
   | fpuMoveFPImm (rd : Reg) (imm : ASIMDFPModImm) (size : ScalarSize)
   /-- `movi vd.<T>, #imm` and its inverted/shifted forms (Cranelift `VecDupImm`; the emitter
@@ -625,6 +627,7 @@ def MInst.uses : MInst → List Reg
   | .fpuLoad _ _ mem _ => mem.regs
   | .fpuStore _ rd mem _ => rd :: mem.regs
   | .fpuCSel _ _ rn rm _ => [rn, rm]
+  | .vecCSel _ rn rm _ => [rn, rm]
   | .fpuMoveFPImm .. | .vecDupImm .. => []
   | .fpuRR _ _ _ rn | .fpuRound _ _ rn | .fpuToInt _ _ rn | .intToFpu _ _ rn => [rn]
   | .fpuRRR _ _ _ rn rm => [rn, rm]
@@ -652,6 +655,7 @@ def MInst.defs : MInst → List Reg
   | .csetm rd _ => [rd]
   | .elfTlsGetAddr _ rd tmp => [rd, tmp]
   | .fpuLoad _ rd _ _ | .fpuCSel _ rd _ _ _ | .fpuMoveFPImm rd _ _ | .vecDupImm rd _ _ _ => [rd]
+  | .vecCSel rd _ _ _ => [rd]
   | .fpuRR _ _ rd _ | .fpuRRR _ _ rd _ _ | .fpuRRRR _ _ rd _ _ _ | .fpuRound _ rd _
   | .fpuToInt _ rd _ | .intToFpu _ rd _ => [rd]
   | .loadP64 rt rt2 _ _ _ => [rt, rt2]
@@ -724,6 +728,7 @@ def MInst.mapRegs (f : Reg → Reg) : MInst → MInst
   | .fpuLoad s rd mem fl => .fpuLoad s (f rd) (mem.mapRegs f) fl
   | .fpuStore s rd mem fl => .fpuStore s (f rd) (mem.mapRegs f) fl
   | .fpuCSel s rd rn rm c => .fpuCSel s (f rd) (f rn) (f rm) c
+  | .vecCSel rd rn rm c => .vecCSel (f rd) (f rn) (f rm) c
   | .fpuMoveFPImm rd i s => .fpuMoveFPImm (f rd) i s
   | .vecDupImm rd i inv s => .vecDupImm (f rd) i inv s
   | .fpuRR op s rd rn => .fpuRR op s (f rd) (f rn)
@@ -1360,14 +1365,20 @@ def MInst.ofV (v : V) : Option MInst := do
     return .fpuLoad .size32 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuLoad64, [rd, m, fl] =>
     return .fpuLoad .size64 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
+  | VIdx.MInst.FpuLoad128, [rd, m, fl] =>
+    return .load .fpuLoad128 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuStore32, [rd, m, fl] =>
     return .fpuStore .size32 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuStore64, [rd, m, fl] =>
     return .fpuStore .size64 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
+  | VIdx.MInst.FpuStore128, [rd, m, fl] =>
+    return .store .fpuStore128 (← rd.reg?) (← m.amode?) (← fl.memFlags?)
   | VIdx.MInst.FpuCSel32, [rd, rn, rm, c] =>
     return .fpuCSel .size32 (← rd.reg?) (← rn.reg?) (← rm.reg?) (← c.cond?)
   | VIdx.MInst.FpuCSel64, [rd, rn, rm, c] =>
     return .fpuCSel .size64 (← rd.reg?) (← rn.reg?) (← rm.reg?) (← c.cond?)
+  | VIdx.MInst.VecCSel, [rd, rn, rm, c] =>
+    return .vecCSel (← rd.reg?) (← rn.reg?) (← rm.reg?) (← c.cond?)
   | VIdx.MInst.FpuMoveFPImm, [rd, i, s] =>
     return .fpuMoveFPImm (← rd.reg?) (← i.fpModImm?) (← s.scalarSize?)
   | VIdx.MInst.VecDupImm, [rd, i, inv, s] =>

@@ -81,32 +81,40 @@ theorem addr_nat_off (X : Nat) (off : Int) :
     BitVec.ofInt 64 ((X : Int) + off) = BitVec.ofNat 64 X + BitVec.ofInt 64 off := by
   rw [ofInt_add64, ofInt_nat64]
 
-theorem log2_scale {B N : Nat} (hN : N < 2 ^ 64) (hb : B = 1 ∨ B = 2 ∨ B = 4 ∨ B = 8)
+/-- The pinned scale matcher selects a power of two. The backend's table is exact for
+power-of-two memory accesses through sixteen bytes. -/
+theorem log2_scale_mem {B N : Nat} (hN : N < 2 ^ 64) (hb : B ≤ 16)
     (h : true = ((B : Int) == ((u64 (1 * 2 ^ ((((u64 (N : Int) % 256).land 63 : Nat) : Int).toNat % 64)) :
       Nat) : Int))) : log2 B = N % 64 := by
-  have hu : u64 (N : Int) = N := fb_u64_nat hN
-  rw [hu] at h
+  rw [fb_u64_nat hN] at h
   have hl : (N % 256).land 63 = N % 64 := by
     show (N % 256) &&& (2 ^ 6 - 1) = N % 64
     rw [Nat.and_two_pow_sub_one_eq_mod]
     omega
   rw [hl] at h
   simp only [Int.toNat_natCast, Nat.mod_mod, Int.one_mul] at h
-  have hk : N % 64 < 64 := Nat.mod_lt _ (by decide)
-  have hp : 2 ^ (N % 64) < 2 ^ 64 := Nat.pow_lt_pow_right (by decide) hk
-  have hu2 : u64 ((2 : Int) ^ (N % 64)) = 2 ^ (N % 64) := by
-    have := fb_u64_nat hp; push_cast at this; exact this
-  rw [hu2] at h
+  have hp : 2 ^ (N % 64) < 2 ^ 64 :=
+    Nat.pow_lt_pow_right (by decide) (Nat.mod_lt _ (by decide))
+  have hu : u64 ((2 : Int) ^ (N % 64)) = 2 ^ (N % 64) := by
+    have := fb_u64_nat hp
+    push_cast at this
+    exact this
+  rw [hu] at h
   have hB : B = 2 ^ (N % 64) := by
-    have := (beq_iff_eq.mp h.symm)
+    have := beq_iff_eq.mp h.symm
     exact_mod_cast this
   generalize N % 64 = k at hB ⊢
-  have hk4 : k < 4 := by
+  have hk : k < 5 := by
     refine Nat.lt_of_not_le fun hc => ?_
-    have : 2 ^ 4 ≤ 2 ^ k := Nat.pow_le_pow_right (by decide) hc
-    rcases hb with rfl | rfl | rfl | rfl <;> omega
-  have : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 := by omega
-  rcases this with rfl | rfl | rfl | rfl <;> subst hB <;> rfl
+    have : 2 ^ 5 ≤ 2 ^ k := Nat.pow_le_pow_right (by decide) hc
+    omega
+  have hk' : k = 0 ∨ k = 1 ∨ k = 2 ∨ k = 3 ∨ k = 4 := by omega
+  rcases hk' with rfl | rfl | rfl | rfl | rfl <;> subst hB <;> rfl
+
+theorem log2_scale {B N : Nat} (hN : N < 2 ^ 64) (hb : B = 1 ∨ B = 2 ∨ B = 4 ∨ B = 8)
+    (h : true = ((B : Int) == ((u64 (1 * 2 ^ ((((u64 (N : Int) % 256).land 63 : Nat) : Int).toNat % 64)) :
+      Nat) : Int))) : log2 B = N % 64 := by
+  exact log2_scale_mem hN (by rcases hb with rfl | rfl | rfl | rfl <;> decide) h
 
 end Arith
 

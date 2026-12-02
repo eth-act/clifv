@@ -1,0 +1,323 @@
+import FV.E2E.Statement
+import FV.E2E.ExecWords
+import FV.Backend.Proof.NativeQABI
+
+namespace E2E
+
+open Backend Backend.Proof
+
+set_option autoImplicit false
+
+/-- Stack probes below a non-wrapping frame cannot touch incoming arguments. -/
+theorem probeHit_above_entry {af : AFunc} {sp a : BitVec 64}
+    (hroom : 16 + 4096 * probeCount (probeTotal af.frameSize af.isCaller) ≤ sp.toNat)
+    (ha : sp.toNat ≤ a.toNat) : probeHit af sp a = false := by
+  suffices hh : probeHitN (probeCount (probeTotal af.frameSize af.isCaller)) sp a = false by
+    simp [probeHit, hh]
+  unfold probeHitN probeHitB
+  apply List.any_eq_false.mpr
+  intro k hk h
+  have hk' := List.mem_range.mp hk
+  have hsp := sp.isLt
+  have h16 : (16#64 : BitVec 64) ≤ sp := by change 16 ≤ sp.toNat; omega
+  have hs16 := BitVec.toNat_sub_of_le h16
+  change (sp - 16#64).toNat = sp.toNat - 16 at hs16
+  have hoff : (BitVec.ofNat 64 (4096 * (k + 1))).toNat = 4096 * (k + 1) := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+  have hle : BitVec.ofNat 64 (4096 * (k + 1)) ≤ sp - 16#64 := by
+    change (BitVec.ofNat 64 (4096 * (k + 1))).toNat ≤ (sp - 16#64).toNat
+    rw [hoff, hs16]
+    omega
+  have hp := BitVec.toNat_sub_of_le hle
+  rw [hs16, hoff] at hp
+  have hle' : sp - 16#64 - BitVec.ofNat 64 (4096 * (k + 1)) ≤ a := by
+    change (sp - 16#64 - BitVec.ofNat 64 (4096 * (k + 1))).toNat ≤ a.toNat
+    omega
+  have hd := BitVec.toNat_sub_of_le hle'
+  rw [hp] at hd
+  have hlt := of_decide_eq_true h
+  omega
+
+/-- Incoming stack argument bytes are unchanged at body entry, including when
+the prologue uses inline stack probes. -/
+theorem stackArg_bodyBytes {af : AFunc} {entry body : Arm.ArmState} {K : Nat}
+    (h : BodyEntry af entry body) (hroom : StackAvail K af entry)
+    {off bytes : Nat} (hfit : (spv entry).toNat + off + bytes ≤ 2 ^ 64) :
+    Arm.read_mem_bytes bytes (spv entry + BitVec.ofNat 64 off) body =
+      Arm.read_mem_bytes bytes (spv entry + BitVec.ofNat 64 off) entry := by
+  apply read_mem_bytes_congr
+  intro k hk
+  rw [h.mem]
+  apply probeMem_of_not
+  by_cases hf : af.frame = true
+  · have hp := probeCount_le af hf
+    have hs := hroom.probe.1
+    apply probeHit_above_entry (by omega)
+    rw [BitVec.add_assoc, ← BitVec.ofNat_add]
+    have hok : (BitVec.ofNat 64 (off + k)).toNat = off + k := by
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    rw [BitVec.toNat_add_of_lt (by rw [hok]; omega), hok]
+    omega
+  · simp [probeHit, Bool.eq_false_iff.mpr hf]
+
+/-- The callee's actual frame-relative load reads the complete incoming Q payload. -/
+theorem qStackArg_load_entry {af : AFunc} {entry body : Arm.ArmState} {K : Nat}
+    (h : BodyEntry af entry body) (hframe : af.frame = true)
+    (hroom : StackAvail K af entry)
+    (halign : Arm.CheckSPAlignment body) (ctx : FnCtx) (env : Env)
+    {v : Clif.Val} {off d : Nat} (hd : d < 32) (hb : v.ty.bytes = 16)
+    (harg : StackArgAt v off entry) :
+    ∃ loaded, execMInst ctx env (.load .fpuLoad128 (.v d) (.fpOffset (16 + (off : Int))) trustedFlags)
+      body = some loaded ∧ VHolds v (regVal loaded (.v d)) := by
+  have hfp : regX body (.x 29) = spv entry - 16 := by
+    simpa [regX, xreg, rnum, hframe] using h.fp
+  have haddr : regX body (.x 29) + BitVec.ofInt 64 (16 + (off : Int)) =
+      spv entry + BitVec.ofNat 64 off := by
+    rw [BitVec.ofInt_add]
+    exact qStackAddr_eq _ _ off hfp
+  obtain ⟨pc, tmp, hload⟩ := execMInst_qload_frame ctx env (.x 29) (.inr rfl)
+    (.fpOffset (16 + (off : Int))) (16 + (off : Int)) hd trustedFlags body halign rfl
+  have hfit := harg.fits
+  rw [hb] at hfit
+  rw [haddr, stackArg_bodyBytes h hroom hfit] at hload
+  refine ⟨_, hload, ?_⟩
+  simp only [VHolds, regVal, Arm.write_sfp, Arm.r_of_w_different (by simp : .SFP (rnum d) ≠ .PC),
+    Arm.r_of_w_same, BitVec.setWidth_eq]
+  have hbytes := harg.bytes
+  rw [hb] at hbytes
+  exact hbytes
+
+/-- The caller's actual SP-relative Q store establishes the stack-argument relation. -/
+theorem qStackArg_store_entry (ctx : FnCtx) (env : Env) (caller : Arm.ArmState)
+    (halign : Arm.CheckSPAlignment caller) {v : Clif.Val} {off d : Nat} (hd : d < 32)
+    (hb : v.ty.bytes = 16) (hv : VHolds v (regVal caller (.v d)))
+    (hfit : (spv caller).toNat + off + 16 ≤ 2 ^ 64)
+    (hnc : ∀ k < 16, ¬ CodeAddr caller (spv caller + BitVec.ofNat 64 (off + k))) :
+    ∃ stored, execMInst ctx env (.store .fpuStore128 (.v d) (.spOffset off) trustedFlags)
+      caller = some stored ∧ StackArgAt v off stored := by
+  obtain ⟨pc, tmp, hstore⟩ := execMInst_qstore_frame ctx env .sp (.inl rfl)
+    (.spOffset off) off hd trustedFlags caller halign rfl
+  let a := spv caller + BitVec.ofNat 64 off
+  let payload := Arm.read_sfp 128 (rnum d) caller
+  let stored := Arm.w .PC pc (Arm.write_mem_bytes 16 a payload (x16w tmp caller))
+  have hs : spv stored = spv caller := by
+    change spOf stored = spOf caller
+    rw [show spOf stored = Arm.r (.GPR 31#5) stored from rfl]
+    simp only [stored, Arm.r_of_w_different (by simp : .GPR 31#5 ≠ .PC),
+      Arm.r_of_write_mem_bytes]
+    exact (x16w_facts tmp caller).2.2.2.2
+  have hp : stored.program = caller.program := by
+    simp only [stored, Arm.w_program, Arm.write_mem_bytes_program]
+    exact (x16w_facts tmp caller).2.2.1
+  refine ⟨stored, hstore, ⟨?_, ?_, ?_⟩⟩
+  · rwa [hs, hb]
+  · intro k hk
+    rw [hs, CodeAddr, hp]
+    apply hnc k
+    omega
+  · rw [hb, hs]
+    change (Arm.read_mem_bytes 16 a stored).setWidth v.ty.width = v.bits
+    simp only [stored, Arm.read_mem_bytes_of_w,
+      Arm.read_mem_bytes_of_write_mem_bytes_same (n := 16) (by decide)]
+    simpa [VHolds, payload, Arm.read_sfp, regVal] using hv
+
+/-- A call transfer that changes only control registers keeps the incoming stack argument. -/
+theorem stackArgAt_of_callState {v : Clif.Val} {off : Nat} {s t : Arm.ArmState}
+    (h : StackArgAt v off s) (hsp : spv t = spv s) (hmem : t.mem = s.mem)
+    (hprog : t.program = s.program) : StackArgAt v off t := by
+  constructor
+  · simpa [hsp] using h.fits
+  · intro k hk
+    simpa [hsp, CodeAddr, hprog] using h.noCode k hk
+  · rw [hsp, read_mem_bytes_congr (s := t) (t := s) _ _ (fun k _ => by rw [hmem])]
+    exact h.bytes
+
+/-- Compose the outgoing store with the callee's actual incoming Q load across a
+call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
+theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
+    (hs : src < 32) (hd : dst < 32) (ctx : FnCtx) (env : Env)
+    (caller : Arm.ArmState) (halign : Arm.CheckSPAlignment caller)
+    (hv : VHolds v (regVal caller (.v src)))
+    (hfit : (spv caller).toNat + off + 16 ≤ 2 ^ 64)
+    (hnc : ∀ k < 16, ¬ CodeAddr caller (spv caller + BitVec.ofNat 64 (off + k))) :
+    ∃ stored, execMInst ctx env (.store .fpuStore128 (.v src) (.spOffset off) trustedFlags)
+      caller = some stored ∧
+      ∀ (pc lr : BitVec 64) (af : AFunc) (body : Arm.ArmState),
+        let entry := Arm.w .PC pc (Arm.w (.GPR 30#5) lr stored)
+        BodyEntry af entry body → af.frame = true →
+        StackAvail K af entry →
+        Arm.CheckSPAlignment body →
+        ∃ loaded, execMInst ctx env (.load .fpuLoad128 (.v dst)
+          (.fpOffset (16 + (off : Int))) trustedFlags) body = some loaded ∧
+          VHolds v (regVal loaded (.v dst)) := by
+  obtain ⟨stored, hstore, harg⟩ := qStackArg_store_entry ctx env caller halign hs hb hv hfit hnc
+  refine ⟨stored, hstore, fun pc lr af body hentry hframe hroom ha => ?_⟩
+  apply qStackArg_load_entry hentry hframe hroom ha ctx env hd hb
+  exact stackArgAt_of_callState harg (by simp [spv, Arm.r_of_w_different])
+    (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+
+/-- A relocated direct call word preserves the prepared Q stack argument. -/
+theorem stackArgAt_blWord {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
+    (h : StackArgAt v off s) {d : Int} (hd : BinCheck.blRange d = true) :
+    ∃ a, Arm.decode_raw_inst (BinCheck.blW d) = some a ∧
+      StackArgAt v off (Arm.exec_inst a s) := by
+  obtain ⟨hdecode, hstep⟩ := ExecWords.blW_exec hd
+  refine ⟨_, hdecode, ?_⟩
+  rw [hstep]
+  exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
+    (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+
+private theorem encodedBlr_exec (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧ ∀ s,
+      Arm.exec_inst a s = Arm.w .PC (Arm.r (.GPR (rnum n)) s)
+        (Arm.w (.GPR 30#5) (Arm.r .PC s + 4) s) := by
+  let a := Arm.ArmInst.BR (.Uncond_branch_reg
+    { opc := 1, op2 := 31, op3 := 0, Rn := BitVec.ofNat 5 n, op4 := 0 })
+  have hdecode : (Insn.blr (.x n)).toArmInst env = .ok a := by
+    simp [a, Insn.toArmInst, Insn.armFields, Reg.encZR, hn, Arm.ArmInst.norm, Functor.map,
+      Except.map, bind, Except.bind, pure, Except.pure]
+  refine ⟨a, hdecode, fun s => ?_⟩
+  have hn' : (BitVec.ofNat 5 n).toNat < 31 := by
+    rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    omega
+  exact ExecWords.blr_exec _ hn' s
+
+/-- An encoded indirect call preserves a prepared stack argument. -/
+theorem stackArgAt_blr {v : Clif.Val} {off : Nat} {s : Arm.ArmState}
+    (h : StackArgAt v off s) (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧ StackArgAt v off (Arm.exec_inst a s) := by
+  obtain ⟨a, hdecode, hstep⟩ := encodedBlr_exec env hn
+  refine ⟨a, hdecode, ?_⟩
+  rw [hstep]
+  exact stackArgAt_of_callState h (by simp [spv, Arm.r_of_w_different])
+    (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+
+/-- Whole-signature argument placement for the opt-in native ABI. Exact layout
+and argument counts rule out a vacuously true truncated zip. -/
+def NativeQArgsIn (sig : Clif.Signature) (args : List Clif.Val) (s : Arm.ArmState) : Prop :=
+  ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+    args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty ∧ locs.length = args.length ∧
+    ∀ loc v, (loc, v) ∈ locs.zip args → match loc with
+      | .reg r => VHolds v (regVal s r)
+      | .stack off => StackArgAt v off s
+
+/-- The entry-state effect of a direct or indirect call preserves every argument
+in a checked native signature, including full V registers and all stack bytes. -/
+theorem nativeQArgsIn_call {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args s) (pc lr : BitVec 64) :
+    NativeQArgsIn sig args (Arm.w .PC pc (Arm.w (.GPR 30#5) lr s)) := by
+  obtain ⟨locs, area, hl, ht, hlen, ha⟩ := h
+  obtain ⟨_, ls, bs, _, hl', _, _, _, _, hp⟩ := nativeQStackLayoutB_sound hsig
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  refine ⟨locs, area, hl, ht, hlen, fun loc v hm => ?_⟩
+  have hv := ha loc v hm
+  cases loc with
+  | stack off =>
+    exact stackArgAt_of_callState hv (by simp [spv, Arm.r_of_w_different])
+      (by simp [Arm.ArmState.mem_w_eq_mem]) (by simp [Arm.w_program])
+  | reg r =>
+    have hr := List.all_eq_true.mp hp _ (List.of_mem_zip hm).1
+    cases r <;> simp [nativeQArgLocB] at hr
+    case x n =>
+      have hne : rnum n ≠ 30#5 := rnum_ne (by omega) (by decide) (by omega)
+      simpa [regVal, Arm.r_of_w_different, hne] using hv
+    case v n =>
+      simpa [regVal, Arm.r_of_w_different] using hv
+
+/-- Decoding and executing a relocated direct call preserves the checked signature. -/
+theorem nativeQArgsIn_blWord {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args s)
+    {d : Int} (hd : BinCheck.blRange d = true) :
+    ∃ a, Arm.decode_raw_inst (BinCheck.blW d) = some a ∧
+      NativeQArgsIn sig args (Arm.exec_inst a s) := by
+  obtain ⟨hdecode, hstep⟩ := ExecWords.blW_exec hd
+  exact ⟨_, hdecode, (hstep s).symm ▸ nativeQArgsIn_call hsig h _ _⟩
+
+/-- Executing the encoded indirect call preserves the same checked signature. -/
+theorem nativeQArgsIn_blr {sig : Clif.Signature} {args : List Clif.Val} {s : Arm.ArmState}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args s)
+    (env : Env) {n : Nat} (hn : n ≤ 30) :
+    ∃ a, (Insn.blr (.x n)).toArmInst env = .ok a ∧
+      NativeQArgsIn sig args (Arm.exec_inst a s) := by
+  obtain ⟨a, hdecode, hstep⟩ := encodedBlr_exec env hn
+  exact ⟨a, hdecode, (hstep s).symm ▸ nativeQArgsIn_call hsig h _ _⟩
+
+/-- The actual prologue preserves each argument of the native signature: register
+arguments stay in their pins and stack arguments are read relative to entry SP. -/
+theorem nativeQArgsIn_body {sig : Clif.Signature} {args : List Clif.Val}
+    {af : AFunc} {entry body : Arm.ArmState} {K : Nat} (hsig : nativeQStackLayoutB sig = true)
+    (h : NativeQArgsIn sig args entry) (hbody : BodyEntry af entry body)
+    (hroom : StackAvail K af entry) :
+    ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+      locs.length = args.length ∧ ∀ loc v, (loc, v) ∈ locs.zip args →
+        match loc with
+        | .reg r => VHolds v (regVal body r)
+        | .stack off =>
+          (Arm.read_mem_bytes v.ty.bytes (spv entry + BitVec.ofNat 64 off) body).setWidth v.ty.width = v.bits := by
+  obtain ⟨locs, area, hl, _, hlen, ha⟩ := h
+  obtain ⟨_, ls, bs, _, hl', _, _, _, _, hp⟩ := nativeQStackLayoutB_sound hsig
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  refine ⟨locs, area, hl, hlen, fun loc v hm => ?_⟩
+  have hv := ha loc v hm
+  cases loc with
+  | reg r =>
+    have hr := List.all_eq_true.mp hp _ (List.of_mem_zip hm).1
+    cases r <;> simp [nativeQArgLocB] at hr
+    case x n =>
+      change VHolds v ((xreg n body).setWidth 128)
+      rw [hbody.args n hr]
+      exact hv
+    case v n =>
+      simpa [regVal, rnum, hbody.argsV n hr] using hv
+  | stack off =>
+    change (Arm.read_mem_bytes v.ty.bytes (spv entry + BitVec.ofNat 64 off) body).setWidth
+      v.ty.width = v.bits
+    rw [stackArg_bodyBytes hbody hroom hv.fits]
+    exact hv.bytes
+
+/-- Body-entry argument contract for native instruction-selection simulation. -/
+def NativeQArgsAtEntry (F : BitVec 64 → Prop) (sig : Clif.Signature)
+    (args : List Clif.Val) (body : Arm.ArmState) : Prop :=
+  ∃ locs area, sigArgLocsWithQMem true sig = .ok (locs, area) ∧
+    args.map Clif.Val.ty = sig.params.map Clif.AbiParam.ty ∧ locs.length = args.length ∧
+    ∀ loc v, (loc, v) ∈ locs.zip args → match loc with
+      | .reg r => VHolds v (regVal body r)
+      | .stack off =>
+        let a := xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))
+        Avoids F v.ty.bytes a ∧ (Arm.read_mem_bytes v.ty.bytes a body).setWidth v.ty.width = v.bits
+
+/-- The ABI and prologue establish the body contract. Incoming stack arguments
+are outside a private region lying below entry SP. -/
+theorem nativeQArgsAtEntry_of_body {sig : Clif.Signature} {args : List Clif.Val}
+    {af : AFunc} {entry body : Arm.ArmState} {K : Nat} {F : BitVec 64 → Prop}
+    (hsig : nativeQStackLayoutB sig = true) (h : NativeQArgsIn sig args entry)
+    (hbody : BodyEntry af entry body) (hroom : StackAvail K af entry)
+    (hframe : af.frame = true) (hF : ∀ a, F a → a.toNat < (spv entry).toNat) :
+    NativeQArgsAtEntry F sig args body := by
+  obtain ⟨locs, area, hl, hlen, hv⟩ := nativeQArgsIn_body hsig h hbody hroom
+  obtain ⟨ls, bs, hl', hty, _, hin⟩ := h
+  rw [hl] at hl'
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Except.ok.inj hl')
+  refine ⟨locs, area, hl, hty, hlen, fun loc v hm => ?_⟩
+  cases loc with
+  | reg r => exact hv _ _ hm
+  | stack off =>
+    have ha : xreg 29 body + BitVec.ofInt 64 (16 + (off : Int)) =
+        spv entry + BitVec.ofNat 64 off := by
+      rw [BitVec.ofInt_add]
+      exact qStackAddr_eq _ _ off (by simpa [hframe] using hbody.fp)
+    change Avoids F v.ty.bytes (xreg 29 body + BitVec.ofInt 64 (16 + (off : Int))) ∧ _
+    rw [ha]
+    refine ⟨?_, hv _ _ hm⟩
+    have hfit := (hin _ _ hm).fits
+    intro k hk hprivate
+    rw [BitVec.add_assoc, ← BitVec.ofNat_add] at hprivate
+    have hk' : (BitVec.ofNat 64 (off + k)).toNat = off + k := by
+      rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by omega)]
+    have hh := hF _ hprivate
+    rw [BitVec.toNat_add_of_lt (by rw [hk']; omega), hk'] at hh
+    omega
+
+end E2E
