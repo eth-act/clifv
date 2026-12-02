@@ -54,6 +54,17 @@ def main (args : List String) : IO Unit := do
     throw (IO.userError "rejected actual i64 vector select lowering")
   if E2E.nativeSelectDirectB .size64 ctx st selected 0 2 1 out then
     throw (IO.userError "accepted swapped vector select sources")
+  let bf ← checked ((Front.Raw.parseFunction ["function %qbitcast(i8x16) -> i32x4 {",
+    "block0(v0: i8x16):", "v1 = bitcast.i32x4 v0", "return v1", "}"]).mapError reprStr)
+  let (bctx, _, bst) ← checked (buildCtx bf true)
+  let (some bout, bst', _) ← checked (runTerm bctx "lower" [.inst 0] bst true)
+    | throw (IO.userError "no vector bitcast lowering")
+  let some (Clif.Inst.bitcast _ flags x) := bctx.insts[0]?.bind (·.clif)
+    | throw (IO.userError "missing vector bitcast source")
+  unless E2E.nativeBitcastB flags x bst bst' bout do
+    throw (IO.userError "rejected actual identity vector bitcast")
+  if E2E.nativeBitcastB flags (x + 1) bst bst' bout then
+    throw (IO.userError "accepted aliased result from the wrong source")
   let tys := String.intercalate ", " (List.replicate 9 "i8x16")
   let decls := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}: i8x16")
   let vs := String.intercalate ", " ((List.range 9).map fun n => s!"v{n}")

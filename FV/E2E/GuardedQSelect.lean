@@ -310,8 +310,75 @@ theorem nativeSelectRunB_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base :
     exact ⟨_, ms, rss, h, he, ho, hs⟩
   · cases hc
 
-/-- One statement contract for either a checked native memory trace or a
-checked direct select receipt, in the same virtual machine semantics. -/
+/-- Check the pinned no-code vector bitcast result. Big-endian casts can
+permute bytes and are not covered by this identity receipt. -/
+def nativeBitcastB (fl : Clif.MemFlags) (x : Nat) (st st' : LState) (out : V) : Bool :=
+  match out with
+  | .regsVec [[.vreg r .float]] =>
+    (r == x) && decide (fl.endianness ≠ some .big) &&
+      decide (st'.nextVreg = st.nextVreg) && decide (st'.emitted = st.emitted)
+  | _ => false
+
+theorem nativeBitcastB_sound {isem : Sem} {MR : MemRelT} {env : Clif.Env}
+    {p : Clif.Program} {ctx : Ctx} {results : List Nat} {st st' : LState}
+    {sh : Clif.VShape} {fl : Clif.MemFlags} {x : Nat} {out : V}
+    (hc : nativeBitcastB fl x st st' out = true) :
+    st'.emitted = st.emitted ∧ out = .regsVec [[.vreg x .float]] ∧
+      LowerInstOk isem MR env p ctx (.bitcast (.vec sh) fl x) results st
+        [[.vreg x .float]] st' [] := by
+  unfold nativeBitcastB at hc
+  split at hc
+  · rename_i r
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at hc
+    obtain ⟨⟨⟨hrx, hend⟩, hn⟩, he⟩ := hc
+    subst r
+    refine ⟨he, rfl, hn.symm ▸ Nat.le_refl _, by simp, ?_⟩
+    intro fr cm ρ w _ hv _ hmr
+    split
+    · rename_i vals cm' ho
+      change Clif.evalInst fr cm (.bitcast (.vec sh) fl x) = .ok (vals, cm') at ho
+      simp only [Clif.evalInst] at ho
+      cases hx : fr.get x with
+      | ok a =>
+        rw [hx] at ho
+        simp only [bind, Clif.Res.bind] at ho
+        split at ho
+        · rename_i hw
+          simp only [pure, Clif.Res.ok.injEq, Prod.mk.injEq] at ho
+          obtain ⟨rfl, rfl⟩ := ho
+          have hr : fr.regs x = some a := by
+            unfold Clif.Frame.get at hx
+            cases hreg : fr.regs x <;> simp [hreg, Clif.Res.ofOption] at hx
+            rw [hx]
+          have castBits {n m : Nat} (e : n = m) (b : BitVec n) :
+              Clif.Vec.bitcastLE e b = e ▸ b := by
+            subst m
+            rfl
+          have hbits : Clif.Sem.bitcast hw fl.endianness a.bits = hw ▸ a.bits := by
+            cases h : fl.endianness with
+            | none => exact castBits hw _
+            | some e =>
+              cases e
+              · exact castBits hw _
+              · exact (hend h).elim
+          rw [hbits]
+          refine ⟨by simp [UsesOk], ρ, w, rfl, .inr ⟨rfl, ?_⟩, hmr⟩
+          intro j rs v hrs hval
+          match j, hrs, hval with
+          | 0, hrs, hval =>
+            simp only [List.getElem?_cons_zero, Option.some.injEq] at hrs hval
+            subst hrs; subst hval
+            exact ⟨x, .float, rfl, .inr (by simp [hr]), vholds_cast hw (hv x a hr)⟩
+          | _ + 1, hrs, _ => simp at hrs
+        · cases ho
+      | trap _ => rw [hx] at ho; cases ho
+      | stuck _ => rw [hx] at ho; cases ho
+    · simp [explicitTrapInst]
+    · trivial
+  · cases hc
+
+/-- Shared contract for checked native memory, direct select, and
+register-identity bitcast, in the same virtual machine semantics. -/
 theorem nativeQStmt_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     {syms : String → Option Nat} (hb : Refines F base)
     {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function} {lctx : Ctx}
@@ -321,16 +388,22 @@ theorem nativeQStmt_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
     {st st' : LState} {tr : List Isle.RuleId} {out : V}
     (hvb : ValsBelow lctx st)
-    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
-    (hc : qMemTraceB lctx inst tr = true ∨ nativeSelectRunB lctx ii st st' out = true) :
+    (hc : (qMemTraceB lctx inst tr = true ∧
+        runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr)) ∨
+      nativeSelectRunB lctx ii st st' out = true ∨
+      ∃ sh fl x, inst = .bitcast (.vec sh) fl x ∧ nativeBitcastB fl x st st' out = true) :
     ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
       LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p lctx inst info.results st rss st' ms := by
-  rcases hc with hc | hc
+  rcases hc with ⟨hc, hrun⟩ | hc | ⟨sh, fl, x, rfl, hc⟩
   · exact qMemRun_guarded (withQSelect_refines hb) hMR hctx hMRo hi hic hvb hc hrun
   · obtain ⟨inst', ms, rss, hi', he, ho, hs⟩ :=
       nativeSelectRunB_sound (Rd := Rd) (ctx := ctx) (env := env) (p := p) hb hMR hi hc
     rw [hic] at hi'
     cases hi'
     exact ⟨ms, rss, he, ho, hs.toR⟩
+  · obtain ⟨he, ho, hs⟩ :=
+      nativeBitcastB_sound (isem := nativeQSem F Rd ctx base) (MR := MR) (env := env)
+        (p := p) (ctx := lctx) (sh := sh) (results := info.results) hc
+    exact ⟨[], _, by simpa using he, ho, hs.toR⟩
 
 end E2E
