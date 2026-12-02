@@ -417,6 +417,7 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      w.program = R.fb.program R.base ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   obtain ⟨n, j', ps', T', hq', ht⟩ :=
     realizes_runNativeQ hR Ok hYF hC hT hTls hcov hPstep run hops hq hp
@@ -432,7 +433,7 @@ theorem realizes_run_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState → Pr
   refine ⟨n + nr, trace_add (T := R.GoodX) hg htr, ?_⟩
   rw [iterN_add]
   exact ⟨hpc, herr, hsp, hfp, hsave, fun addr ha => by rw [hmem]; exact hw.2.1 addr ha,
-    hprog.trans hw.2.2, hvals⟩
+    hprog.trans hw.2.2, hw.2.2.symm.trans (q_stRel hq'').prog, hvals⟩
 
 private theorem native_star_last {α : Type} {r : α → α → Prop} {a c : α}
     (h : Star r a c) (hne : a ≠ c) : ∃ b, Star r a b ∧ r b c := by
@@ -517,6 +518,7 @@ theorem realizes_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmState �
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      w.program = R.fb.program R.base ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   obtain ⟨b, k, a, its, m0, vb, pins, hprefix, hb, hi, hlen, hret⟩ :=
     nativeReceipt_last_return hR run hne
@@ -582,6 +584,7 @@ theorem realizes_entry_receipt_returnNativeQ {R : RL} (hR : R.Wf) {P : Arm.ArmSt
       Arm.r .PC t = ra ∧ Arm.r .ERR t = .None ∧ spv t = spv R.s0 ∧ xreg 29 t = xreg 29 R.s0 ∧
       (∀ r ∈ R.af.saves, slotVal t r = slotVal R.s0 r) ∧
       (∀ addr, ¬ R.F addr → t.mem addr = w.mem addr) ∧ t.program = w.program ∧
+      w.program = R.fb.program R.base ∧
       ∀ (i : Nat) v p x, pins[i]? = some (v, p) → vals[i]? = some x → regVal t p = x := by
   intro step run hops
   obtain ⟨n₀, j, ps, ht₀, hq⟩ := nativeReceipt_init_witness hR hent hbe
