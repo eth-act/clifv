@@ -388,13 +388,12 @@ theorem nativeQStmt_sound {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     (hi : lctx.insts[ii]? = some info) (hic : info.clif = some inst)
     {st st' : LState} {tr : List Isle.RuleId} {out : V}
     (hvb : ValsBelow lctx st)
-    (hc : (qMemTraceB lctx inst tr = true ∧
-        runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr)) ∨
-      nativeSelectRunB lctx ii st st' out = true ∨
+    (hrun : runTerm lctx "lower" [.inst ii] st = .ok (some out, st', tr))
+    (hc : qMemTraceB lctx inst tr = true ∨ nativeSelectRunB lctx ii st st' out = true ∨
       ∃ sh fl x, inst = .bitcast (.vec sh) fl x ∧ nativeBitcastB fl x st st' out = true) :
     ∃ ms rss, st'.emitted = st.emitted ++ ms.toArray ∧ out = .regsVec rss ∧
       LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p lctx inst info.results st rss st' ms := by
-  rcases hc with ⟨hc, hrun⟩ | hc | ⟨sh, fl, x, rfl, hc⟩
+  rcases hc with hc | hc | ⟨sh, fl, x, rfl, hc⟩
   · exact qMemRun_guarded (withQSelect_refines hb) hMR hctx hMRo hi hic hvb hc hrun
   · obtain ⟨inst', ms, rss, hi', he, ho, hs⟩ :=
       nativeSelectRunB_sound (Rd := Rd) (ctx := ctx) (env := env) (p := p) hb hMR hi hc

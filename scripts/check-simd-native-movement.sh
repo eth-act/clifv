@@ -57,7 +57,7 @@ def main (args : List String) : IO Unit := do
   let bf ← checked ((Front.Raw.parseFunction ["function %qbitcast(i8x16) -> i32x4 {",
     "block0(v0: i8x16):", "v1 = bitcast.i32x4 v0", "return v1", "}"]).mapError reprStr)
   let (bctx, _, bst) ← checked (buildCtx bf true)
-  let (some bout, bst', _) ← checked (runTerm bctx "lower" [.inst 0] bst true)
+  let (some bout, bst', _) ← checked (runTerm bctx "lower" [.inst 0] bst)
     | throw (IO.userError "no vector bitcast lowering")
   let some (Clif.Inst.bitcast _ flags x) := bctx.insts[0]?.bind (·.clif)
     | throw (IO.userError "missing vector bitcast source")
