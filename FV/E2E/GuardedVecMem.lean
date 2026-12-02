@@ -577,6 +577,49 @@ theorem withQMem_store_lockstep {F Z : BitVec 64 → Prop} (hFZ : ∀ a, F a →
         ((SameWorld.write_mem_bytes hw _ _ _).trans (SameWorld.mono hFZ hwt').symm)⟩
     · simp [withQMem, ha, hg] at h
 
+/-- Guarded Q memory respects the same alias and control-flow rewrites as the
+scalar driver. Renaming cannot change the computed address or read guard. -/
+theorem withQMem_driver {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hb : Driver.DriverSem base) : Driver.DriverSem (withQMem F Rd ctx base) := by
+  refine ⟨⟨hb.jump, ?_, ?_⟩, hb.args⟩
+  · intro g gn hg i
+    have hbase := hb.rename g gn hg i
+    have hx : ∀ n, g (.x n) = .x n := fun n => hg.real _ (by simp)
+    have hv : ∀ n, g (.v n) = .v n := fun n => hg.real _ (by simp)
+    have hz : g .xzr = .xzr := hg.real _ (by simp)
+    have hp : g .sp = .sp := hg.real _ (by simp)
+    cases i <;> try exact hbase
+    case load op r am fl =>
+      cases op <;> try exact hbase
+      cases r <;> simp only [MInst.mapRegs, hg.vreg, hx, hv, hz, hp] at hbase ⊢ <;> try exact hbase
+      case vreg d c =>
+        cases c <;> try exact hbase
+        funext us w
+        simp only [withQMem, amodeAddr_mapRegs hg]
+        have he := congrFun (congrFun (straightSem_mapRegs (F := F) (ctx := ctx) hg
+          (.load .fpuLoad128 (.vreg d .float) am fl)) us) w
+        simp only [MInst.mapRegs, hg.vreg] at he
+        rw [he]
+    case store op r am fl =>
+      cases op <;> try exact hbase
+      cases r <;> simp only [MInst.mapRegs, hg.vreg, hx, hv, hz, hp] at hbase ⊢ <;> try exact hbase
+      case vreg d c =>
+        cases c <;> try exact hbase
+        funext us w
+        cases us with
+        | nil => rfl
+        | cons v rest =>
+          simp only [withQMem, amodeAddr_mapRegs hg]
+          have he := congrFun (congrFun (straightSem_mapRegs (F := F) (ctx := ctx) hg
+            (.store .fpuStore128 (.vreg d .float) am fl)) (v :: rest)) w
+          simp only [MInst.mapRegs, hg.vreg] at he
+          rw [he]
+  · intro i ls i' h
+    rcases setTargets_cases h with ⟨_, _, rfl, rfl⟩ |
+      ⟨_, _, _, _, _, rfl, rfl⟩ | ⟨_, _, _, _, _, _, _, rfl, rfl⟩ |
+      ⟨_, _, _, _, _, _, _, rfl, rfl, _⟩ | ⟨_, _, _, rfl, rfl, _, _⟩
+    all_goals exact hb.retarget _ _ _ h
+
 /-- Adding Q transfers does not change the semantics of any instruction covered by `ispec`. -/
 theorem withQMem_refines_base {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
     (hb : Refines F base) : Refines F (withQMem F Rd ctx base) := by

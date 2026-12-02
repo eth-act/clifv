@@ -54,4 +54,31 @@ theorem nativeQSem_refines {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem
   obtain ⟨hl, hs⟩ := withQMem_refines F Rd ctx (withQSelect base)
   exact ⟨withQMem_refines_base (withQSelect_refines hb), hl, hs, withQSelect_refines_q F base⟩
 
+/-- Alias resolution and preparation can use the existing driver contract
+after adding Q select. The internal diamond does not target VCode labels. -/
+theorem withQSelect_driver {base : Sem} (hb : Driver.DriverSem base) :
+    Driver.DriverSem (withQSelect base) := by
+  refine ⟨⟨hb.jump, ?_, ?_⟩, hb.args⟩
+  · intro g gn hg i
+    cases i
+    all_goals try exact hb.rename g gn hg _
+    case vecCSel =>
+      funext us w
+      cases us with
+      | nil => rfl
+      | cons a tail =>
+        cases tail with
+        | nil => rfl
+        | cons b rest => cases rest <;> rfl
+  · intro i ls i' h
+    rcases setTargets_cases h with ⟨_, _, rfl, rfl⟩ |
+      ⟨_, _, _, _, _, rfl, rfl⟩ | ⟨_, _, _, _, _, _, _, rfl, rfl⟩ |
+      ⟨_, _, _, _, _, _, _, rfl, rfl, _⟩ | ⟨_, _, _, rfl, rfl, _, _⟩
+    all_goals exact hb.retarget _ _ _ h
+
+/-- The common native model satisfies the typed driver's structural laws. -/
+theorem nativeQSem_driver {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (hb : Driver.DriverSem base) : Driver.DriverSem (nativeQSem F Rd ctx base) :=
+  withQMem_driver (withQSelect_driver hb)
+
 end E2E
