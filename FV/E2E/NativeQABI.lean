@@ -280,6 +280,29 @@ theorem qStackArg_emitted_suffix_keeps (ctx : FnCtx) (env : Env)
     obtain ⟨dst, d, hd, ha, hf, hm, he⟩ := hstep
     exact .step ⟨dst, d, nativeArgStores_q_slot hm, hd, ha, hf, he⟩ ih
 
+/-- The generated 16-byte outgoing row consumes a whole virtual SIMD value,
+does not define a register, and passes the updated world to the rest of the
+call fragment. -/
+theorem seqRun_nativeQArgStore_cons {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    (off x : Nat) (ρ : Nat → CV) (w : Arm.ArmState) (rest : List MInst)
+    (hav : Avoids F 16 (spOf w + BitVec.ofNat 64 off)) :
+    ∃ w', SameWorld F w' (Arm.write_mem_bytes 16 (spOf w + BitVec.ofNat 64 off) (ρ x) w) ∧
+      seqRun (withQMem F Rd ctx base)
+        (nativeArgStores [((.stack off, .vreg x .float), 16)] ++ rest) ρ w =
+      (seqRun (withQMem F Rd ctx base) rest ρ w').map SeqEnd.succ := by
+  let i := MInst.store .fpuStore128 (.vreg x .float) (.spOffset off) trustedFlags
+  have ha : amodeAddr ctx.slotBase (.spOffset (off : Int)) 16 [] w =
+      some (spOf w + BitVec.ofNat 64 off) := by simp [amodeAddr]
+  obtain ⟨w', hs, hw⟩ := withQMem_store F Rd ctx base x (.spOffset off)
+    trustedFlags (ρ x) [] w _ ha hav
+  have hop : i.operands = .ok #[(⟨x, .float, .use, .early, .reg⟩ : Operand)] := rfl
+  have huse : vuses #[(⟨x, .float, .use, .early, .reg⟩ : Operand)] ρ = [ρ x] := rfl
+  refine ⟨w', hw, ?_⟩
+  change seqRun (withQMem F Rd ctx base) (i :: rest) ρ w = _
+  change withQMem F Rd ctx base i [ρ x] w = some ([], w', .next) at hs
+  simp only [seqRun, hop, huse, hs]
+  simp [Operand.isDef, vdefUpd, writeV]
+
 /-- Compose the outgoing store with the callee's actual incoming Q load across a
 call transfer that writes PC and LR. No preservation of SIMD registers is assumed. -/
 theorem qStackArg_call {v : Clif.Val} {off src dst K : Nat} (hb : v.ty.bytes = 16)
