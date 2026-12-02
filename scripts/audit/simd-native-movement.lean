@@ -181,3 +181,6 @@ import FV.E2E.NativeQMemMachine
 #print axioms Backend.Proof.mload_reads_all
 #print axioms Backend.Proof.qLoad_reads
 #print axioms Backend.Proof.withQMem_load_linesReads
+#print axioms Backend.Proof.memReads_qStore
+#print axioms Backend.Proof.mstore_q_reads
+#print axioms Backend.Proof.withQMem_store_linesReads

@@ -103,4 +103,23 @@ theorem withQMem_load_linesReads {ctx : FnCtx} {F Rd : BitVec 64 → Prop} {base
     · exact qLoad_reads hops hok hasg hw ha (fun k hk => ⟨hg.2 k hk, hg.1 k hk⟩) hl env
     · simp [E2E.withQMem, ha, hg] at hs
 
+set_option maxHeartbeats 4000000 in
+/-- Every emitted line of a successful guarded Q store is read-free. -/
+theorem withQMem_store_linesReads {ctx : FnCtx} {F Rd P : BitVec 64 → Prop} {base : Sem}
+    {d : Nat} {am : AMode} {fl : Clif.MemFlags} {ops : Array Operand} {regs : Array Reg}
+    {i' : MInst} {s w : Arm.ArmState} {r : List CV × Arm.ArmState × Ctl}
+    {ps ps' : PState} {ls : List Line}
+    (hasg : (MInst.store .fpuStore128 (.vreg d .float) am fl).assign regs = .ok i')
+    (hs : E2E.withQMem F Rd ctx base (.store .fpuStore128 (.vreg d .float) am fl)
+      (useVals ops regs s) w = some r)
+    (hl : i'.lines ctx ps = .ok (ls, ps')) (env : Env) : LinesReads env ls s P := by
+  cases hu : useVals ops regs s with
+  | nil => simp [E2E.withQMem, hu] at hs
+  | cons v us =>
+    cases ha : amodeAddr ctx.slotBase am 16 us w with
+    | none => simp [E2E.withQMem, hu, ha] at hs
+    | some a =>
+      have hm := qMemAddr_of_amodeAddr ha
+      cases hm <;> assign_inv hasg <;> exact mstore_q_reads hl env s
+
 end Backend.Proof
