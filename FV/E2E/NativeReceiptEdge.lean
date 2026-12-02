@@ -923,6 +923,44 @@ theorem nativeEdge_dfg {ctx : Ctx} {fr fr' : Clif.Frame} {call : Clif.BlockCall}
       exact (congrArg CTy.ofClif hvty).trans (Option.some.inj hc).symm
     · exact hdfg.2 x ty v hty ((Driver.setMany_other hset hx).symm.trans hv)
 
+/-- Parallel edge copies preserve the registers live at the destination,
+including parameters freshly bound by the original CLIF edge. -/
+theorem nativeEdge_projectHeld {fr fr' : Clif.Frame} {call : Clif.BlockCall}
+    {t : Clif.Block} {gn : Nat → Nat} {ρ : Nat → CV} {A B : List Clif.ValueId}
+    (he : Clif.enterBlock fr call = .ok fr') (ht : fr.func.block? call.block = some t)
+    (hnd : (t.params.map Prod.fst).Nodup)
+    (hparam : ∀ p ∈ t.params.map Prod.fst, gn p = p)
+    (hargs : ∀ x ∈ call.args, x ∈ A)
+    (hkeep : ∀ x ∈ B, x ∉ t.params.map Prod.fst → x ∈ A ∧ gn x ∉ t.params.map Prod.fst)
+    (hh : ValsHeld (Driver.restrict fr A) (ρ ∘ gn)) :
+    ValsHeld (Driver.restrict fr' B) ((parCopyEnv ρ (t.params.map Prod.fst) (call.args.map gn)) ∘ gn) := by
+  obtain ⟨target, args, regs, hb, ha, _, hset, rfl⟩ := Driver.enterBlock_spec he
+  rw [ht] at hb
+  cases hb
+  have ⟨hlen, hget⟩ := Driver.getMany_spec ha
+  intro x v hx
+  have hxB : x ∈ B := Driver.restrict_regs_isSome (by rw [hx]; rfl)
+  rw [Driver.restrict_regs_of_mem hxB] at hx
+  change regs x = some v at hx
+  change VHolds v (parCopyEnv ρ (t.params.map Prod.fst) (call.args.map gn) (gn x))
+  by_cases hm : x ∈ t.params.map Prod.fst
+  · obtain ⟨m, v', hp, hv, hreg⟩ := Driver.setMany_mem hset hnd x hm
+    rw [hreg] at hx
+    cases hx
+    have hl : (t.params.map Prod.fst).length = call.args.length := by
+      simpa only [List.length_map] using (Driver.setMany_length hset).trans hlen.symm
+    have hi : m < call.args.length := hl ▸ (getElem?_eq_some_iff.mp hp).1
+    have harg : call.args[m]? = some call.args[m] := by simp
+    obtain ⟨w, hw, hvw⟩ := hget m _ harg
+    rw [hv] at hvw
+    cases hvw
+    rw [hparam x hm, Driver.parCopyEnv_param hnd (by simpa using hl) m hp
+      (by simp [List.getElem?_map, harg] : (call.args.map gn)[m]? = some (gn call.args[m]))]
+    exact hh _ _ ((Driver.restrict_regs_of_mem (hargs _ (List.mem_iff_getElem?.mpr ⟨m, harg⟩))).trans hw)
+  · obtain ⟨hxA, hsafe⟩ := hkeep x hxB hm
+    rw [Driver.parCopyEnv_other hsafe]
+    exact hh x v ((Driver.restrict_regs_of_mem hxA).trans ((Driver.setMany_other hset hm).symm.trans hx))
+
 /-- Simulate a successful source transfer using the static terminator receipt.
 The destination and the conditional operand come from the source step, not
 from an externally supplied machine trace. -/
