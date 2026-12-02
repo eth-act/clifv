@@ -15,7 +15,7 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
     (hT : R.vc.hasTryCall = true →
       CalleeTryOkGP P R.F R.K R.G R.s0 (CallAt R.fa R.base) R.X R.H R.vc.TrySite R.gv)
     (hTls : R.vc.hasTls = true → TlsOk R.F R.K R.X R.H)
-    (hcov : FormsCoveredNativeQ R.ctx R.vc)
+    (hcov : formsCoveredNativeQB R.ctx R.vc = true)
     {ra : BitVec 64} (hent : AbiCall R.fb R.base ra R.s0) {w₀ : Arm.ArmState}
     (hbe : BodyEntryW R.F R.vc.EntryArg R.af R.s0 w₀)
     {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
@@ -26,11 +26,7 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
     (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk R.F R.ctx.slotBase syms f MR)
     (hready : nativeBodyReadyB body = true) (hdefs : nativeBodyDefsB body = true)
     (hp : Driver.prepCheck body.vcode R.vc = true) (ha : AllocChecked R.vc R.rf)
-    (hops : ∀ file c, Star (MStep R.vc (nativeQSem R.F (fun a => ¬ Y a) R.ctx R.sem) ckeep R.rf)
-      (MConf.init R.rf file w₀) c →
-      ∀ b k a its m w vb i, c = .run ⟨b, .op k a :: its, m, w⟩ →
-        R.vc.blocks[b]? = some vb → vb.insts[k]? = some i →
-        (∀ ctl, havocFrom i ctl = none) ∧ i.clobbers = [])
+    (hexact : nativeExactOpsB R.vc = true)
     {name : String} {args vals : List Clif.Val} {cm cm' resultMem : Clif.Mem}
     {fr : Clif.Frame} {dests : List Nat} {locs : List ArgLoc} {area fuel : Nat} {pins : List (Reg × Reg)}
     (hfun : p.func? name = some f) (henter : Clif.enterFunc f args cm = .ok (fr, cm'))
@@ -72,15 +68,15 @@ theorem NativeCheckedBody.machine_refines_runWith {R : RL} (hR : R.Wf)
     fun _ _ _ => rfl
   obtain ⟨n, b, k, vb, retPins, outs, world, hb, hi, hplen, hpost, ht, hpc, herr, hsp, hfp, hsave, hmem, hprog, hval⟩ :=
     realizes_entry_receipt_returnNativeQ hR (fun _ _ => True) hYF (fun _ => trivial)
-      hC hT hTls hcov hPstep hP hent (Post := post) hbe
+      hC hT hTls ((formsCoveredNativeQB_iff _ _).mp hcov) hPstep hP hent (Post := post) hbe
       (fun file => by
         obtain ⟨outs, m', world, shadow, final, hrun, _, hmem, hfree, hlen, hout⟩ :=
           body.allocated_refines_runWith hbase hdsem hMR hM hFP hctx hMRo hready hdefs hr hp ha
             hfun henter hcheck hfixed hcfg hlayout hnoEntry hread hhidden hsource file w₀ hargs hstack hm
         exact ⟨outs, m', world, hrun, shadow, final, hmem, hfree, hlen, hout⟩)
-      (fun file c hrun b k a its m w vb i he hb hi => by
-        obtain ⟨hno, hcl⟩ := hops file c hrun b k a its m w vb i he hb hi
-        exact ⟨hno, hcl, fun _ => trivial⟩)
+      (fun _ _ _ _ _ _ _ _ _ _ _ _ hb hi =>
+        let hs := nativeExactOpsB_sound hexact hb hi
+        ⟨hs.1, hs.2, fun _ => trivial⟩)
   obtain ⟨shadow, final, hw, hf, hlen, hv⟩ := hpost
   refine ⟨n, b, k, vb, retPins, world, shadow, final, hb, hi, hplen.trans hlen, ht, hpc, herr, hsp, hfp,
     hsave, hmem, hprog, hw, hf, ?_⟩
