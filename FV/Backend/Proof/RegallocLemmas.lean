@@ -264,6 +264,21 @@ theorem uses_eq {V : Type} {ops : Array Operand} {allocs : Array Loc} (hsz : ops
   rw [List.mem_filter] at hp
   exact hU p hp.1 hp.2
 
+/-- The next instruction reads the same full-width values from any two
+concrete clobber outcomes when the checker verifies its operand tokens. -/
+theorem uses_eq_after_clobber {V : Type} {keep : Reg → V → V}
+    {a : AState} {m m₁ m₂ : Loc → V} {ρ : Nat → V} {r₀ : Reg → V} {clob : List Reg}
+    (h : Inv keep a m ρ r₀) (h₁ : Clobbered keep clob m m₁) (h₂ : Clobbered keep clob m m₂)
+    {ops : Array Operand} {allocs : Array Loc} (hsz : ops.size = allocs.size)
+    (hU : ∀ p ∈ (ops.zip allocs).toList, p.1.isUse = true →
+      Sym.vreg p.1.vreg ∈ (clobberAll a clob).get p.2) :
+    ((ops.zip allocs).toList.filter (·.1.isUse)).map (m₁ ·.2) =
+      ((ops.zip allocs).toList.filter (·.1.isUse)).map (m₂ ·.2) := by
+  have hh₁ := Inv_clobberAll h h₁
+  have hh₂ := Inv_clobberAll h h₂
+  exact (uses_eq hsz fun p hp hu => hh₁ p.2 (.vreg p.1.vreg) (hU p hp hu)).trans
+    (uses_eq hsz fun p hp hu => hh₂ p.2 (.vreg p.1.vreg) (hU p hp hu)).symm
+
 theorem defs_early {V : Type} {ops : Array Operand} {allocs : Array Loc} {outs : List V}
     (hlen : outs.length = ((ops.zip allocs).toList.filter (·.1.isDef)).length) :
     ((((ops.zip allocs).toList.filter (·.1.isDef)).zip outs).filter (·.1.1.isEarly)).map (·.1) =
