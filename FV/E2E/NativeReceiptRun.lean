@@ -608,6 +608,54 @@ theorem nativeAtomicCall_tail {env : Clif.Env} {p : Clif.Program} {s : Clif.Stat
   | none => simp [hset] at hrun
   | some regs => exact ⟨regs, rfl, by simp [hs, Clif.continueWith, hset]⟩
 
+/-- In an activation whose calls resolve only through its environment,
+a returning direct-call statement cannot enter another interpreter frame
+or skip its continuation. -/
+theorem nativeAtomicDirectCall_step {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
+    {fn : Clif.FnRef} {args results : List Clif.ValueId} {rest : List Clif.Stmt}
+    {vals : List Clif.Val} {cm : Clif.Mem} {fuel : Nat}
+    (hbody : s.frame.body = { results, inst := .call fn args } :: rest)
+    (hlocal : ∀ ext, s.frame.func.extern? fn = some ext → p.func? ext.name = none)
+    (hrun : Clif.runLoop env p (fuel + 1) s = .returned vals cm) :
+    ∃ t, Clif.step env p s = .next t ∧
+      t.frame.body = rest ∧ t.frame.func = s.frame.func ∧ t.callers = s.callers := by
+  have hs := Clif.step_call env p s rest results fn args hbody
+  rw [Clif.runLoop_succ, hs] at hrun
+  rw [hs]
+  cases href : s.frame.func.extern? fn with
+  | none => simp [Clif.stepCall, Clif.Res.ofOption, href, Bind.bind, Clif.Res.bind,
+      Clif.StepResult.ofRes] at hrun
+  | some ext =>
+    cases hargs : s.frame.getMany args with
+    | stuck msg => simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Bind.bind,
+        Clif.Res.bind, Clif.StepResult.ofRes] at hrun
+    | trap c => simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Bind.bind,
+        Clif.Res.bind, Clif.StepResult.ofRes] at hrun
+    | ok inputs =>
+      by_cases hty : inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params
+      · cases henv : env.extern ext.name with
+        | none => simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Clif.checkTys,
+            Clif.Res.check, Clif.Res.bind, Bind.bind, Pure.pure, hty, hlocal ext href,
+            henv, Clif.StepResult.ofRes] at hrun
+        | some fext =>
+          have hlocal' := hlocal ext href
+          simp only [Clif.stepCall, Clif.Res.ofOption, href, hargs, Clif.checkTys,
+            Clif.Res.check, Clif.Res.bind, Bind.bind, Pure.pure, hty, beq_self_eq_true, ite_true,
+            Clif.StepResult.ofRes, hlocal', henv] at hrun ⊢
+          cases hout : fext inputs s.mem with
+          | outOfFuel => simp [hout] at hrun
+          | trapped c => simp [hout] at hrun
+          | stuck msg => simp [hout] at hrun
+          | returned outputs mem =>
+            by_cases hresult : outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns
+            · simp only [hout, hresult, beq_self_eq_true, ite_true, Clif.continueWith] at hrun ⊢
+              cases hset : s.frame.regs.setMany results outputs with
+              | none => simp [hset] at hrun
+              | some regs => exact ⟨_, rfl, rfl, rfl, rfl⟩
+            · simp [hout, hresult] at hrun
+      · simp [Clif.stepCall, Clif.Res.ofOption, href, hargs, Clif.checkTys, hty,
+          Clif.Res.check, Clif.Res.bind, Bind.bind, Clif.StepResult.ofRes] at hrun
+
 /-- Every original statement in a checked block takes the interpreter's
 non-call path. This is obtained from the actual indexed receipt. -/
 theorem NativeCheckedBody.block_noncall {f : Clif.Function} (body : NativeCheckedBody f)
