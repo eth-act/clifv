@@ -165,9 +165,9 @@ theorem nativeDirectCallReceipt_lowerInstOk {F Rd : BitVec 64 → Prop}
           (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
             Arm.read_mem_bytes e.2.2 (spOf mid + BitVec.ofNat 64 e.1) mid =
               (ρ e.2.1).setWidth (e.2.2 * 8)) →
-          ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym ext.name, argPairsC L, callDefsC D⟩)
+          ∃ outs t, nativeQSem F Rd ctx base (.call ⟨.sym ext.name, argPairsC L, callDefsC D⟩)
             (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR fr.slots cm' t) :
-    LowerInstOkR Rd (withQMem F Rd ctx base) MR env p lctx (.call fn args) results
+    LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p lctx (.call fn args) results
       r.before r.results r.after r.after.emitted.toList := by
   obtain ⟨e, ls, a, bs, rs, pins, he', hl', hb', hrs, hp, hlen, hres, hfresh, _, hem, _⟩ :=
     nativeDirectCallReceiptB_sound hcheck
@@ -186,8 +186,10 @@ theorem nativeDirectCallReceipt_lowerInstOk {F Rd : BitVec 64 → Prop}
   have hbs' := Except.ok.inj (hbs.symm.trans hb)
   subst ls a bs
   rw [hres, hem, List.toList_toArray]
-  exact nativeDirectCall_lowerInstOk hM hFP hMR hOut (valClassOf lctx) locs args bytes hlen.symm
-    hslots letcls (retRegsC_pins hp).1 (by simpa using hfresh) (by simpa only [List.length_map] using hcall pins hp)
+  exact nativeDirectCall_lowerInstOk (base := withQSelect base) hM hFP hMR hOut
+    (valClassOf lctx) locs args bytes hlen.symm
+    hslots letcls (retRegsC_pins hp).1 (by simpa using hfresh)
+    (by simpa only [List.length_map, nativeQSem] using hcall pins hp)
 
 /-- Check that all returns in the prepared code use the same ABI pins.
 Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
