@@ -581,6 +581,25 @@ theorem nativeCanon_argsIn {L : LinkSys} {sig : Clif.Signature} {args : List Cli
       exact hval
     · exact hval
 
+/-- A successful atomic call to a linked symbol comes from the original
+program running that callee, not from an arbitrary external result. -/
+theorem nativeLinkedDirect_source_return {P : Clif.Program} {base : Clif.Env} {M : Nat}
+    {fr : Clif.Frame} {mem resultMem : Clif.Mem} {fn : Clif.FnRef}
+    {args : List Clif.ValueId} {vals : List Clif.Val} {ext : Clif.ExtFunc} {g : Clif.Function}
+    (href : fr.func.extern? fn = some ext) (hg : P.func? ext.name = some g)
+    (hout : instOutcome (Clif.linkEnvN P base M) P.bare fr mem (.call fn args) =
+      .ok (vals, resultMem)) :
+    ∃ inputs, fr.getMany args = .ok inputs ∧
+      inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
+      Clif.runWith base P ext.name inputs mem M = .returned vals resultMem ∧
+      vals.map (·.ty) = Clif.AbiParam.tys ext.sig.returns := by
+  obtain ⟨ext', inputs, callee, he, hargs, hty, henv, hret, houtTy⟩ := instOutcome_call_ok hout
+  rw [href] at he
+  cases he
+  rw [Clif.linkEnvN_some hg] at henv
+  cases henv
+  exact ⟨inputs, hargs, hty, hret, houtTy⟩
+
 /-- Interpret direct program calls with the existing linked machine runner
 but with the mixed GPR/SIMD signature layout. The activation's call premises
 are supplied by `ready`; this does not discharge them. -/
