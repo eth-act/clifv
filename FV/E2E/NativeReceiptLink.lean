@@ -53,6 +53,61 @@ theorem nativeDirectCallReceiptB_sound {ctx : Ctx} {fn : Clif.FnRef}
         nativeMemoryReplayB_sound hreplay⟩
     · cases h
 
+/-- A mixed body checks each original statement against its own receipt.
+The call branch checks code shape, not the linked callee's behavior. -/
+def nativeMixedStatementReadyB {f : Clif.Function} (body : NativeCheckedBody f)
+    (stmt : Clif.Stmt) (r : LowerStmtReceipt) : Bool :=
+  match stmt.inst with
+  | .call fn args =>
+    decide (r.before.emitted = #[]) && decide (stmt.results.Nodup) &&
+      decide (body.state.alias.size ≤ r.before.nextVreg) && nativeDirectCallReceiptB body.ctx fn args r
+  | _ => nativeStatementReadyB body stmt r
+
+def nativeMixedBodyReadyB {f : Clif.Function} (body : NativeCheckedBody f) : Bool :=
+  body.state.receipts.all fun r =>
+    ((body.ctx.insts[r.inst]?).bind (fun info =>
+      info.clif.map fun inst => nativeMixedStatementReadyB body ⟨info.results, inst⟩ r)).getD false
+
+theorem nativeMixedBodyReadyB_sound {f : Clif.Function} {body : NativeCheckedBody f}
+    (h : nativeMixedBodyReadyB body = true) {i bi : Nat} {stmt : Clif.Stmt} {r : LowerStmtReceipt}
+    (hs : (Driver.nativeSourceStmts f)[i]? = some (bi, stmt))
+    (hr : body.state.receipts[i]? = some r) :
+    nativeMixedStatementReadyB body stmt r = true := by
+  obtain ⟨r', info, _, hr', _, hi, hc, hres, _, _, _⟩ := body.statement hs
+  rw [hr] at hr'
+  cases hr'
+  obtain ⟨hlt, hget⟩ := Array.getElem?_eq_some_iff.mp hr
+  have hcheck := Array.all_eq_true.mp h i hlt
+  rw [hget] at hcheck
+  cases stmt
+  simpa [hi, hc, hres] using hcheck
+
+theorem nativeMixedStatementReadyB_cases {f : Clif.Function} {body : NativeCheckedBody f}
+    {stmt : Clif.Stmt} {r : LowerStmtReceipt} (h : nativeMixedStatementReadyB body stmt r = true) :
+    nativeStatementReadyB body stmt r = true ∨
+      ∃ fn args, stmt.inst = .call fn args ∧ r.before.emitted = #[] ∧ stmt.results.Nodup ∧
+        body.state.alias.size ≤ r.before.nextVreg ∧ nativeDirectCallReceiptB body.ctx fn args r = true := by
+  unfold nativeMixedStatementReadyB at h
+  split at h
+  · rename_i fn args he
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+    exact .inr ⟨fn, args, he, h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+  · exact .inl h
+
+/-- Successful receipt validation gives exactly the statement forms used
+by the atomic source-block interpreter. -/
+theorem NativeCheckedBody.mixed_block_forms {f : Clif.Function} (body : NativeCheckedBody f)
+    {bi : Nat} {b : Clif.Block} (hb : f.blocks[bi]? = some b)
+    (hready : nativeMixedBodyReadyB body = true) :
+    ∀ stmt ∈ b.body, nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args := by
+  intro stmt hm
+  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hm
+  obtain ⟨r, hr, _⟩ := body.statement_at hb (List.getElem?_eq_some_iff.mp hj).1
+  rcases nativeMixedStatementReadyB_cases (nativeMixedBodyReadyB_sound hready (nativeSourceAt hb hj) hr) with
+    hnon | ⟨fn, args, he, _⟩
+  · exact .inl (nativeStatementReadyB_sound hnon).2.2.2.1
+  · exact .inr ⟨fn, args, he⟩
+
 /-- The receipt's fresh typed outputs hold the linked callee's declared
 results after the direct call's definition update. -/
 theorem nativeDirectCallReceipt_results {ctx : Ctx} {fn : Clif.FnRef}
@@ -110,9 +165,9 @@ theorem nativeDirectCallReceipt_lowerInstOk {F Rd : BitVec 64 → Prop}
           (∀ e ∈ stackEnts ((locs.zip args).zip bytes),
             Arm.read_mem_bytes e.2.2 (spOf mid + BitVec.ofNat 64 e.1) mid =
               (ρ e.2.1).setWidth (e.2.2 * 8)) →
-          ∃ outs t, withQMem F Rd ctx base (.call ⟨.sym ext.name, argPairsC L, callDefsC D⟩)
+          ∃ outs t, nativeQSem F Rd ctx base (.call ⟨.sym ext.name, argPairsC L, callDefsC D⟩)
             (L.map (ρ ·.1)) mid = some (outs, t, .next) ∧ AllHold vals outs ∧ MR fr.slots cm' t) :
-    LowerInstOkR Rd (withQMem F Rd ctx base) MR env p lctx (.call fn args) results
+    LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p lctx (.call fn args) results
       r.before r.results r.after r.after.emitted.toList := by
   obtain ⟨e, ls, a, bs, rs, pins, he', hl', hb', hrs, hp, hlen, hres, hfresh, _, hem, _⟩ :=
     nativeDirectCallReceiptB_sound hcheck
@@ -131,8 +186,10 @@ theorem nativeDirectCallReceipt_lowerInstOk {F Rd : BitVec 64 → Prop}
   have hbs' := Except.ok.inj (hbs.symm.trans hb)
   subst ls a bs
   rw [hres, hem, List.toList_toArray]
-  exact nativeDirectCall_lowerInstOk hM hFP hMR hOut (valClassOf lctx) locs args bytes hlen.symm
-    hslots letcls (retRegsC_pins hp).1 (by simpa using hfresh) (by simpa only [List.length_map] using hcall pins hp)
+  exact nativeDirectCall_lowerInstOk (base := withQSelect base) hM hFP hMR hOut
+    (valClassOf lctx) locs args bytes hlen.symm
+    hslots letcls (retRegsC_pins hp).1 (by simpa using hfresh)
+    (by simpa only [List.length_map, nativeQSem] using hcall pins hp)
 
 /-- Check that all returns in the prepared code use the same ABI pins.
 Use `retRegsK`, not `abiRetRegs`: an implicit sret result is in x8. -/
@@ -182,43 +239,101 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     (hio : ¬ Clif.IndFree f → Clif.IndScope P base syms)
     (hN : N ≤ M + 1) (hI : Clif.LInv P s) (hIf : Clif.LInv (P.only f) s)
     (hsy : ¬ Clif.IndFree f → s.mem.symbols = syms)
-    (hforms : ∀ stmt ∈ s.frame.body,
-      nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args)
+    {bi : Nat} {b : Clif.Block} {body : NativeCheckedBody f}
+    (hb : f.blocks[bi]? = some b) (hbody : s.frame.body = b.body)
+    (hready : nativeMixedBodyReadyB body = true)
     (hrun : Clif.runLoop base P N s = .returned vals cm) :
     let env := Clif.linkEnvN P base M
     ∃ (trace : Nat → Clif.State) (remaining : Nat), trace 0 = s ∧
       (∀ j < s.frame.body.length, Clif.step env P.bare (trace j) = .next (trace (j + 1))) ∧
       (∀ j ≤ s.frame.body.length, (trace j).frame.body = s.frame.body.drop j ∧
-        Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm) ∧
-      (∀ j results fn args, s.frame.body[j]? = some { results, inst := .call fn args } →
-        ∃ ext fext inputs outputs,
-          (trace j).frame.func.extern? fn = some ext ∧
-          (trace j).frame.getMany args = .ok inputs ∧
-          inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
-          env.extern ext.name = some fext ∧
-          fext inputs (trace j).mem = .returned outputs (trace (j + 1)).mem ∧
-          outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
-          (trace j).frame.regs.setMany results outputs = some (trace (j + 1)).frame.regs) ∧
-      Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm := by
+        Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm ∧
+        (trace j).frame.func = s.frame.func ∧ (trace j).frame.slots = s.frame.slots ∧
+        (trace j).frame.term = s.frame.term ∧ (trace j).callers = s.callers) ∧
+      Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm ∧
+      (∀ {Rd : BitVec 64 → Prop}, s.frame.func = body.ctx.func →
+        (∀ j < b.body.length, InitIn Rd (trace j).mem) →
+        ∀ {F : BitVec 64 → Prop} {ctx : FnCtx} {sem : Sem} {MR : MemRelT}
+          {entry : Nat} {vb : VBlock} {A : Nat → List Clif.ValueId},
+            Refines F sem → Driver.DriverSem sem → MRStable F MR →
+            nativeQCtxCheck f body.ctx = true → MemRelOk F ctx.slotBase syms f MR →
+            nativeBodyDefsB body = true →
+            body.vcode.blocks[bi]? = some vb →
+            nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true →
+            (∀ j fn args results r', j < b.body.length →
+              (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, { results, inst := .call fn args }) →
+              body.state.receipts[nativeBlockStart f bi + j]? = some r' →
+              nativeDirectCallReceiptB body.ctx fn args r' = true → r'.before.emitted = #[] →
+              LowerInstOkR Rd (nativeQSem F Rd ctx sem) MR env P.bare body.ctx (.call fn args) results
+                r'.before r'.results r'.after r'.after.emitted.toList) →
+            (∀ j < b.body.length, ∀ stmt,
+              (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+              (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧
+              (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results) ∧ (∀ x ∈ stmt.results, x ∉ A j)) →
+            (∀ j ≤ b.body.length, ∀ x ∈ A j, ∀ d info cl,
+              body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+              pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A j) →
+            (∀ j < b.body.length, ∀ r', body.state.receipts[nativeBlockStart f bi + j]? = some r' →
+              ∀ x ∈ A j, ¬ (r'.before.nextVreg ≤ nativeResolvedNum body.state.alias
+                (body.state.alias.size + 1) x ∧ nativeResolvedNum body.state.alias
+                (body.state.alias.size + 1) x < r'.after.nextVreg)) →
+            ∀ (ρ : Nat → CV) (w : Arm.ArmState),
+              let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+              let n := b.body.length
+              ValsHeld (Driver.restrict s.frame (A 0)) (ρ ∘ gn) →
+              MR s.frame.slots s.mem w → DFGCons body.ctx (Driver.restrict s.frame (A 0)) →
+              ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd ctx sem)) (.run ⟨bi, entry, ρ, w⟩)
+                (.run ⟨bi, vb.insts.size - 1, ρ', w'⟩) ∧
+                ValsHeld (Driver.restrict (trace n).frame (A n)) (ρ' ∘ gn) ∧
+                MR (trace n).frame.slots (trace n).mem w' ∧
+                DFGCons body.ctx (Driver.restrict (trace n).frame (A n))) := by
   obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
     (fun msg => by rw [hrun]; intro hc; cases hc)
     (by rw [hrun]; intro hc; cases hc)
+  have hforms : ∀ stmt ∈ s.frame.body,
+      nativeNonCallB stmt.inst = true ∨ ∃ fn args, stmt.inst = .call fn args := by
+    rw [hbody]
+    exact body.mixed_block_forms hb hready
   obtain ⟨trace, remaining, hstart, _, hsteps, hpoints, hrest⟩ :=
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
-  refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest⟩
-  intro j results fn args hj
-  obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hj
-  obtain ⟨hbody, hrun'⟩ := hpoints j (Nat.le_of_lt hlt)
-  rw [List.drop_eq_getElem_cons hlt, hget] at hbody
-  rw [show s.frame.body.length - j + remaining =
-    (s.frame.body.length - (j + 1) + remaining) + 1 by omega] at hrun'
-  obtain ⟨ext, fext, inputs, outputs, mem, regs, href, hargs, hin, henv, hout, hty, hregs, hnext⟩ :=
-    nativeAtomicDirectCall_result hbody (fun ext _ => Clif.Program.bare_func? _ ext.name) hrun'
-  have he := Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext)
-  refine ⟨ext, fext, inputs, outputs, href, hargs, hin, henv, ?_, hty, ?_⟩
-  · rw [he]; exact hout
-  · rw [he]; exact hregs
+  refine ⟨trace, remaining, hstart, hsteps, hpoints, hrest, ?_⟩
+  · intro Rd hfunc hread
+    have hlen : s.frame.body.length = b.body.length := congrArg List.length hbody
+    obtain ⟨r, hr, _, htrace⟩ := body.trace_of_suffixes hb
+      (s := trace) (env := Clif.linkEnvN P base M) (p := P.bare)
+      (fun j hj => by simpa only [hbody] using (hpoints j (by omega)).1)
+      (fun j hj => hsteps j (by omega))
+      (fun j hj => (hpoints j (by omega)).2.2.1.trans hfunc) hread
+    intro F ctx sem MR entry vb A hbase hdsem hMR hctx hMRo hdefs hv hlayout hlower hflow hclosed
+      hno ρ w gn n hheld hm hd
+    rw [← hstart] at hheld hm hd
+    refine body.projected_mixed_prefix hbase hdsem hMR hctx hMRo hdefs hb hv hlayout hr htrace
+      hflow hclosed ?_ ρ w (fun j hj => hno j hj (r j) (hr j hj)) hheld hm hd
+    intro j hj
+    have hjb := List.getElem?_eq_getElem hj
+    have hs := nativeSourceAt hb hjb
+    rcases nativeMixedStatementReadyB_cases (nativeMixedBodyReadyB_sound hready hs (hr j hj)) with
+      hnon | ⟨fn, args, he, hempty, hnd, hlo, hcheck⟩
+    · exact .inl fun stmt hs' => (Prod.mk.inj (Option.some.inj (hs.symm.trans hs'))).2 ▸ hnon
+    · let results := b.body[j].results
+      have hstmt : b.body[j] = { results, inst := .call fn args } := by
+        rcases h : b.body[j] with ⟨rs, inst⟩
+        simp only [h] at he
+        change (⟨rs, inst⟩ : Clif.Stmt) = ⟨(b.body[j]).results, .call fn args⟩
+        rw [h, he]
+      rw [hstmt] at hs
+      have hlt : j < s.frame.body.length := by omega
+      obtain ⟨hpre, hrun', _⟩ := hpoints j (Nat.le_of_lt hlt)
+      rw [hbody, List.drop_eq_getElem_cons hj, hstmt] at hpre
+      rw [show s.frame.body.length - j + remaining =
+        (s.frame.body.length - (j + 1) + remaining) + 1 by omega] at hrun'
+      obtain ⟨ext, callee, inputs, outputs, mem, regs, href, hargs, hin, henv, hout, hty, hregs, hnext⟩ :=
+        nativeAtomicDirectCall_result hpre (fun ext _ => Clif.Program.bare_func? _ ext.name) hrun'
+      exact .inr ⟨fn, args, results, _, ext, inputs, outputs, mem, callee, regs, hs, hpre,
+        href, hargs, hin, Clif.Program.bare_func? _ _, henv, hout, hty, hregs,
+        Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext),
+        hnd, hlo, hlower j fn args results (r j) hj hs (hr j hj) hcheck hempty⟩
 
 /-- Read native callee results at the physical return pins in order. The
 caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/

@@ -667,6 +667,34 @@ theorem NativeCheckedBody.statement_at {f : Clif.Function} (body : NativeChecked
     (nativeSourceAt hb (List.getElem?_eq_getElem hj))
   exact ⟨r, hr, hblock⟩
 
+/-- Attach original interpreter steps to their indexed receipts, without
+assuming that calls preserve the allocation footprint. -/
+theorem NativeCheckedBody.trace_of_suffixes {f : Clif.Function} (body : NativeCheckedBody f)
+    {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
+    {bi : Nat} {b : Clif.Block} {s : Nat → Clif.State}
+    (hb : f.blocks[bi]? = some b)
+    (hsuffix : ∀ j < b.body.length, (s j).frame.body = b.body.drop j)
+    (hstep : ∀ j < b.body.length, Clif.step env p (s j) = .next (s (j + 1)))
+    (hfunc : ∀ j < b.body.length, (s j).frame.func = body.ctx.func)
+    (hread : ∀ j < b.body.length, InitIn Rd (s j).mem) :
+    ∃ r : Nat → LowerStmtReceipt,
+      (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
+      (∀ j < b.body.length, (r j).block = bi) ∧
+      (∀ j < b.body.length,
+        NativeTraceStep body Rd env p (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1))) := by
+  classical
+  let r := fun j => if hj : j < b.body.length then
+    Classical.choose (body.statement_at hb hj) else ⟨0, 0, 0, body.state.st, body.state.st, [], []⟩
+  have hreceipt : ∀ j < b.body.length,
+      body.state.receipts[nativeBlockStart f bi + j]? = some (r j) ∧ (r j).block = bi := by
+    intro j hj
+    simpa only [r, dif_pos hj] using Classical.choose_spec (body.statement_at hb hj)
+  refine ⟨r, fun j hj => (hreceipt j hj).1, fun j hj => (hreceipt j hj).2, ?_⟩
+  intro j hj
+  refine ⟨⟨b.body[j], b.body.drop (j + 1), nativeSourceAt hb (List.getElem?_eq_getElem hj), ?_⟩,
+    hstep j hj, hfunc j hj, hread j hj⟩
+  rw [hsuffix j hj, List.drop_eq_getElem_cons hj]
+
 /-- A readable allocation footprint remains sufficient after stores
 initialize previously uninitialized bytes. -/
 theorem native_initIn_of_allocs {Rd : BitVec 64 → Prop} {cm cm' : Clif.Mem}
@@ -684,16 +712,19 @@ def nativeResultTypesB (ctx : Ctx) (r : LowerStmtReceipt) : Bool :=
 theorem NativeSourceStep.frameTyped {f : Clif.Function} {body : NativeCheckedBody f}
     {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
     {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
-    (h : NativeSourceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (h : NativeSourceStep body Rd env p i bi r s t)
+    (hready : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      nativeStatementReadyB body stmt r = true)
     (hr : body.state.receipts[i]? = some r) (hctx : nativeQCtxCheck f body.ctx = true)
     (hc : nativeResultTypesB body.ctx r = true) :
     FrameTyped body.ctx t.frame := by
-  obtain ⟨stmt, _, vals, regs, _, hs, _, hset, hnext, _, heval⟩ := h.transition hready hr
+  obtain ⟨stmt, _, vals, regs, _, hs, _, hset, hnext, _, heval⟩ :=
+    h.toNativeTraceStep.transition_of_noncall fun s hs => (nativeStatementReadyB_sound (hready s hs)).2.2.2.1
   obtain ⟨r', info, _, hrow, _, hi, hinst, hresults, _, _, _⟩ := body.statement hs
   rw [hr] at hrow
   cases hrow
   obtain ⟨_, _, _, _, hnd, _, _⟩ :=
-    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+    nativeStatementReadyB_sound (hready stmt hs)
   obtain ⟨tys, htys, hmeta, _⟩ := (nativeQCtxCheck_sound hctx).resTys _ _ _ hi hinst
   have hty := Driver.evalInst_types heval htys
   simp only [nativeResultTypesB, hi, Option.any] at hc
@@ -749,20 +780,23 @@ without overwriting operands of inherited pure definitions. -/
 theorem NativeSourceStep.dfg_next {f : Clif.Function} {body : NativeCheckedBody f}
     {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
     {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State}
-    (h : NativeSourceStep body Rd env p i bi r s t) (hready : nativeBodyReadyB body = true)
+    (h : NativeSourceStep body Rd env p i bi r s t)
+    (hready : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      nativeStatementReadyB body stmt r = true)
     (hr : body.state.receipts[i]? = some r) (hctx : nativeQCtxCheck f body.ctx = true)
     (hresult : nativeResultTypesB body.ctx r = true)
     (hssa : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
       NativeDFGStep body.ctx r s.frame stmt) :
     DFGCons body.ctx t.frame := by
   refine ⟨?_, h.frameTyped hready hr hctx hresult⟩
-  obtain ⟨stmt, rest, vals, regs, _, hs, _, hset, hnext, _, heval⟩ := h.transition hready hr
+  obtain ⟨stmt, rest, vals, regs, _, hs, _, hset, hnext, _, heval⟩ :=
+    h.toNativeTraceStep.transition_of_noncall fun s hs => (nativeStatementReadyB_sound (hready s hs)).2.2.2.1
   obtain ⟨howner, hself, hstable⟩ := hssa stmt hs
   obtain ⟨r', info, _, hrow, _, hi, hinst, hresults, _, _, _⟩ := body.statement hs
   rw [hr] at hrow
   cases hrow
   obtain ⟨_, _, _, _, hnd, _, _⟩ :=
-    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+    nativeStatementReadyB_sound (hready stmt hs)
   intro x d old cl v hd hdi hcl hp hv
   rw [hnext] at hv ⊢
   change regs x = some v at hv
@@ -973,7 +1007,9 @@ theorem NativeTraceStep.projectDFG {f : Clif.Function} {body : NativeCheckedBody
     {Rd : BitVec 64 → Prop} {env : Clif.Env} {p : Clif.Program}
     {i bi : Nat} {r : LowerStmtReceipt} {s t : Clif.State} {A B : List Clif.ValueId}
     (h : NativeTraceStep body Rd env p i bi r s t)
-    (hready : nativeBodyReadyB body = true) (hctx : nativeQCtxCheck f body.ctx = true)
+    (hready : ∀ stmt, (Driver.nativeSourceStmts f)[i]? = some (bi, stmt) →
+      nativeStatementReadyB body stmt r = true)
+    (hctx : nativeQCtxCheck f body.ctx = true)
     (hdefs : nativeBodyDefsB body = true) (hr : body.state.receipts[i]? = some r)
     (hd : DFGCons body.ctx (Driver.restrict s.frame A))
     (hclosed : ∀ S ∈ [A, B], ∀ x ∈ S, ∀ d info cl,
@@ -983,9 +1019,9 @@ theorem NativeTraceStep.projectDFG {f : Clif.Function} {body : NativeCheckedBody
       (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A) ∧ (∀ x ∈ B, x ∈ A ∨ x ∈ stmt.results) ∧
       (∀ x ∈ stmt.results, x ∉ A)) :
     DFGCons body.ctx (Driver.restrict t.frame B) := by
-  obtain ⟨stmt, rest, vals, full, cm, hs, hb, hset, ht, _, he⟩ := h.transition hready hr
-  obtain ⟨_, _, _, hnc, hnd, _, _⟩ :=
-    nativeStatementReadyB_sound (nativeBodyReadyB_sound hready hs hr)
+  obtain ⟨stmt, rest, vals, full, cm, hs, hb, hset, ht, _, he⟩ :=
+    h.transition_of_noncall fun s hs => (nativeStatementReadyB_sound (hready s hs)).2.2.2.1
+  obtain ⟨_, _, _, hnc, hnd, _, _⟩ := nativeStatementReadyB_sound (hready stmt hs)
   obtain ⟨hargs, hkeep, hfresh⟩ := hflow stmt hs
   obtain ⟨hp, tracked, hset', heq⟩ := nativeEval_project he hset hargs hnd hkeep
   let u : Clif.State := { s with frame := Driver.restrict s.frame A }
@@ -1177,7 +1213,8 @@ theorem NativeCheckedBody.source_trace {f : Clif.Function} (body : NativeChecked
       have hcur : NativeSourceStep body Rd env p (nativeBlockStart f bi + j) bi
           (r j) (s j) (s (j + 1)) := ⟨htrace j hj, ih (by omega)⟩
       obtain ⟨hty, hwrites⟩ := nativeBodyDefsB_sound htypes (hr j hj)
-      exact hcur.dfg_next hready (hr j hj) hctx hty (fun stmt hs =>
+      exact hcur.dfg_next (fun _ hs => nativeBodyReadyB_sound hready hs (hr j hj))
+        (hr j hj) hctx hty (fun stmt hs =>
         ⟨(body.writeOrigin hs (hr j hj) hwrites).1,
           (body.writeOrigin hs (hr j hj) hwrites).2, hssa j hj stmt hs⟩)
   exact ⟨r, hr, fun j hj => ⟨htrace j hj, hd j (by omega)⟩, hd _ (Nat.le_refl _)⟩

@@ -98,6 +98,11 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.nativeBlockLayoutB_sound
 #print axioms E2E.nativeTrace_term
 #print axioms E2E.NativeCheckedBody.statement_at
+#print axioms E2E.NativeCheckedBody.trace_of_suffixes
+#print axioms E2E.nativeMixedBodyReadyB_sound
+#print axioms E2E.nativeMixedStatementReadyB_cases
+#print axioms E2E.NativeCheckedBody.mixed_block_forms
+#print axioms E2E.NativeCheckedBody.projected_mixed_prefix
 #print axioms E2E.NativeCheckedBody.source_trace
 #print axioms E2E.NativeCheckedBody.checked_prefix
 #print axioms E2E.NativeCheckedBody.checked_return
@@ -263,6 +268,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.NativeCheckedBody.stmt_step_of_contract
 #print axioms E2E.NativeCheckedBody.projected_direct_call_step
 #print axioms E2E.NativeCheckedBody.direct_call_dfg_after
+#print axioms E2E.NativeCheckedBody.projected_mixed_sequence
 #print axioms Backend.Proof.nativeArgStores_q_slot
 #print axioms E2E.qStackArg_emitted_suffix_keeps
 #print axioms E2E.seqRun_nativeQArgStore_cons
