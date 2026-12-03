@@ -751,6 +751,26 @@ theorem NativeCheckedBody.projected_direct_call_step {F Rd : BitVec 64 → Prop}
       rw [hregs]
       exact hv
 
+/-- Source and lowering evidence for one returning direct-call continuation. -/
+def NativeMixedCallStep {f : Clif.Function} (body : NativeCheckedBody f)
+    (Rd : BitVec 64 → Prop) (sem : Sem) (MR : MemRelT) (env : Clif.Env) (p : Clif.Program)
+    (i bi : Nat) (r : LowerStmtReceipt) (s t : Clif.State) : Prop :=
+  ∃ (fn : Clif.FnRef) (args results : List Clif.ValueId) (rest : List Clif.Stmt)
+    (ext : Clif.ExtFunc) (inputs outputs : List Clif.Val) (mem : Clif.Mem)
+    (callee : List Clif.Val → Clif.Mem → Clif.Outcome) (full : Clif.Regs),
+    (Driver.nativeSourceStmts f)[i]? = some (bi, { results, inst := .call fn args }) ∧
+    s.frame.body = { results, inst := .call fn args } :: rest ∧
+    s.frame.func.extern? fn = some ext ∧ s.frame.getMany args = .ok inputs ∧
+    inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
+    p.func? ext.name = none ∧ env.extern ext.name = some callee ∧
+    callee inputs s.mem = .returned outputs mem ∧
+    outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
+    s.frame.regs.setMany results outputs = some full ∧
+    t = { s with frame := { s.frame with regs := full, body := rest }, mem } ∧
+    results.Nodup ∧ body.state.alias.size ≤ r.before.nextVreg ∧
+    LowerInstOkR Rd sem MR env p body.ctx (.call fn args) results
+      r.before r.results r.after r.after.emitted.toList
+
 /-- Compose mixed statements at checked offsets, preserving projected DFG,
 value and memory relations at every boundary. -/
 theorem NativeCheckedBody.projected_mixed_sequence {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
@@ -772,21 +792,8 @@ theorem NativeCheckedBody.projected_mixed_sequence {F Rd : BitVec 64 → Prop} {
     (hcases : ∀ j < n,
       (∀ stmt, (Driver.nativeSourceStmts f)[start + j]? = some (bi, stmt) →
         nativeStatementReadyB body stmt (r j) = true) ∨
-      ∃ (fn : Clif.FnRef) (args results : List Clif.ValueId) (rest : List Clif.Stmt)
-        (ext : Clif.ExtFunc) (inputs outputs : List Clif.Val) (mem : Clif.Mem)
-        (callee : List Clif.Val → Clif.Mem → Clif.Outcome) (full : Clif.Regs),
-        (Driver.nativeSourceStmts f)[start + j]? = some (bi, { results, inst := .call fn args }) ∧
-        (s j).frame.body = { results, inst := .call fn args } :: rest ∧
-        (s j).frame.func.extern? fn = some ext ∧ (s j).frame.getMany args = .ok inputs ∧
-        inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
-        p.func? ext.name = none ∧ env.extern ext.name = some callee ∧
-        callee inputs (s j).mem = .returned outputs mem ∧
-        outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
-        (s j).frame.regs.setMany results outputs = some full ∧
-        s (j + 1) = { s j with frame := { (s j).frame with regs := full, body := rest }, mem } ∧
-        results.Nodup ∧ body.state.alias.size ≤ (r j).before.nextVreg ∧
-        LowerInstOkR Rd (nativeQSem F Rd ctx base) MR env p body.ctx (.call fn args) results
-          (r j).before (r j).results (r j).after (r j).after.emitted.toList)
+      NativeMixedCallStep body Rd (nativeQSem F Rd ctx base) MR env p
+        (start + j) bi (r j) (s j) (s (j + 1)))
     (ρ : Nat → CV) (w : Arm.ArmState) :
     let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
     (∀ j < n, ∀ x ∈ A j, ¬ ((r j).before.nextVreg ≤ gn x ∧ gn x < (r j).after.nextVreg)) →
