@@ -831,6 +831,48 @@ theorem NativeCheckedBody.projected_mixed_sequence {F Rd : BitVec 64 → Prop} {
       henv hout hresult hfull hlive hnd hkeep hctx hdefs hfresh hclose
       (htrace j hj).func hdfg (htrace j hj).readable hmem held (hno j hj)
 
+/-- Run the checked mixed statement prefix to the actual terminator offset. -/
+theorem NativeCheckedBody.projected_mixed_prefix {F Rd : BitVec 64 → Prop} {ctx : FnCtx} {base : Sem}
+    {MR : MemRelT} {env : Clif.Env} {p : Clif.Program} {f : Clif.Function}
+    {syms : String → Option Nat} (body : NativeCheckedBody f)
+    (hbase : Refines F base) (hdsem : Driver.DriverSem base) (hMR : MRStable F MR)
+    (hctx : nativeQCtxCheck f body.ctx = true) (hMRo : MemRelOk F ctx.slotBase syms f MR)
+    (hdefs : nativeBodyDefsB body = true)
+    {bi entry : Nat} {b : Clif.Block} {vb : VBlock}
+    {r : Nat → LowerStmtReceipt} {s : Nat → Clif.State} {A : Nat → List Clif.ValueId}
+    (hb : f.blocks[bi]? = some b) (hv : body.vcode.blocks[bi]? = some vb)
+    (hlayout : nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true)
+    (hr : ∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j))
+    (htrace : ∀ j < b.body.length, NativeTraceStep body Rd env p
+      (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1)))
+    (hflow : ∀ j < b.body.length, ∀ stmt,
+      (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+      (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧
+      (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results) ∧ (∀ x ∈ stmt.results, x ∉ A j))
+    (hclosed : ∀ j ≤ b.body.length, ∀ x ∈ A j, ∀ d info cl,
+      body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+      pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A j)
+    (hcases : ∀ j < b.body.length,
+      (∀ stmt, (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+        nativeStatementReadyB body stmt (r j) = true) ∨
+      NativeMixedCallStep body Rd (nativeQSem F Rd ctx base) MR env p
+        (nativeBlockStart f bi + j) bi (r j) (s j) (s (j + 1)))
+    (ρ : Nat → CV) (w : Arm.ArmState) :
+    let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+    let n := b.body.length
+    (∀ j < n, ∀ x ∈ A j, ¬ ((r j).before.nextVreg ≤ gn x ∧ gn x < (r j).after.nextVreg)) →
+    ValsHeld (Driver.restrict (s 0).frame (A 0)) (ρ ∘ gn) →
+    MR (s 0).frame.slots (s 0).mem w → DFGCons body.ctx (Driver.restrict (s 0).frame (A 0)) →
+    ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd ctx base)) (.run ⟨bi, entry, ρ, w⟩)
+      (.run ⟨bi, vb.insts.size - 1, ρ', w'⟩) ∧
+      ValsHeld (Driver.restrict (s n).frame (A n)) (ρ' ∘ gn) ∧ MR (s n).frame.slots (s n).mem w' ∧
+      DFGCons body.ctx (Driver.restrict (s n).frame (A n)) := by
+  intro gn n hno hheld hm hd
+  obtain ⟨hblock, hentry, hstop⟩ := nativeBlockLayoutB_offsets hb hv hlayout hr
+  rw [← hstop]
+  exact body.projected_mixed_sequence hbase hdsem hMR hctx hMRo hdefs hr hblock hentry
+    htrace hflow hclosed hcases ρ w hno hheld hm hd
+
 /-- Recover the source arguments, results and memory of a successful atomic
 direct call, together with the exact caller continuation. -/
 theorem nativeAtomicDirectCall_result {env : Clif.Env} {p : Clif.Program} {s : Clif.State}
