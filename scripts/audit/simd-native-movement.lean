@@ -104,6 +104,7 @@ import FV.E2E.NativeReceiptLink
 #print axioms E2E.NativeCheckedBody.mixed_block_forms
 #print axioms E2E.NativeCheckedBody.projected_mixed_prefix
 #print axioms E2E.nativeLinkedDirect_source_return
+#print axioms E2E.nativeDirectExt_refines_source_return
 #print axioms E2E.NativeCheckedBody.source_trace
 #print axioms E2E.NativeCheckedBody.checked_prefix
 #print axioms E2E.NativeCheckedBody.checked_return

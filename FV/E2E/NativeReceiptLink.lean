@@ -654,6 +654,43 @@ theorem nativeDirectExt_refines_return {F Rd : BitVec 64 → Prop} {ctx : FnCtx}
         (.call ⟨.sym name, us, ds⟩) uses s = some (outs, t, .next) ∧ AllHold vals outs :=
   nativeLinkedReturn_direct_sem hcheck hb hi (nativeDirectExt_call hf hl ht hr he) hlen hout hdefs
 
+/-- Transfer a proved linked activation to the native call semantics using
+the arguments and outcome of the original source callee. -/
+theorem nativeDirectExt_refines_source_return {F Rd : BitVec 64 → Prop} {ctx : FnCtx}
+    {L : LinkSys} {M N : Nat} {base : ExtSem}
+    {ready : Clif.Function → List CV → Arm.ArmState → Prop} {MR : MemRelT}
+    {s : Arm.ArmState} {fr : Clif.Frame} {mem resultMem : Clif.Mem}
+    {fn : Clif.FnRef} {args : List Clif.ValueId} {ext : Clif.ExtFunc} {g : Clif.Function}
+    {uses : List CV} {us ds : List (Reg × Reg)} {vals : List Clif.Val}
+    {locs : List ArgLoc} {area : Nat} {vc : VCode}
+    (href : fr.func.extern? fn = some ext) (hf : L.P.func? ext.name = some g)
+    (hl : sigArgLocsWithQMem true g.sig = .ok (locs, area))
+    (hout : instOutcome (Clif.linkEnvN L.P L.base N) L.P.bare fr mem (.call fn args) =
+      .ok (vals, resultMem))
+    (hcheck : nativeReturnPinsB g.sig vc = true) (hdefs : ds.length = ext.sig.returns.length)
+    (hactivate : ∀ inputs, fr.getMany args = .ok inputs →
+      inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params →
+      Clif.runWith L.base L.P ext.name inputs mem N = .returned vals resultMem →
+      let t := L.pcall M g (nativeCanon L locs uses s)
+      ready g uses s ∧ Arm.r .ERR t = .None ∧ MR fr.slots resultMem t ∧
+      ∃ (b k : Nat) (vb : VBlock) (pins : List (Reg × Reg)) (shadow : List Clif.Val),
+        vc.blocks[b]? = some vb ∧ vb.insts[k]? = some (.rets pins) ∧
+        pins.length = (vals ++ shadow).length ∧
+        ∀ (i : Nat) v, (vals ++ shadow)[i]? = some v →
+          ∃ reg pin, pins[i]? = some (reg, pin) ∧ VHolds v (regVal t pin)) :
+    let t := L.pcall M g (nativeCanon L locs uses s)
+    vals.length = ext.sig.returns.length ∧
+    ∃ outs, nativeQSem F Rd ctx (csem F ctx (nativeDirectExt L M base ready))
+        (.call ⟨.sym ext.name, us, ds⟩) uses s = some (outs, t, .next) ∧
+      AllHold vals outs ∧ MR fr.slots resultMem t := by
+  obtain ⟨ins, hargs, hty, hrun, hret⟩ := nativeLinkedDirect_source_return href hf hout
+  have hlen : vals.length = ext.sig.returns.length := by
+    simpa [Clif.AbiParam.tys] using congrArg List.length hret
+  obtain ⟨hr, he, hm, b, k, vb, pins, shadow, hb, hi, hpinLen, hpin⟩ := hactivate ins hargs hty hrun
+  obtain ⟨outs, hcall, hholds⟩ := nativeDirectExt_refines_return hf hl rfl hr he hcheck hb hi hpinLen hpin
+    (hdefs.trans hlen.symm) (F := F) (Rd := Rd) (ctx := ctx) (base := base) (us := us)
+  exact ⟨hlen, outs, hcall, hholds, hm⟩
+
 /-- Reuse the linked machine's entry projection for a native receipt. The
 supplied binary is the function slice from the caller's image. -/
 def NativeReceiptArtifact.linkArt {f : Clif.Function} {k : Nat} {rf : RFunc}
