@@ -250,23 +250,6 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
         Clif.runLoop env P.bare (s.frame.body.length - j + remaining) (trace j) = .returned vals cm ∧
         (trace j).frame.func = s.frame.func ∧ (trace j).frame.slots = s.frame.slots ∧
         (trace j).frame.term = s.frame.term ∧ (trace j).callers = s.callers) ∧
-      (∀ j results fn args, s.frame.body[j]? = some { results, inst := .call fn args } →
-        ∃ ext fext inputs outputs r,
-          body.state.receipts[nativeBlockStart f bi + j]? = some r ∧
-          r.before.emitted = #[] ∧ results.Nodup ∧ body.state.alias.size ≤ r.before.nextVreg ∧
-          nativeDirectCallReceiptB body.ctx fn args r = true ∧
-          (trace j).frame.func.extern? fn = some ext ∧
-          (trace j).frame.getMany args = .ok inputs ∧
-          inputs.map (·.ty) = Clif.AbiParam.tys ext.sig.params ∧
-          env.extern ext.name = some fext ∧
-          fext inputs (trace j).mem = .returned outputs (trace (j + 1)).mem ∧
-          outputs.map (·.ty) = Clif.AbiParam.tys ext.sig.returns ∧
-          (trace j).frame.regs.setMany results outputs = some (trace (j + 1)).frame.regs ∧
-          trace (j + 1) = { trace j with
-            frame := { (trace j).frame with
-              regs := (trace (j + 1)).frame.regs
-              body := s.frame.body.drop (j + 1) }
-            mem := (trace (j + 1)).mem }) ∧
       Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm ∧
       (∀ {Rd : BitVec 64 → Prop}, s.frame.func = body.ctx.func →
         (∀ j < b.body.length, InitIn Rd (trace j).mem) →
@@ -276,8 +259,10 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
           (∀ j < b.body.length, NativeTraceStep body Rd env P.bare
             (nativeBlockStart f bi + j) bi (r j) (trace j) (trace (j + 1))) ∧
           (∀ (sem : Sem) (MR : MemRelT),
-            (∀ fn args results r', nativeDirectCallReceiptB body.ctx fn args r' = true →
-              r'.before.emitted = #[] →
+            (∀ j fn args results r', j < b.body.length →
+              (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, { results, inst := .call fn args }) →
+              body.state.receipts[nativeBlockStart f bi + j]? = some r' →
+              nativeDirectCallReceiptB body.ctx fn args r' = true → r'.before.emitted = #[] →
               LowerInstOkR Rd sem MR env P.bare body.ctx (.call fn args) results
                 r'.before r'.results r'.after r'.after.emitted.toList) →
             ∀ j < b.body.length,
@@ -295,26 +280,7 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
     exact body.mixed_block_forms hb hready
   obtain ⟨trace, remaining, hstart, _, hsteps, hpoints, hrest⟩ :=
     nativeRunLoop_block_atomicDirect rfl hforms (fun _ => Clif.Program.bare_func? _ _) (hm.trans hrun)
-  refine ⟨trace, remaining, hstart, hsteps, hpoints, ?_, hrest, ?_⟩
-  intro j results fn args hj
-  have hjb : b.body[j]? = some { results, inst := .call fn args } := hbody ▸ hj
-  obtain ⟨r, hr, _⟩ := body.statement_at hb (List.getElem?_eq_some_iff.mp hjb).1
-  have hsource := nativeSourceAt hb hjb
-  have hc := nativeMixedBodyReadyB_sound hready hsource hr
-  simp only [nativeMixedStatementReadyB, Bool.and_eq_true, decide_eq_true_eq] at hc
-  obtain ⟨hlt, hget⟩ := List.getElem?_eq_some_iff.mp hj
-  obtain ⟨hbody, hrun', _⟩ := hpoints j (Nat.le_of_lt hlt)
-  rw [List.drop_eq_getElem_cons hlt, hget] at hbody
-  rw [show s.frame.body.length - j + remaining =
-    (s.frame.body.length - (j + 1) + remaining) + 1 by omega] at hrun'
-  obtain ⟨ext, fext, inputs, outputs, mem, regs, href, hargs, hin, henv, hout, hty, hregs, hnext⟩ :=
-    nativeAtomicDirectCall_result hbody (fun ext _ => Clif.Program.bare_func? _ ext.name) hrun'
-  have he := Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext)
-  refine ⟨ext, fext, inputs, outputs, r, hr, hc.1.1.1, hc.1.1.2, hc.1.2, hc.2,
-    href, hargs, hin, henv, ?_, hty, ?_, ?_⟩
-  · rw [he]; exact hout
-  · rw [he]; exact hregs
-  · rw [he]
+  refine ⟨trace, remaining, hstart, hsteps, hpoints, hrest, ?_⟩
   · intro Rd hfunc hread
     have hlen : s.frame.body.length = b.body.length := congrArg List.length hbody
     obtain ⟨r, hr, hblock, htrace⟩ := body.trace_of_suffixes hb
@@ -346,7 +312,7 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
       exact .inr ⟨fn, args, results, _, ext, inputs, outputs, mem, callee, regs, hs, hpre,
         href, hargs, hin, Clif.Program.bare_func? _ _, henv, hout, hty, hregs,
         Clif.StepResult.next.inj ((hsteps j hlt).symm.trans hnext),
-        hnd, hlo, hlower fn args results (r j) hcheck hempty⟩
+        hnd, hlo, hlower j fn args results (r j) hj hs (hr j hj) hcheck hempty⟩
 
 /-- Read native callee results at the physical return pins in order. The
 caller-visible prefix excludes hidden returns, without narrowing SIMD bits. -/
