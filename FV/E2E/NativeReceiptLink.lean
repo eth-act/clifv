@@ -253,23 +253,40 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
       Clif.runLoop env P.bare remaining (trace s.frame.body.length) = .returned vals cm ∧
       (∀ {Rd : BitVec 64 → Prop}, s.frame.func = body.ctx.func →
         (∀ j < b.body.length, InitIn Rd (trace j).mem) →
-        ∃ r : Nat → LowerStmtReceipt,
-          (∀ j < b.body.length, body.state.receipts[nativeBlockStart f bi + j]? = some (r j)) ∧
-          (∀ j < b.body.length, (r j).block = bi) ∧
-          (∀ j < b.body.length, NativeTraceStep body Rd env P.bare
-            (nativeBlockStart f bi + j) bi (r j) (trace j) (trace (j + 1))) ∧
-          (∀ (sem : Sem) (MR : MemRelT),
+        ∀ {F : BitVec 64 → Prop} {ctx : FnCtx} {sem : Sem} {MR : MemRelT}
+          {entry : Nat} {vb : VBlock} {A : Nat → List Clif.ValueId},
+            Refines F sem → Driver.DriverSem sem → MRStable F MR →
+            nativeQCtxCheck f body.ctx = true → MemRelOk F ctx.slotBase syms f MR →
+            nativeBodyDefsB body = true →
+            body.vcode.blocks[bi]? = some vb →
+            nativeBlockLayoutB body bi (nativeBlockStart f bi) entry = true →
             (∀ j fn args results r', j < b.body.length →
               (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, { results, inst := .call fn args }) →
               body.state.receipts[nativeBlockStart f bi + j]? = some r' →
               nativeDirectCallReceiptB body.ctx fn args r' = true → r'.before.emitted = #[] →
-              LowerInstOkR Rd sem MR env P.bare body.ctx (.call fn args) results
+              LowerInstOkR Rd (nativeQSem F Rd ctx sem) MR env P.bare body.ctx (.call fn args) results
                 r'.before r'.results r'.after r'.after.emitted.toList) →
-            ∀ j < b.body.length,
-              (∀ stmt, (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
-                nativeStatementReadyB body stmt (r j) = true) ∨
-              NativeMixedCallStep body Rd sem MR env P.bare
-                (nativeBlockStart f bi + j) bi (r j) (trace j) (trace (j + 1)))) := by
+            (∀ j < b.body.length, ∀ stmt,
+              (Driver.nativeSourceStmts f)[nativeBlockStart f bi + j]? = some (bi, stmt) →
+              (∀ x ∈ Driver.instArgs stmt.inst, x ∈ A j) ∧
+              (∀ x ∈ A (j + 1), x ∈ A j ∨ x ∈ stmt.results) ∧ (∀ x ∈ stmt.results, x ∉ A j)) →
+            (∀ j ≤ b.body.length, ∀ x ∈ A j, ∀ d info cl,
+              body.ctx.defInst? x = some d → body.ctx.insts[d]? = some info → info.clif = some cl →
+              pureInst cl = true → ∀ y ∈ Driver.instArgs cl, y ∈ A j) →
+            (∀ j < b.body.length, ∀ r', body.state.receipts[nativeBlockStart f bi + j]? = some r' →
+              ∀ x ∈ A j, ¬ (r'.before.nextVreg ≤ nativeResolvedNum body.state.alias
+                (body.state.alias.size + 1) x ∧ nativeResolvedNum body.state.alias
+                (body.state.alias.size + 1) x < r'.after.nextVreg)) →
+            ∀ (ρ : Nat → CV) (w : Arm.ArmState),
+              let gn := nativeResolvedNum body.state.alias (body.state.alias.size + 1)
+              let n := b.body.length
+              ValsHeld (Driver.restrict s.frame (A 0)) (ρ ∘ gn) →
+              MR s.frame.slots s.mem w → DFGCons body.ctx (Driver.restrict s.frame (A 0)) →
+              ∃ ρ' w', Star (VStep body.vcode (nativeQSem F Rd ctx sem)) (.run ⟨bi, entry, ρ, w⟩)
+                (.run ⟨bi, vb.insts.size - 1, ρ', w'⟩) ∧
+                ValsHeld (Driver.restrict (trace n).frame (A n)) (ρ' ∘ gn) ∧
+                MR (trace n).frame.slots (trace n).mem w' ∧
+                DFGCons body.ctx (Driver.restrict (trace n).frame (A n))) := by
   obtain ⟨m, hm⟩ := Clif.runLoop_linkN (E := Clif.linkEnvN P base M) M hnd hf hP hio
     rfl rfl (fun _ _ => rfl) (fun _ _ _ => rfl) N s hN hI hIf hsy
     (fun msg => by rw [hrun]; intro hc; cases hc)
@@ -283,13 +300,17 @@ theorem nativeLinkedRun_block_atomicDirect {P : Clif.Program} {base : Clif.Env}
   refine ⟨trace, remaining, hstart, hsteps, hpoints, hrest, ?_⟩
   · intro Rd hfunc hread
     have hlen : s.frame.body.length = b.body.length := congrArg List.length hbody
-    obtain ⟨r, hr, hblock, htrace⟩ := body.trace_of_suffixes hb
+    obtain ⟨r, hr, _, htrace⟩ := body.trace_of_suffixes hb
       (s := trace) (env := Clif.linkEnvN P base M) (p := P.bare)
       (fun j hj => by simpa only [hbody] using (hpoints j (by omega)).1)
       (fun j hj => hsteps j (by omega))
       (fun j hj => (hpoints j (by omega)).2.2.1.trans hfunc) hread
-    refine ⟨r, hr, hblock, htrace, ?_⟩
-    intro sem MR hlower j hj
+    intro F ctx sem MR entry vb A hbase hdsem hMR hctx hMRo hdefs hv hlayout hlower hflow hclosed
+      hno ρ w gn n hheld hm hd
+    rw [← hstart] at hheld hm hd
+    refine body.projected_mixed_prefix hbase hdsem hMR hctx hMRo hdefs hb hv hlayout hr htrace
+      hflow hclosed ?_ ρ w (fun j hj => hno j hj (r j) (hr j hj)) hheld hm hd
+    intro j hj
     have hjb := List.getElem?_eq_getElem hj
     have hs := nativeSourceAt hb hjb
     rcases nativeMixedStatementReadyB_cases (nativeMixedBodyReadyB_sound hready hs (hr j hj)) with
