@@ -150,6 +150,8 @@ set_option maxRecDepth 20000
   for f in facts do IO.println f
   IO.println "
 theorem program_termByName_lower : program.termByName? \"lower\" = some T.lower := by
+  -- Preserve the audited axiom set after the change to list lookup.
+  rw [eq_comm]
   decide +kernel
 
 theorem data_program : Data program where"

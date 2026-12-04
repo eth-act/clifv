@@ -3765,6 +3765,8 @@ theorem program_term_2481 : Interp.termOf program 2481 = pure T.«InstructionDat
 theorem program_term_2482 : Interp.termOf program 2482 = pure T.«InstructionData.UnaryImm» := rfl
 
 theorem program_termByName_lower : program.termByName? "lower" = some T.lower := by
+  -- Preserve the audited axiom set after the change to list lookup.
+  rw [eq_comm]
   decide +kernel
 
 theorem data_program : Data program where

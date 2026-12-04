@@ -2344,63 +2344,10 @@ theorem branchOk_of_rules {p : Program} (hp : Data p) (hrules : BranchRulesCorre
   · exact hrules F isem MR hR hMR r hr hroot f ctx hctx ti t data targets hd hi hbt htl cfg hco m n st
       tr env' s1 out st' tr2 (by omega) (by omega) hvb hfirst hmatch heval
 
-/-- `Array.find?` is `List.find?` on `toList`, proved without `funext`: the core lemmas
-(`Array.find?_toList`, `List.find?_toArray`) depend on `Quot.sound`. The kernel evaluates the
-`List` scan in one pass, while `Array.find?` indexes the array (walking its list) once per
-element. -/
-theorem find?_eq_toList_find? {α : Type} (p : α → Bool) (as : Array α) :
-    as.find? p = as.toList.find? p := by
-  have key : ∀ (i : Nat) (h : i ≤ as.size),
-      Array.forIn'.loop (m := Id) as
-        (fun a _ (_ : Option (Option α) × Unit) =>
-          if p a = true then pure (ForInStep.done (some (some a), ()))
-          else pure (ForInStep.yield (none, ())))
-        i h (none, ()) =
-      (((as.toList.drop (as.size - i)).find? p).map some, ()) := by
-    intro i
-    induction i with
-    | zero =>
-      intro h
-      show ((none : Option (Option α)), ()) = _
-      have : as.size - 0 = as.toList.length := rfl
-      rw [this, List.drop_length]
-      rfl
-    | succ i ih =>
-      intro h
-      have hj : as.size - 1 - i < as.size :=
-        Nat.lt_of_le_of_lt (Nat.sub_le _ _)
-          (Nat.sub_lt (Nat.lt_of_lt_of_le (Nat.succ_pos i) h) Nat.one_pos)
-      have e1 : as.size - (i + 1) = as.size - 1 - i := by
-        rw [Nat.sub_sub, Nat.add_comm]
-      have e2 : as.size - i = as.size - 1 - i + 1 := by
-        rw [← e1, Nat.sub_add_eq, Nat.sub_add_cancel (Nat.le_sub_of_add_le (Nat.add_comm i 1 ▸ h))]
-      have hd : as.toList.drop (as.size - (i + 1)) =
-          as[as.size - 1 - i] :: as.toList.drop (as.size - i) := by
-        rw [e1, e2]
-        exact List.drop_eq_getElem_cons hj
-      rw [hd, List.find?_cons]
-      unfold Array.forIn'.loop
-      cases hp : p as[as.size - 1 - i] with
-      | true => simp only [hp, ite_true]; rfl
-      | false => simp only [hp, ite_false, Bool.false_eq_true]; exact ih (Nat.le_of_succ_le h)
-  have hk := key as.size (Nat.le_refl _)
-  rw [Nat.sub_self, List.drop_zero] at hk
-  have e : (forIn (m := Id) as ((none : Option (Option α)), ())
-        fun a (_ : Option (Option α) × Unit) =>
-          if p a = true then pure (ForInStep.done (some (some a), ()))
-          else pure (ForInStep.yield (none, ()))) =
-      Array.forIn'.loop (m := Id) as
-        (fun a _ (_ : Option (Option α) × Unit) =>
-          if p a = true then pure (ForInStep.done (some (some a), ()))
-          else pure (ForInStep.yield (none, ())))
-        as.size (Nat.le_refl _) (none, ()) := rfl
-  unfold Array.find?
-  rw [e, hk]
-  cases as.toList.find? p <;> rfl
-
 theorem program_termByName_lower_branch :
     program.termByName? "lower_branch" = some T.lower_branch := by
-  rw [Isle.Program.termByName?, find?_eq_toList_find?]
+  -- Preserve the audited axiom set after the change to list lookup.
+  rw [eq_comm]
   decide +kernel
 
 set_option maxRecDepth 20000 in

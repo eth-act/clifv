@@ -520,7 +520,16 @@ def typeName (p : Program) (t : TypeId) : String :=
   | some t => t.name
   | none => s!"<type {t}>"
 
-def termByName? (p : Program) (n : String) : Option Term := p.terms.find? (·.name == n)
+/-- Look up a term by name. The kernel evaluates the list scan in one pass. -/
+def termByName? (p : Program) (n : String) : Option Term := p.terms.toList.find? (·.name == n)
+
+/-- Compiled term lookup scans the existing array without building a list. -/
+def termByNameArray (p : Program) (n : String) : Option Term := p.terms.find? (·.name == n)
+
+@[csimp] theorem termByName?_eq_termByNameArray : @termByName? = @termByNameArray := by
+  funext p n
+  simp [termByName?, termByNameArray]
+
 def ruleByName? (p : Program) (n : String) : Option Rule := p.rules.find? (·.name == n)
 
 /-- Rules of a term, in matching order. -/
