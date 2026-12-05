@@ -1,4 +1,4 @@
-import FV.Opt.Proof.RuleRestEmbedBase
+import FV.Opt.Proof.RuleRestEmbedRotateCount
 
 /-! # Helper specification `imm64_rotl` (cprop fold)
 
@@ -22,10 +22,15 @@ local elab_rules : tactic
     (ht' : t' ≠ .i128) (hv' : t'.isVec = false) (b : BitVec t.width)
     (c : BitVec t'.width) :
     Rust.imm64Rotl (CTy.ofClif t) (imm64OfBits b) (imm64OfBits c) = .ok (imm64OfBits (Sem.rotl b c)) := by
+  have hc : t'.width ≤ 64 := by cases t' <;> simp_all [Ty.width]
+  have hr : Sem.rotl b c = Sem.rotl b (c.setWidth 64) := by
+    simp only [Sem.rotl, shiftAmt_setWidth64 hc]
+  rw [hr]
   imm_pre [Rust.imm64Rotl]
+  rw [asU64_imm64OfBits_setWidth hc]
   simp only [Rust.band64, Rust.bor64, Rust.asU64, int_toNat_natCast, ofInt_mul_two_pow,
     shiftLeft_toNat', natCast_div_two_pow, ushiftRight_toNat']
-  imm_wcases ht hv b <;> imm_wcases ht' hv' c <;> simp (disch := decide) only [rotl_mask, Nat.reduceBEq,
+  imm_wcases ht hv b <;> simp (disch := decide) only [rotl_mask, Nat.reduceBEq,
     Bool.false_eq_true, reduceIte, Int.reduceSub, Int.reducePow, Nat.reduceSub, Int.reduceNatCast,
     BitVec.ofInt_ofNat, ushr_sub_and, shl_sub_and, toNat_beq_zero] <;> imm_solve
 
