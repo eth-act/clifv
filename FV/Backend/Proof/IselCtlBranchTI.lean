@@ -394,6 +394,7 @@ set_option maxHeartbeats 400000 in
 branches whose integer operands are in integer positions, `TermIntPos`). -/
 theorem branchRulesCorrectT_program : BranchRulesCorrectT program := by
   intro F isem MR hR hMR r hr hroot
+  rw [closureRoot_eq] at hroot
   rw [show TId.lower_branch = 687 from rfl, data_program.r687] at hr
   simp only [R.lower_branch, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl

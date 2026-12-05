@@ -3,6 +3,7 @@ import FV.Backend.Proof.IselCtlBrTable
 import FV.Backend.Proof.IselCtlTbz
 import FV.Backend.Proof.IselCtlTry
 import FV.Backend.Proof.IselTermFactsBase
+import FV.Backend.Proof.IselExclData
 
 /-!
 # Completeness of `lowerCheck`: the emitted code of the terminator rules
@@ -432,6 +433,7 @@ theorem branchShape_runTerm {f : Clif.Function} {ctx : Ctx} (hctx : CtxInv f ctx
   · exact absurd hmatch (branchExcludedUnmatchable r hr hroot f ctx hctx ti t data targets hrt hd hi
       {} m (st, #[]) env' s1)
   · have hr' := hr
+    rw [closureRoot_eq] at hroot
     rw [show TId.lower_branch = 687 from rfl, data_program.r687] at hr'
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hr'
     rcases hr' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl

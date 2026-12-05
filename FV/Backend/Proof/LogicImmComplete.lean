@@ -68,24 +68,59 @@ theorem okBelow_spec {e lo n : Nat} (h : okBelow e lo n = true) {c r : Nat} (hlo
   · omega
   · exact List.all_eq_true.1 h1 r (List.mem_range.2 hr)
 
--- Kernel decisions, one per element size up to 16 and per 8 run lengths above (a single
--- decision over a whole element size grows superlinearly in time and memory).
+private theorem allBelow_add {f : Nat → Bool} {m n : Nat}
+    (left : allBelow f m = true) (right : allBelow (fun j => f (m + j)) n = true) :
+    allBelow f (m + n) = true := by
+  induction n with
+  | zero => exact left
+  | succ n ih =>
+    rw [allBelow, Bool.and_eq_true] at right
+    rw [Nat.add_succ, allBelow, ih right.1, right.2]
+    rfl
+
+private theorem okBelow_add {e lo m n : Nat} (left : okBelow e lo m = true)
+    (right : okBelow e (lo + m) n = true) : okBelow e lo (m + n) = true := by
+  apply allBelow_add left
+  simpa only [okBelow, Nat.add_assoc] using right
+
+-- Check at most 128 rotation/run-length pairs in each kernel decision.
 theorem ok2 : okBelow 2 0 2 = true := by decide +kernel
 theorem ok4 : okBelow 4 0 4 = true := by decide +kernel
 theorem ok8 : okBelow 8 0 8 = true := by decide +kernel
-theorem ok16 : okBelow 16 0 16 = true := by decide +kernel
-theorem ok32_0 : okBelow 32 0 8 = true := by decide +kernel
-theorem ok32_1 : okBelow 32 8 8 = true := by decide +kernel
-theorem ok32_2 : okBelow 32 16 8 = true := by decide +kernel
-theorem ok32_3 : okBelow 32 24 8 = true := by decide +kernel
-theorem ok64_0 : okBelow 64 0 8 = true := by decide +kernel
-theorem ok64_1 : okBelow 64 8 8 = true := by decide +kernel
-theorem ok64_2 : okBelow 64 16 8 = true := by decide +kernel
-theorem ok64_3 : okBelow 64 24 8 = true := by decide +kernel
-theorem ok64_4 : okBelow 64 32 8 = true := by decide +kernel
-theorem ok64_5 : okBelow 64 40 8 = true := by decide +kernel
-theorem ok64_6 : okBelow 64 48 8 = true := by decide +kernel
-theorem ok64_7 : okBelow 64 56 8 = true := by decide +kernel
+theorem ok16 : okBelow 16 0 16 = true :=
+  okBelow_add (m := 8) (n := 8) (by decide +kernel) (by decide +kernel)
+theorem ok32_0 : okBelow 32 0 8 = true :=
+  okBelow_add (m := 4) (n := 4) (by decide +kernel) (by decide +kernel)
+theorem ok32_1 : okBelow 32 8 8 = true :=
+  okBelow_add (m := 4) (n := 4) (by decide +kernel) (by decide +kernel)
+theorem ok32_2 : okBelow 32 16 8 = true :=
+  okBelow_add (m := 4) (n := 4) (by decide +kernel) (by decide +kernel)
+theorem ok32_3 : okBelow 32 24 8 = true :=
+  okBelow_add (m := 4) (n := 4) (by decide +kernel) (by decide +kernel)
+theorem ok64_0 : okBelow 64 0 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_1 : okBelow 64 8 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_2 : okBelow 64 16 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_3 : okBelow 64 24 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_4 : okBelow 64 32 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_5 : okBelow 64 40 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_6 : okBelow 64 48 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
+theorem ok64_7 : okBelow 64 56 8 = true := by
+  refine okBelow_add (m := 4) (n := 4) ?_ ?_ <;>
+    refine okBelow_add (m := 2) (n := 2) ?_ ?_ <;> decide +kernel
 
 /-- **The finite decision**: `tripleOk` for every element size, run length and rotation. -/
 theorem tripleOk_all {e c r : Nat} (he : e ∈ [2, 4, 8, 16, 32, 64]) (hc : 0 < c) (hce : c < e)
