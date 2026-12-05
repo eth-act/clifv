@@ -52,37 +52,37 @@ theorem ispec_mapRegs (i : MInst) : ispec (i.mapRegs g) us w = ispec i us w := b
   | aluRRR op sz rd rn rm => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> ren_fin
   | aluRRRR op sz rd rn rm ra =>
     simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> rg ra <;> ren_fin
-  | aluRRImm12 op sz rd rn imm => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
+  | aluRRImm12 op sz rd rn imm => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | aluRRImmLogic op sz rd rn imm => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
-  | aluRRImmShift op sz rd rn imm => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
+  | aluRRImmShift op sz rd rn imm => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | aluRRRShift op sz rd rn rm sh =>
-    simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> ren_fin
+    simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
   | aluRRRExtend op sz rd rn rm e =>
-    simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> ren_fin
-  | bitRR op sz rd rn => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
+    simp only [MInst.mapRegs]; rg rd <;> ren_fin
+  | bitRR op sz rd rn => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | movWide op rd imm sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
-  | movK rd rn imm sz => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
+  | movK rd rn imm sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | extend rd rn sg fb tb =>
-    simp only [MInst.mapRegs]; rg rd <;> rg rn <;> us_cases <;> (by_cases h1 : fb = 8 <;> by_cases h2 : tb = 16) <;>
+    simp only [MInst.mapRegs]; rg rd <;> us_cases <;> (by_cases h1 : fb = 8 <;> by_cases h2 : tb = 16) <;>
       (try subst h1) <;> (try subst h2) <;> first | rfl | simp [ispec, defOut, *]
-  | bitfieldMove sz op rd rn immr imms => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
+  | bitfieldMove sz op rd rn immr imms => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | cset rd c => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | csetm rd c => simp only [MInst.mapRegs]; rg rd <;> ren_fin
-  | csel rd rn rm c => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> ren_fin
-  | ccmp sz rn rm nzcv c => simp only [MInst.mapRegs]; rg rn <;> rg rm <;> ren_fin
-  | ccmpImm sz rn imm nzcv c => simp only [MInst.mapRegs]; rg rn <;> ren_fin
-  | movToFpu rd rn sz => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
-  | movFromVec rd rn idx sz => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
-  | vecMisc op rd rn sz => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
-  | vecLanes op rd rn sz => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> ren_fin
-  | vecRRR op rd rn rm sz => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> ren_fin
+  | csel rd rn rm c => simp only [MInst.mapRegs]; rg rd <;> ren_fin
+  | ccmp sz rn rm nzcv c => simp only [MInst.mapRegs]; ren_fin
+  | ccmpImm sz rn imm nzcv c => simp only [MInst.mapRegs]; ren_fin
+  | movToFpu rd rn sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
+  | movFromVec rd rn idx sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
+  | vecMisc op rd rn sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
+  | vecLanes op rd rn sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
+  | vecRRR op rd rn rm sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | load op rd m fl => simp only [MInst.mapRegs]; us_cases <;> rfl
   | store op rd m fl => simp only [MInst.mapRegs]; us_cases <;> rfl
   | mov sz rd rm => simp only [MInst.mapRegs]; us_cases <;> rfl
   | loadAddr rd m => simp only [MInst.mapRegs]; us_cases <;> rfl
   | condBr a b k => simp only [MInst.mapRegs]; cases k <;> us_cases <;> rfl
   | trapIf k c => simp only [MInst.mapRegs]; cases k <;> us_cases <;> rfl
-  | fpuCSel sz rd rn rm c => simp only [MInst.mapRegs]; rg rd <;> rg rn <;> rg rm <;> ren_fin
+  | fpuCSel sz rd rn rm c => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | fpuMoveFPImm rd imm sz => simp only [MInst.mapRegs]; rg rd <;> ren_fin
   | vecDupImm rd imm inv sz =>
     simp only [MInst.mapRegs]; rg rd <;> us_cases <;> cases inv <;> rfl
