@@ -968,7 +968,7 @@ statements. `RuleBase`: `RuleSpecAt fm` / `applyMulti_genAt` (fuel-general lifti
 
 **R9 (2026-10-09, `agent/skeleton-r9`):**
 - `RuleSkeleton5.lean` connects `magicS_spec` to the four signed i32/i64 division/remainder
-  rules. The `sdc_*` lemmas prove signed high-half multiplication, range-preserving
+  rules. The `sdc_*` lemmas in `RuleInfraDivSigned.lean` prove signed high-half multiplication, range-preserving
   add/subtract corrections, arithmetic shifts, truncation toward zero, and remainder
   reconstruction. Concrete witnesses cover signed minima and all multiplier/divisor sign
   branches. The rule statements and their input premises are unchanged.

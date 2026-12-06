@@ -3,6 +3,7 @@ import FV.Backend.Proof.IselCtlTerm
 import FV.Backend.Proof.IselCtlUnmatch
 import FV.Backend.Proof.IselCtlCallInd
 import FV.Backend.Proof.IselCtlBranch
+import FV.Backend.Proof.IselExclData
 import FV.Backend.Proof.IselCtlBrif
 import FV.Backend.Proof.IselCtlTbz
 import FV.Backend.Proof.IselCtlBrTable
@@ -66,6 +67,7 @@ set_option maxHeartbeats 400000 in
 not closure roots. -/
 theorem branchRulesCorrect : BranchRulesCorrect program := by
   intro F isem MR hR hMR r hr hroot
+  rw [closureRoot_eq] at hroot
   rw [show TId.lower_branch = 687 from rfl, data_program.r687] at hr
   simp only [R.lower_branch, List.mem_cons, List.not_mem_nil, or_false] at hr
   rcases hr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl

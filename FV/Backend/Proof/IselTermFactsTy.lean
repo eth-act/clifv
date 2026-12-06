@@ -506,6 +506,7 @@ theorem branchShape_runTermTy {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT f 
   cases hroot : closureRoot r
   · exact absurd hmatch (branch_excl_nomatch hrt hd hi hr hroot m (st, #[]) env' s1)
   · have hr' := hr
+    rw [closureRoot_eq] at hroot
     rw [show TId.lower_branch = 687 from rfl, data_program.r687] at hr'
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hr'
     rcases hr' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
@@ -536,6 +537,7 @@ theorem jumpShape_runTermTy {ctx : Ctx} {ti : Nat} {d : Clif.BlockCall} {data : 
   cases hroot : closureRoot r
   · exact absurd hmatch (branch_excl_nomatch hrt hd hi hr hroot m (st, #[]) env' s1)
   · have hr' := hr
+    rw [closureRoot_eq] at hroot
     rw [show TId.lower_branch = 687 from rfl, data_program.r687] at hr'
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hr'
     rcases hr' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl

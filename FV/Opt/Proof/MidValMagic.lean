@@ -1,6 +1,6 @@
 import FV.Opt.Proof.MidValDiv
 import FV.Opt.Proof.RuleInfraDivConst
-import FV.Opt.Proof.RuleSkeleton5
+import FV.Opt.Proof.RuleInfraDivSigned
 
 /-!
 # Division by a constant with magic numbers is simulated by its input (#1119)

@@ -1,12 +1,22 @@
 import FV.Backend.Proof.RegallocInstsInt
+import FV.Backend.Proof.RegallocInstsIntMove
+import FV.Backend.Proof.RegallocInstsIntCond
+import FV.Backend.Proof.RegallocInstsIntShift
+import FV.Backend.Proof.RegallocInstsIntLogic
+import FV.Backend.Proof.RegallocInstsIntImmShift
+import FV.Backend.Proof.RegallocInstsIntRegShift
 import FV.Backend.Proof.RegallocInstsZR
+import FV.Backend.Proof.RegallocInstsZRLogic
+import FV.Backend.Proof.RegallocInstsZRShift
+import FV.Backend.Proof.RegallocInstsZRShiftRn
+import FV.Backend.Proof.RegallocInstsZRRm
 import FV.Backend.Proof.RegallocInstsFP
 
 /-!
 # `OperandsSound` for every straight-line instruction form (M6 proof)
 
-`os_of_corr` applied to the `Corr` theorems of `RegallocInstsInt.lean` (integer forms),
-`RegallocInstsZR.lean` (zero-register operands) and `RegallocInstsFP.lean` (float/vector).
+`os_of_corr` applied to the `Corr` theorems of the `RegallocInstsInt` (integer forms),
+`RegallocInstsZR` (zero-register operands), and `RegallocInstsFP` (float/vector) families.
 -/
 
 namespace Backend.Proof

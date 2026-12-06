@@ -846,7 +846,7 @@ counterfactual.)
   - Proof (`FV/Opt/Proof/MidValMagic.lean`): **`magicPre_simU : FunSimU f (magicPre f bs)`**.
     The arithmetic is the ISLE rules' (`FV/Opt/Proof/RuleInfraDivConst.lean`: `magicU_spec`,
     `udiv_magic_noadd`, `udiv_magic_add`, `urem_of_udiv`; `magicS_spec` and the `sdc_*` lemmas of
-    `RuleSkeleton5.lean`), stated in the validator's operations (`magic_noadd0`, `magic_noadd`,
+    `RuleInfraDivSigned.lean`), stated in the validator's operations (`magic_noadd0`, `magic_noadd`,
     `magic_add1`, `magic_add`, `urem_of_quot`, `sQuot_run`); `magicStmts_run`/`magicStmtsS_run`
     put the division's value in its result and write only values from `n` on. The frame relation
     `MagR`: the same point of a block of `f`, the rewritten rest of the body (`BodyRelM`),

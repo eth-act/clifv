@@ -2,6 +2,7 @@ import FV.Backend.Proof.IselCtlRuleIds
 import FV.Backend.Proof.IselCtlBranch
 import FV.Backend.Proof.IselCtlTry
 import FV.Backend.Proof.IselTermFactsBase
+import FV.Backend.Proof.IselExclData
 
 /-!
 # The last instruction of a terminator's lowering (V4, the spill allocator's CFG facts)
@@ -173,6 +174,7 @@ theorem jumpShape_runTerm {f : Clif.Function} {ctx : Ctx} (hctx : CtxInv f ctx) 
   · exact absurd hmatch (branchExcludedUnmatchable r hr hroot f ctx hctx ti (.jump d) data targets hrt
       hd hi {} m (st, #[]) env' s1)
   · have hr' := hr
+    rw [closureRoot_eq] at hroot
     rw [show TId.lower_branch = 687 from rfl, data_program.r687] at hr'
     simp only [List.mem_cons, List.not_mem_nil, or_false] at hr'
     rcases hr' with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl

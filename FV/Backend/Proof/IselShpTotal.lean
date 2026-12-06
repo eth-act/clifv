@@ -1,4 +1,5 @@
-import FV.Backend.Proof.IselShpBase
+import FV.Backend.Proof.IselShpBaseFacts
+import FV.Backend.Proof.IselFlowGen
 
 /-!
 # Totality of the ISLE interpreter on total expressions
@@ -15,7 +16,7 @@ rule throws.
 
 namespace Backend.Proof.Cov
 
-open Backend Backend.Proof Backend.Proof.Spill Isle Isle.Interp Isle.Aarch64
+open Backend Backend.Proof Isle Isle.Interp Isle.Aarch64
 
 section Generic
 variable {V σ : Type} (p : Program) (sm : Isle.Sem V σ) (cfg : Config)
