@@ -1,15 +1,23 @@
 name: Full gate
 
-# The full gate list of docs/TO-PROVE.md §7 ("Gate policy") on GitHub-hosted runners: every
-# Lean target, crate-proofs, the axiom audits (scripts/audit/), float-spec, the run-time gates and
+# The full gate list of docs/TO-PROVE.md §7 ("Gate policy") on GitHub-hosted runners: the gate
+# Lean targets, crate-proofs, the axiom audits (scripts/audit/), float-spec, the run-time gates and
 # cargo fv. Since 2026-11-11 this is the merge gate, so it runs every line of scripts/main-gate.sh
 # (#998); a line added there is added here.
 #
-# The Lean build is split by scripts/ci-build-plan.py into up to three waves of parallel shards;
-# Lake outputs move between jobs as `lake cache stage` directories (artifacts). The assembled
+# Targets (.github/scripts/lean-targets.sh): a push builds the gate roots of scripts/gate-roots.py
+# (FVTest, Corpus and every module a gate line consumes) and their imports; the nightly and weekly
+# runs (and a dispatch with `all-modules`) build every module. A module outside the gate roots'
+# import closure is evidence: a failure in it turns the nightly report on #261 RED.
+#
+# The Lean build is split by scripts/ci-build-plan.py into up to four waves of parallel shards;
+# Lake outputs move between jobs as `lake cache stage` directories (artifacts). The gate lines
+# start from the waves' outputs: job `exes` links the gate executables (`lake-gate-bin`) for the
+# run-time and cargo fv lines; the audits and crate-proofs restore the stages. The assembled
 # build of a main commit (`lake-full`) is the baseline of later runs: only modules whose sources
-# differ from the baseline commit, and their importers, are rebuilt. The modules that read other
-# files while they elaborate are elaborated again on every run (scripts/elab-inputs.py, #1012).
+# differ from the baseline commit, and their importers, are rebuilt; GREEN needs it complete. The
+# modules that read other files while they elaborate are elaborated again on every run
+# (scripts/elab-inputs.py, #1012).
 on:
   push:
     branches: [main]
@@ -18,6 +26,8 @@ on:
     # reads are covered by scripts/elab-inputs.py on every run, an input nobody has listed only
     # here), in its own concurrency group: a cold build takes most of a day here
     - cron: '17 1 * * 6'
+    # nightly (Saturday: the weekly run): every module, on the newest baseline
+    - cron: '47 2 * * 0-5'
   workflow_dispatch:
     inputs:
       fresh:
@@ -32,6 +42,10 @@ on:
         description: Also run the std line (fv-demo --build-std, the weekly run's extra job; about 2 to 4 hours)
         type: boolean
         default: false
+      all-modules:
+        description: Build every module (FV FVTest Corpus, as the nightly run), not only the gate targets
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,13 +53,18 @@ permissions:
 # Post-merge only (never a required check; authors merge on their per-PR gates, docs/TO-PROVE.md
 # §7). One run per branch at a time: the newest pending push waits, older pending ones are dropped.
 concurrency:
-  group: full-gate-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
+  group: full-gate-${{ github.event.schedule == '17 1 * * 6' && 'weekly' || github.event_name == 'schedule' && 'nightly' || github.ref }}
   cancel-in-progress: false
 
 env:
   # the continuous main gate's tracking issue (docs/TO-PROVE.md §7)
   FULL_GATE_ISSUE: '261'
-  LEAN_TARGETS: FV FVTest Corpus
+  # the executables of the gate lines (job `exes`, artifact `lake-gate-bin`): the run-time
+  # scripts, cargo fv (lean-backend lean-link clif-decode link-check lean-ld),
+  # scripts/regen-crate-proofs.sh and lean-e2e-check
+  GATE_EXES: >-
+    lean-backend lean-link clif-decode link-check lean-ld dead-cleanup-generate
+    lean-backend-encode-test clif-filetest clif-opt opt-difftest arm-fault-cosim lean-e2e-check
 
 jobs:
   plan:
@@ -57,21 +76,70 @@ jobs:
       contents: read
     outputs:
       base-run: ${{ steps.base.outputs.run }}
-      wave1: ${{ steps.plan.outputs.wave1 }}
-      wave2: ${{ steps.plan.outputs.wave2 }}
-      wave3: ${{ steps.plan.outputs.wave3 }}
+      targets-mode: ${{ steps.mode.outputs.mode }}
+      deps-targets: ${{ steps.deps.outputs.targets }}
+      wave1: ${{ steps.plan.outputs.wave1 || '[]' }}
+      wave2: ${{ steps.plan.outputs.wave2 || '[]' }}
+      wave3: ${{ steps.plan.outputs.wave3 || '[]' }}
+      wave4: ${{ steps.plan.outputs.wave4 || '[]' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # the planner diffs against the baseline commit: full history, blobs on demand
           fetch-depth: 0
+          filter: blob:none
+      - name: Targets
+        id: mode
+        env:
+          # every module in the nightly and weekly runs and on request; else the gate targets
+          MODE: ${{ (github.event_name == 'schedule' || inputs.all-modules) && 'all' || 'gate' }}
+        run: |
+          .github/scripts/lean-targets.sh "$MODE" > lean-targets.txt
+          echo "targets ($MODE): $(wc -l < lean-targets.txt)"
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+      - name: examples/deps test targets
+        id: deps
+        run: |
+          # one cargo fv deps job per test target (lib, bins, tests); the verdict job merges them
+          set -o pipefail
+          targets=$(cd examples/deps && cargo metadata --no-deps --format-version 1 | jq -c '
+            [.packages[].targets[] | select(.test) | select(.kind[0] | IN("lib", "rlib", "proc-macro", "bin", "test"))
+             | {name: "\(.kind[0])-\(.name)",
+                args: (if .kind[0] == "bin" then "--bin \(.name)" elif .kind[0] == "test" then "--test \(.name)" else "--lib" end)}]
+            | unique_by(.args)')
+          [[ $targets != '[]' ]] || { echo "::error::examples/deps has no test target"; exit 1; }
+          echo "deps targets: $targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+      - name: Find runner timings
+        id: peaks
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # the newest main run's `lake-module-peaks` (job report: the committed table with every
+          # runner's drift and new rows since) overrides the committed table's rows
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=lake-module-peaks&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not)
+                   | select(.workflow_run.repository_id != null and .workflow_run.head_repository_id == .workflow_run.repository_id)
+                   | select(.workflow_run.head_branch == "main")]
+                  | sort_by(.created_at) | last | .workflow_run.id // ""')
+          if [[ -n $run ]] && gh run download "$run" --repo "$GITHUB_REPOSITORY" -n lake-module-peaks -D peaks-latest \
+              && [[ -s peaks-latest/lake-module-peaks.tsv ]]; then
+            echo "runner timings: lake-module-peaks of run $run"
+            echo "peaks=peaks-latest/lake-module-peaks.tsv" >> "$GITHUB_OUTPUT"
+          else
+            echo "no lake-module-peaks artifact: the committed table only"
+          fi
       - name: Find baseline build
         id: base
-        if: github.event_name != 'schedule' && !inputs.fresh
+        # the weekly run and `fresh` build from scratch; the nightly run uses a baseline
+        if: ${{ !(github.event.schedule == '17 1 * * 6' || inputs.fresh) }}
         env:
           GH_TOKEN: ${{ github.token }}
           OWN_BRANCH: ${{ github.ref_name }}
           BASE_RUN: ${{ inputs.base-run }}
+          MODE: ${{ steps.mode.outputs.mode }}
         run: |
           # newest unexpired `lake-full` of a run on main or on this branch; Lake's cache is
           # content-addressed, so any baseline is safe: the planner rebuilds what differs from it.
@@ -102,11 +170,20 @@ jobs:
             echo "baseline: run $run, commit $sha"
             echo "run=$run" >> "$GITHUB_OUTPUT"
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
+            : > plan-missing.txt
             # a partial build (some modules failed or a shard was lost) lists the modules it lacks
             if gh run download "$run" --repo "$GITHUB_REPOSITORY" -n lake-full-missing -D base-missing 2>/dev/null; then
               echo "partial baseline: $(wc -w < base-missing/missing.txt) modules missing"
-              echo "missing=base-missing/missing.txt" >> "$GITHUB_OUTPUT"
+              cat base-missing/missing.txt >> plan-missing.txt
             fi
+            # a gate-mode baseline carries only the evidence outputs that were still up to date:
+            # a run that builds every module also builds the evidence modules it lacks
+            if [[ $MODE == all ]] && gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+                -n lake-full-evidence-missing -D base-evidence-missing 2>/dev/null; then
+              echo "gate-mode baseline: $(wc -w < base-evidence-missing/missing.txt) evidence modules missing"
+              cat base-evidence-missing/missing.txt >> plan-missing.txt
+            fi
+            if [[ -s plan-missing.txt ]]; then echo "missing=plan-missing.txt" >> "$GITHUB_OUTPUT"; fi
           elif [[ -n $BASE_RUN ]]; then
             echo "::error::base-run: the commit $sha of run $BASE_RUN cannot be fetched"
             exit 1
@@ -118,6 +195,7 @@ jobs:
         env:
           BASE: ${{ steps.base.outputs.sha }}
           MISSING: ${{ steps.base.outputs.missing }}
+          PEAKS: ${{ steps.peaks.outputs.peaks }}
           # empty with `fresh` (no baseline step: everything is planned)
           EXPLICIT: ${{ steps.base.outputs.run && inputs.base-run }}
           # eth-act (free plan) runs at most 20 jobs at once across all its repositories
@@ -130,15 +208,19 @@ jobs:
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET || '15G' }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY || '12G' }}
           FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '3' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
         run: |
           # without pipefail tee's status hides the planner's refusal (and any other failure of it)
           set -o pipefail
+          # later --profile files override earlier ones: the newest runner timings win
           python3 scripts/ci-build-plan.py ${BASE:+--base "$BASE"} ${MISSING:+--missing "$MISSING"} \
             ${EXPLICIT:+--explicit-base} \
-            --shards "$SHARDS" --waves 3 \
+            ${PEAKS:+--profile scripts/lake-module-peaks.tsv --profile "$PEAKS"} \
+            --shards "$SHARDS" --waves 4 \
             --time-scale "$TIME_SCALE" --prefix-scale FV.Opt.Proof.=1.5 --ram "$RAM" \
             --budget "$FV_CI_BUDGET" --heavy "$FV_CI_HEAVY" --max-jobs "$FV_CI_MAX_JOBS" \
-            --out ci-plan.json --github-output $LEAN_TARGETS | tee -a "$GITHUB_STEP_SUMMARY"
+            --mem-model "${FV_CI_MEM_MODEL:-rss}" \
+            --out ci-plan.json --github-output --targets-file lean-targets.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-plan
@@ -201,11 +283,29 @@ jobs:
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w[12]-*
 
+  wave4:
+    name: Build wave 4
+    needs: [plan, wave1, wave2, wave3]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.wave4 != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.wave4) }}
+    uses: ./.github/workflows/full-gate-shard.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      wave: 4
+      shard: ${{ matrix.shard }}
+      base-run: ${{ needs.plan.outputs.base-run }}
+      stages: stage-w[123]-*
+
   assemble:
     name: Assemble build and executables
-    needs: [plan, wave1, wave2, wave3]
+    needs: [plan, wave1, wave2, wave3, wave4]
     # also after failed shards: what did build is published (a partial lake-full), so the next run
-    # rebuilds only the missing modules and their importers; the job then fails and the gates skip
+    # rebuilds only the missing modules and their importers; the job then fails and the report is RED
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 300
@@ -226,21 +326,25 @@ jobs:
       - name: Build every Lean target and executable
         id: build
         env:
-          WAVES_OK: ${{ contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) }}
+          MODE: ${{ needs.plan.outputs.targets-mode }}
+          WAVES_OK: ${{ contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
         run: |
           mapfile -t exes < <(python3 -c 'import tomllib; print("\n".join(e["name"] for e in tomllib.load(open("lakefile.toml", "rb"))["lean_exe"]))')
+          mapfile -t targets < <(.github/scripts/lean-targets.sh "$MODE")
+          (( ${#targets[@]} )) || { echo "::error::lean-targets.sh $MODE printed no target"; exit 1; }
           start=$(date +%s)
           complete=0
           if [[ $WAVES_OK == true ]]; then
-            # anything a shard did not cover (none, if the plan is right) builds here
-            if lake build $LEAN_TARGETS "${exes[@]}" -o full-outputs.jsonl > build.log 2>&1; then complete=1; fi
+            # anything a shard did not cover (none, if the plan is right) builds here; only this
+            # build of the targets decides `complete`
+            if lake build "${targets[@]}" "${exes[@]}" -o full-outputs.jsonl > build.log 2>&1; then complete=1; fi
             tail -n 40 build.log
           fi
           echo "lake build: $(( $(date +%s) - start )) s"
           if (( ! complete )); then
             # a shard failed (its modules are not rebuilt here, on one runner) or the build did:
             # publish the modules that are up to date and list the ones that are not
-            lake build --no-build $LEAN_TARGETS -o full-outputs.jsonl > no-build.log 2>&1 || true
+            lake build --no-build "${targets[@]}" -o full-outputs.jsonl > no-build.log 2>&1 || true
             mkdir -p "$RUNNER_TEMP/lake-full-missing"
             sed -n 's/^✖ \[[0-9]*\/[0-9]*\] Building \([^ ]*\).*/\1/p' no-build.log | sort -u \
               > "$RUNNER_TEMP/lake-full-missing/missing.txt"
@@ -248,6 +352,21 @@ jobs:
               | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           echo "complete=$complete" >> "$GITHUB_OUTPUT"
+          if [[ $MODE == gate ]]; then
+            # carry the evidence outputs that are still up to date (from the baseline) into
+            # lake-full, and list the evidence modules that are not: the next run that builds
+            # every module plans them (job plan, lake-full-evidence-missing)
+            lake build --no-build FV FVTest Corpus "${exes[@]}" -o all-outputs.jsonl > evidence-no-build.log 2>&1 || true
+            if [[ -s all-outputs.jsonl ]]; then mv all-outputs.jsonl full-outputs.jsonl; fi
+            set -o pipefail
+            python3 scripts/gate-roots.py --closure | sort -u > gate-closure.txt
+            mkdir -p "$RUNNER_TEMP/lake-full-evidence-missing"
+            sed -n 's/^✖ \[[0-9]*\/[0-9]*\] Building \([^ ]*\).*/\1/p' evidence-no-build.log | sort -u \
+              | comm -23 - gate-closure.txt > "$RUNNER_TEMP/lake-full-evidence-missing/missing.txt"
+            n=$(wc -l < "$RUNNER_TEMP/lake-full-evidence-missing/missing.txt")
+            echo "evidence modules out of date (not built in gate mode): $n" | tee -a "$GITHUB_STEP_SUMMARY"
+            if (( n )); then echo "evidence-missing=1" >> "$GITHUB_OUTPUT"; fi
+          fi
           lake cache stage full-outputs.jsonl "$RUNNER_TEMP/lake-full"
           echo "lake-full: $(du -sh "$RUNNER_TEMP/lake-full" | cut -f1), $(find "$RUNNER_TEMP/lake-full" -type f | wc -l) files"
           df -h /
@@ -264,17 +383,62 @@ jobs:
           name: lake-full-missing
           path: ${{ runner.temp }}/lake-full-missing/missing.txt
           retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.build.outputs.evidence-missing == '1'
+        with:
+          name: lake-full-evidence-missing
+          path: ${{ runner.temp }}/lake-full-evidence-missing/missing.txt
+          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
       - name: Fail on a partial build
         if: steps.build.outputs.complete != '1'
         run: |
           echo "::error::the build is incomplete; lake-full holds the modules that built (see the step summary)"
           exit 1
 
+  exes:
+    # the gate executables, linked from the waves' outputs (every module is built there), so the
+    # run-time and cargo fv lines start without waiting for assemble
+    name: Gate executables
+    needs: [plan, wave1, wave2, wave3, wave4]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
+    runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
+    timeout-minutes: 120
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/fv-lean
+        with:
+          swap-gb: '24'
+          base-run-id: ${{ needs.plan.outputs.base-run }}
+          stages: stage-w*
+      - name: Build the gate executables
+        run: |
+          set -o pipefail
+          read -r -a exes <<< "$GATE_EXES"
+          start=$(date +%s)
+          lake build "${exes[@]}" 2>&1 | tail -n 20
+          echo "lake build: $(( $(date +%s) - start )) s"
+          mkdir -p "$RUNNER_TEMP/gate-bin"
+          for t in "${exes[@]}"; do cp ".lake/build/bin/$t" "$RUNNER_TEMP/gate-bin/"; done
+          du -sh "$RUNNER_TEMP/gate-bin"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: lake-gate-bin
+          path: ${{ runner.temp }}/gate-bin
+          compression-level: 6
+          retention-days: 3
+          if-no-files-found: error
+
   audit:
     name: Axiom audits
-    needs: [plan, assemble]
-    # explicit: a skipped wave (nothing to build) would otherwise skip every job downstream
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, wave1, wave2, wave3, wave4]
+    # from the waves' outputs, not assemble's; explicit: a skipped wave (nothing to build) would
+    # otherwise skip every job downstream, and a failed one means some import is missing
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -287,13 +451,17 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '16'
-          stages: lake-full
+          base-run-id: ${{ needs.plan.outputs.base-run }}
+          stages: stage-w*
       - name: Audit
+        env:
+          MODE: ${{ needs.plan.outputs.targets-mode }}
         run: |
           mkdir -p gate-logs
-          # restore (from lake-full) every library the audit files import: `lake env lean` builds
-          # nothing, and concurrency/floats-* import FVTest modules
-          lake build $LEAN_TARGETS 2>&1 | tail -n 1
+          # restore (from the baseline and the stages) every library the audit files import:
+          # `lake env lean` builds nothing, and concurrency/floats-* import FVTest modules
+          mapfile -t targets < <(.github/scripts/lean-targets.sh "$MODE")
+          lake build "${targets[@]}" 2>&1 | tail -n 1
           set -o pipefail
           python3 scripts/axiom-audit.py --log-dir gate-logs | tee gate-logs/summary.txt
       - name: Elaboration-time inputs
@@ -323,8 +491,8 @@ jobs:
 
   crate-proofs:
     name: crate-proofs
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, wave1, wave2, wave3, wave4]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
     runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 240
     permissions:
@@ -337,12 +505,17 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '24'
-          stages: lake-full
+          base-run-id: ${{ needs.plan.outputs.base-run }}
+          stages: stage-w*
       - name: Build crate-proofs
+        env:
+          MODE: ${{ needs.plan.outputs.targets-mode }}
         run: |
           mkdir -p gate-logs
           set -o pipefail
-          lake build FV 2>&1 | tail -n 1
+          # the gate targets hold every module crate-proofs imports (scripts/gate-roots.py)
+          mapfile -t targets < <(.github/scripts/lean-targets.sh "$MODE")
+          lake build "${targets[@]}" 2>&1 | tail -n 1
           start=$(date +%s)
           (cd crate-proofs && /usr/bin/time -v lake build) > gate-logs/crate-proofs.log 2>&1
           rc=$?
@@ -358,8 +531,8 @@ jobs:
 
   e2e:
     name: lean-e2e-check
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, exes]
+    if: ${{ !cancelled() && needs.exes.result == 'success' }}
     runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
     timeout-minutes: 180
     permissions:
@@ -372,14 +545,18 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '24'
-          stages: lake-full
+          stages: ''
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-gate-bin
+          path: .lake/build/bin
       - name: lean-e2e-check
         run: |
           mkdir -p gate-logs
-          # link-check needs a `cargo fv link-proof` directory: the assemble job only builds it
-          lake build lean-e2e-check 2>&1 | tail -n 1
+          chmod +x .lake/build/bin/*
+          test -x .lake/build/bin/lean-e2e-check
           start=$(date +%s)
-          rc=0; /usr/bin/time -v lake exe lean-e2e-check > gate-logs/e2e.log 2>&1 || rc=$?
+          rc=0; /usr/bin/time -v .lake/build/bin/lean-e2e-check > gate-logs/e2e.log 2>&1 || rc=$?
           echo "lean-e2e-check rc=$rc $(( $(date +%s) - start )) s: $(grep -E 'accepted|rejected' gate-logs/e2e.log | tail -n 3 | tr '\n' ' ')" | tee -a gate-logs/summary.txt
           grep -E 'Maximum resident|Elapsed' gate-logs/e2e.log || true
           exit $rc
@@ -391,10 +568,11 @@ jobs:
           retention-days: 14
 
   unused-imports:
-    # report only: not in the report's GREEN rule, never fails the gate (fix: scripts/shake/regen.sh)
+    # report only: not in the report's GREEN rule, never fails the gate (fix: scripts/shake/regen.sh).
+    # Nightly and weekly only: shake needs every module, which a push run does not build
     name: Unused imports (report)
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, wave1, wave2, wave3, wave4]
+    if: ${{ !cancelled() && github.event_name == 'schedule' && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
     continue-on-error: true
     runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
     # 28 min on a 16-vCPU orb (49 CPU-min, 12.7 GB peak)
@@ -409,13 +587,16 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '24'
-          stages: lake-full
+          base-run-id: ${{ needs.plan.outputs.base-run }}
+          stages: stage-w*
       - name: scripts/shake --dry-run
         env:
           SHAKE_JOBS: '2'
+          MODE: ${{ needs.plan.outputs.targets-mode }}
         run: |
           mkdir -p gate-logs
-          lake build $LEAN_TARGETS 2>&1 | tail -n 1
+          mapfile -t targets < <(.github/scripts/lean-targets.sh "$MODE")
+          lake build "${targets[@]}" 2>&1 | tail -n 1
           start=$(date +%s)
           rc=0; python3 scripts/shake/shake.py --dry-run --no-pr-skip --report gate-logs/unused-imports.json \
             > gate-logs/unused-imports.log 2>&1 || rc=$?
@@ -430,13 +611,16 @@ jobs:
 
   runtime:
     name: ${{ matrix.gate }}
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, exes]
+    if: ${{ !cancelled() && needs.exes.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
       actions: read
       contents: read
+    env:
+      # the scripts run the executables of job `exes` (lake-gate-bin) and build none
+      FV_PREBUILT_BIN: '1'
     strategy:
       fail-fast: false
       matrix:
@@ -448,7 +632,13 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '16'
-          stages: lake-full
+          stages: ''
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-gate-bin
+          path: .lake/build/bin
+      - name: Gate executables
+        run: chmod +x .lake/build/bin/*
       - name: Tools
         # above apt-install.sh's worst case (about 33 min): a mirror outage fails here, not at the job limit
         timeout-minutes: 35
@@ -498,8 +688,8 @@ jobs:
 
   cargo-fv:
     name: cargo fv${{ matrix.args && format(' {0}', matrix.args) }} (${{ matrix.example }})
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, exes]
+    if: ${{ !cancelled() && needs.exes.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     permissions:
@@ -517,9 +707,7 @@ jobs:
         include:
           - { example: fv-demo, args: '--lean-link --verified', parity: true }
           - { example: survey, args: '--lean-link --verified', parity: true }
-          # #691, #734: typed and Stock-lowered functions in one executable (20 dependencies).
-          # Locally 27 min under a 12 GB cap (after #985); 2 h 08 min on a runner (#1010)
-          - { example: deps, args: '--lean-link --verified', parity: false }
+          # examples/deps (#691, #734): its own jobs, one per test target (cargo-fv-deps below)
           # #479: a panic unwinding through a Lean-compiled frame larger than 32 KiB. Plain
           # `cargo fv`: every function, the big one too, is verified since #1057's validation
           # budget (#1009), so its executable goes through the binary check: `1 of 1`
@@ -531,7 +719,11 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '16'
-          stages: lake-full
+          stages: ''
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-gate-bin
+          path: .lake/build/bin
       - name: Tools
         timeout-minutes: 35
         run: |
@@ -554,18 +746,16 @@ jobs:
           (cd rust && cargo build --release -p cargo-fv -p clif-data-export -p lean-regalloc)
           # cargo fv's own check that a missing lean-link/lean-ld/link-check is an error (#1004)
           (cd rust && cargo test --release -p cargo-fv)
-          # the five executables cargo fv runs (restored from the assembled build), all required
-          # here. Until #1004 a missing link-check or lean-ld was no error for cargo fv: every
+          # the five executables cargo fv runs (job `exes`, lake-gate-bin), all required here.
+          # Until #1004 a missing link-check or lean-ld was no error for cargo fv: every
           # executable "not checked" (#998), every `--lean-link` link by rust-lld, status 0
-          lake build lean-backend lean-link clif-decode link-check lean-ld 2>&1 | tail -n 1
+          chmod +x .lake/build/bin/*
           for t in lean-backend lean-link clif-decode link-check lean-ld; do test -x ".lake/build/bin/$t"; done
-      - name: Fetch the example's dependencies
-        # examples/deps builds offline from cargo's registry cache (its .cargo/config.toml), as on
-        # a developer's machine; fill the cache from its Cargo.lock
-        if: matrix.example == 'deps'
-        run: (cd examples/deps && CARGO_NET_OFFLINE=false cargo +nightly-2026-09-26 fetch --locked)
       - name: Run
         env:
+          # the runner's 4 vCPUs (fv-lean's 2 are for module builds): link-check and lean-link
+          # evaluate per function in parallel
+          LEAN_NUM_THREADS: '4'
           EX: ${{ matrix.example }}
           ARGS: ${{ matrix.args }}
           BEFORE: ${{ github.event.before }}
@@ -680,6 +870,164 @@ jobs:
           path: gate-logs
           retention-days: 14
 
+  cargo-fv-deps:
+    # #691, #734: typed and Stock-lowered functions in one crate (20 dependencies); 58 min as one
+    # job on a runner. One job per cargo test target of examples/deps (job plan reads them with
+    # `cargo metadata --no-deps`): examples/compare.sh --cargo-target-args runs `cargo test` and
+    # `cargo fv test` on that target only. Each job requires its compare.sh status 0; the gate
+    # line's verdict (SAME, binary check, pinned counts over all targets) is job
+    # cargo-fv-deps-verdict's.
+    name: cargo fv --lean-link --verified (deps, ${{ matrix.target.name }})
+    needs: [plan, exes]
+    if: ${{ !cancelled() && needs.exes.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.deps-targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/fv-lean
+        with:
+          swap-gb: '16'
+          stages: ''
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-gate-bin
+          path: .lake/build/bin
+      - name: Tools
+        timeout-minutes: 35
+        run: |
+          .github/scripts/apt-install.sh qemu-user-static llvm-18
+          rustup toolchain install nightly-2026-09-26 --profile minimal \
+            --component rustc-dev --target aarch64-unknown-linux-musl
+          rustup target add aarch64-unknown-linux-musl
+      - name: Rust build cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+            target/cg_clif
+          key: full-gate-rust-cargo-fv-${{ hashFiles('rust/rust-toolchain.toml', 'rust/**/Cargo.lock', 'scripts/build-cg-clif.sh', 'scripts/patches/cg-clif-extnames.patch') }}
+      - name: Build cg_clif and cargo fv
+        run: |
+          scripts/build-cg-clif.sh
+          (cd rust && cargo build --release -p cargo-fv -p clif-data-export -p lean-regalloc)
+          chmod +x .lake/build/bin/*
+          for t in lean-backend lean-link clif-decode link-check lean-ld; do test -x ".lake/build/bin/$t"; done
+      - name: Fetch the example's dependencies
+        # examples/deps builds offline from cargo's registry cache (its .cargo/config.toml), as on
+        # a developer's machine; fill the cache from its Cargo.lock
+        run: (cd examples/deps && CARGO_NET_OFFLINE=false cargo +nightly-2026-09-26 fetch --locked)
+      - name: Run
+        env:
+          LEAN_NUM_THREADS: '4'
+          TARGET_ARGS: ${{ matrix.target.args }}
+        run: |
+          mkdir -p shard-logs
+          rm -rf examples/deps/target/fv
+          (while sleep 300; do date -u +%T; ps -eo pid,nlwp,pcpu,rss,etimes,comm --sort=-pcpu | awk 'NR <= 9' || true; done) \
+            > shard-logs/deps.ps 2>&1 &
+          sampler=$!
+          start=$(date +%s)
+          rc=0
+          PATH="$PWD/rust/target/release:$PATH" FV_ROOT="$PWD" /usr/bin/time -v -o shard-logs/deps.time \
+            examples/compare.sh examples/deps --cargo-target-args "$TARGET_ARGS" --lean-link --verified \
+            > shard-logs/deps.log 2>&1 || rc=$?
+          kill "$sampler" 2> /dev/null || true
+          logs=$(sed -n 's/.*(logs: \(.*\))$/\1/p' shard-logs/deps.log | tail -n 1)
+          if [[ -n "$logs" && -f "$logs/fv.log" ]]; then cp "$logs/fv.log" shard-logs/deps-cargo-fv.log; fi
+          # read by cargo-fv-deps-verdict: compare.sh's status and the job's seconds
+          echo "$rc $(( $(date +%s) - start ))" > shard-logs/status.txt
+          echo "deps ($TARGET_ARGS) rc=$rc $(( $(date +%s) - start )) s: $(grep -E '^SAME|^DIFFERENT|^cargo fv: binary check' shard-logs/deps.log | tr '\n' ' ')"
+          grep -E 'Maximum resident|Elapsed' shard-logs/deps.time || true
+          tail -n 15 shard-logs/deps.log
+          exit $rc
+      - name: Binary check details
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          n=0
+          while read -r exe; do
+            n=$((n + 1))
+            mode=$(sed -E 's#.*/target/fv/([^/]+)/.*#\1#' <<< "$exe")
+            (cd examples/deps && PATH="$GITHUB_WORKSPACE/rust/target/release:$PATH" FV_ROOT="$GITHUB_WORKSPACE" \
+              cargo fv link-proof --exe "$exe" --out "$RUNNER_TEMP/bin-check-$n" --prune --mode "$mode") \
+              > "shard-logs/deps-binary-check-$n.log" 2>&1 || true
+            echo "== $exe"
+            grep -E -A1 '^ *FAIL ' "shard-logs/deps-binary-check-$n.log" | head -n 40 || true
+          done < <(sed -n -E 's/^cargo fv: binary ([^ ]+): not (verified|checked).*/\1/p' shard-logs/deps.log)
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          # not gate-*: the report's line is the verdict job's
+          name: cargo-fv-deps-shard-${{ matrix.target.name }}
+          path: shard-logs
+          retention-days: 14
+
+  cargo-fv-deps-verdict:
+    # The examples/deps gate line (as scripts/main-gate.sh): every target's compare.sh status 0 and
+    # scripts/gate-line-check.py over all targets' logs (--merge: every target SAME, the counts
+    # summed and held to the pins of scripts/gate-expected-counts.txt and of the base revision)
+    name: cargo fv --lean-link --verified (deps)
+    needs: [plan, cargo-fv-deps]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.cargo-fv-deps.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: cargo-fv-deps-shard-*
+          path: shards
+      - name: Verdict
+        env:
+          TARGETS: ${{ needs.plan.outputs.deps-targets }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          mkdir -p gate-logs
+          rc=0 secs=0 logs=()
+          mapfile -t names < <(jq -r '.[].name' <<< "$TARGETS")
+          for t in "${names[@]}"; do
+            d="shards/cargo-fv-deps-shard-$t"
+            if [[ ! -s $d/status.txt || ! -f $d/deps.log || ! -f $d/deps-cargo-fv.log ]]; then
+              echo "deps target $t: no logs"; rc=1; continue
+            fi
+            read -r s t_secs < "$d/status.txt"
+            if [[ $s != 0 ]]; then echo "deps target $t: compare.sh exit $s"; rc=1; fi
+            (( t_secs > secs )) && secs=$t_secs
+            logs+=("$d/deps.log" "$d/deps-cargo-fv.log")
+          done
+          # --base: the pins of the base revision, as in job cargo-fv
+          base="$RUNNER_TEMP/expected-counts-base.txt"
+          python3 scripts/gate-line-check.py base-pins "$base" --before "$BEFORE" || true
+          ok=0
+          verdict=$(python3 scripts/gate-line-check.py cargo-fv deps --lean-link --base "$base" \
+            --summary "$GITHUB_STEP_SUMMARY" --merge "${logs[@]}") || ok=$?
+          if [[ $rc == 0 && $ok != 0 ]]; then rc=1; fi
+          echo "cargo fv --lean-link --verified deps rc=$rc ${secs} s (${#names[@]} targets, longest): $verdict" | tee gate-logs/summary.txt
+          exit $rc
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: gate-cargo-fv-deps
+          path: gate-logs
+          retention-days: 14
+
   cargo-fv-std:
     # The std line (#1040): fv-demo with `--build-std`, so std, core and alloc are compiled by the
     # Lean backend too (2026-11-15: 32,334 of 32,455 functions, two test executables of about
@@ -692,8 +1040,8 @@ jobs:
     # build machine it took 1 h 51 min with 16 jobs and 9.7 GiB at its peak, too long for the
     # merge gate. Its 1 of 2 from #892 to #1040 went unseen for two weeks because no gate ran it.
     name: cargo fv --lean-link --verified --build-std (fv-demo, weekly)
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' && (github.event_name == 'schedule' || inputs.std) }}
+    needs: [plan, exes]
+    if: ${{ !cancelled() && needs.exes.result == 'success' && (github.event.schedule == '17 1 * * 6' || inputs.std) }}
     runs-on: ubuntu-24.04
     # GitHub-hosted runners stop a job after 6 hours
     timeout-minutes: 360
@@ -707,7 +1055,11 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '16'
-          stages: lake-full
+          stages: ''
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-gate-bin
+          path: .lake/build/bin
       - name: Tools
         timeout-minutes: 35
         run: |
@@ -730,10 +1082,11 @@ jobs:
           # patches), the sources --build-std compiles
           scripts/build-cg-clif.sh
           (cd rust && cargo build --release -p cargo-fv -p clif-data-export -p lean-regalloc)
-          lake build lean-backend lean-link clif-decode link-check lean-ld 2>&1 | tail -n 1
+          chmod +x .lake/build/bin/*
           for t in lean-backend lean-link clif-decode link-check lean-ld; do test -x ".lake/build/bin/$t"; done
       - name: Run
         env:
+          LEAN_NUM_THREADS: '4'
           BEFORE: ${{ github.event.before }}
         run: |
           mkdir -p gate-logs
@@ -789,13 +1142,16 @@ jobs:
     # The script's output does not depend on the checkout or on $HOME (#984), so an empty diff
     # here means the files were regenerated from this tree, on any machine.
     name: crate-proofs freshness
-    needs: [plan, assemble]
-    if: ${{ !cancelled() && needs.assemble.result == 'success' }}
+    needs: [plan, exes]
+    if: ${{ !cancelled() && needs.exes.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
       actions: read
       contents: read
+    env:
+      # scripts/regen-crate-proofs.sh runs the executables of job `exes` (lake-gate-bin)
+      FV_PREBUILT_BIN: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -803,7 +1159,11 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '16'
-          stages: lake-full
+          stages: ''
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-gate-bin
+          path: .lake/build/bin
       - name: Tools
         timeout-minutes: 35
         run: |
@@ -824,11 +1184,13 @@ jobs:
         run: |
           scripts/build-cg-clif.sh
           (cd rust && cargo build --release -p cargo-fv -p clif-data-export -p lean-regalloc)
-          # the executables the script runs (restored from the assembled build), all required:
+          # the executables the script runs (job `exes`, lake-gate-bin), all required:
           # without link-check `cargo fv link-proof` writes no Lean file and exits 0
-          lake build lean-backend clif-decode link-check dead-cleanup-generate 2>&1 | tail -n 1
+          chmod +x .lake/build/bin/*
           for t in lean-backend clif-decode link-check dead-cleanup-generate; do test -x ".lake/build/bin/$t"; done
       - name: Regenerate and compare
+        env:
+          LEAN_NUM_THREADS: '4'
         run: |
           mkdir -p gate-logs
           start=$(date +%s)
@@ -953,7 +1315,7 @@ jobs:
 
   report:
     name: Report
-    needs: [plan, wave1, wave2, wave3, assemble, audit, crate-proofs, crate-proofs-fresh, e2e, runtime, cargo-fv, cargo-fv-std, float-spec, unused-imports]
+    needs: [plan, wave1, wave2, wave3, wave4, assemble, exes, audit, crate-proofs, crate-proofs-fresh, e2e, runtime, cargo-fv, cargo-fv-deps, cargo-fv-deps-verdict, cargo-fv-std, float-spec, unused-imports]
     if: ${{ always() && needs.plan.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -978,11 +1340,32 @@ jobs:
         with:
           name: ci-plan
           path: report/ci-plan
+      - name: Previous runner timings
+        # the newest earlier main run's lake-module-peaks: this run's drift and new rows replace
+        # its rows, so the published table accumulates across runs (else the committed table)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=lake-module-peaks&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not)
+                   | select(.workflow_run.repository_id != null and .workflow_run.head_repository_id == .workflow_run.repository_id)
+                   | select(.workflow_run.head_branch == "main" and .workflow_run.id != (env.RUN_ID | tonumber))]
+                  | sort_by(.created_at) | last | .workflow_run.id // ""')
+          if [[ -n $run ]]; then
+            gh run download "$run" --repo "$GITHUB_REPOSITORY" -n lake-module-peaks -D report/prev-peaks
+            echo "base table: lake-module-peaks of run $run"
+          else
+            echo "no earlier lake-module-peaks: the committed table"
+          fi
       - name: Summarize
         env:
           NEEDS: ${{ toJSON(needs) }}
           # converts runner seconds to the timing table's units for the drift check (as in Plan)
           TIME_SCALE: ${{ vars.FULL_GATE_TIME_SCALE || '2.0' }}
+          # the drift check's base table when the step above found one
+          PEAKS_BASE: report/prev-peaks/lake-module-peaks.tsv
         run: python3 .github/scripts/full-gate-report.py report > report.md && cat report.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:

@@ -83,6 +83,9 @@ jobs:
       - name: Prepare stock inputs and shard plan
         id: prepare
         if: steps.exact.outputs.cache-hit != 'true'
+        env:
+          # the newest Full gate runner timings (lake-module-peaks artifact; the job reads actions)
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash .github/scripts/stock-comparison-plan.sh target/ci-lean "$RUNNER_TEMP/stock-lean-base" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "epoch=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
