@@ -1,3 +1,4 @@
+import FV.Backend.Proof.StockD0Code
 import FV.Backend.Proof.DriverCheckCF
 import FV.Backend.SemanticNICheck
 import FV.E2E.LinkCheck
