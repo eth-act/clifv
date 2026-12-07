@@ -4,15 +4,20 @@ Constant-level references, to find imports that serialize the build for a few le
 
 usage: lake env lean --run scripts/shake/Refs.lean <out.jsonl> <modules.txt>
 
-One JSON line per constant of a listed module: {"c": name, "m": module, "aux": bool,
-"priv": bool, "pos": [line, endLine] or null, "refs": [[constant, module], ...]} where refs are
-the constants of FV/FVTest/Corpus modules that its type or value mentions (other than itself), and
-pos is the declaration's source range (for constants with one).
+One JSON line per constant of a listed module: {"c": name, "m": module, "k": kind, "aux": bool,
+"priv": bool, "pos": [line, endLine] or null, "refs": [[constant, module], ...]} where kind is
+one of thm, def, opaque, axiom, induct, ctor, rec, quot, refs are the constants of
+FV/FVTest/Corpus modules that its type or value mentions (other than itself), and pos is the
+declaration's source range (for constants with one).
 -/
 import Lean
 open Lean
 
 def internal (m : Name) : Bool := m.getRoot == `FV || m.getRoot == `FVTest || m.getRoot == `Corpus
+
+def kind : ConstantInfo → String
+  | .thmInfo _ => "thm" | .defnInfo _ => "def" | .opaqueInfo _ => "opaque" | .axiomInfo _ => "axiom"
+  | .inductInfo _ => "induct" | .ctorInfo _ => "ctor" | .recInfo _ => "rec" | .quotInfo _ => "quot"
 
 def main (args : List String) : IO UInt32 := do
   let [outPath, listPath] := args | throw <| .userError "usage: Refs.lean <out.jsonl> <modules.txt>"
@@ -38,7 +43,7 @@ def main (args : List String) : IO UInt32 := do
         | .ok (some r) => pure (Json.arr #[r.range.pos.line, r.range.endPos.line])
         | _ => pure Json.null
       let user := (privateToUserName? ci.name).getD ci.name
-      h.putStrLn (Json.mkObj [("c", toString ci.name), ("m", toString m),
+      h.putStrLn (Json.mkObj [("c", toString ci.name), ("m", toString m), ("k", kind ci),
         ("aux", user.isInternalDetail), ("priv", isPrivateName ci.name), ("pos", pos),
         ("refs", Json.arr out)]).compress
   return 0
