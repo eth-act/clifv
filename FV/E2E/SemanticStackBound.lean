@@ -1,3 +1,4 @@
+import FV.E2E.SemanticStackBoundDefs
 import FV.E2E.ProductionStackBound
 import FV.E2E.SemanticPreparedPipeline
 
@@ -6,8 +7,6 @@ budget algorithm, machine semantics and successful generated-proof stages. -/
 set_option autoImplicit false
 namespace E2E.SemanticStackBound
 open Backend Backend.Proof Backend.Proof.Driver E2E.LinkCheck E2E.StackBound
-
-abbrev CompilerInput := E2E.ProductionStackBound.CompilerInput
 
 def okB (I : CompilerInput) : Bool := okRSemanticNI I.stage I.toLinkInput I.results
 
