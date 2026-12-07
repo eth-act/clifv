@@ -437,6 +437,32 @@ class Workflow(unittest.TestCase):
         self.assertEqual(pick(named, fork[:1]), [])
         self.assertEqual(pick(named, fork[2:]), [])
 
+    @unittest.skipUnless(shutil.which("jq"), "needs jq (present on the CI runners)")
+    def test_executables_baseline_only_from_runs_of_this_repository(self):
+        # job exes's lake-exes: the same filter (#1021); any branch of ours only by hand (base-run)
+        text = (HERE.parent / ".github/workflows/full-gate.yml").read_text()
+        step = text[text.index("      - name: Find executables baseline\n"):text.index("      - name: Plan executables\n")]
+        (program,) = re.findall(r"--jq '(.*?)'\)", step, re.S)
+
+        def artifact(run, branch, created, head_repo=1, repo=1, expired=False):
+            return {"expired": expired, "created_at": created,
+                    "workflow_run": {"id": run, "head_sha": f"{run:040x}", "head_branch": branch,
+                                     "repository_id": repo, "head_repository_id": head_repo}}
+
+        def pick(artifacts, base_run=""):
+            r = subprocess.run(["jq", "-r", program], input=json.dumps({"artifacts": artifacts}), text=True,
+                               capture_output=True,
+                               env={"OWN_BRANCH": "agent/x", "BASE_RUN": base_run, "PATH": os.environ["PATH"]})
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout.split()
+
+        ours = [artifact(1, "main", "2026-11-01"), artifact(2, "agent/x", "2026-11-02"), artifact(3, "agent/y", "2026-11-09")]
+        fork = [artifact(7, "main", "2026-11-10", head_repo=2), artifact(9, "main", "2026-11-12", head_repo=None, repo=None)]
+        self.assertEqual(pick(ours + fork), ["2", f"{2:040x}"])
+        self.assertEqual(pick(ours[:1] + [artifact(4, "main", "2026-11-05", expired=True)]), ["1", f"{1:040x}"])
+        self.assertEqual(pick(ours[2:], base_run="3"), ["3", f"{3:040x}"])
+        self.assertEqual(pick(fork, base_run="7"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

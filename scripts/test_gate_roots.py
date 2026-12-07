@@ -3,9 +3,9 @@ import pathlib, subprocess, sys, tomllib, unittest
 HERE = pathlib.Path(__file__).resolve().parent
 
 
-def run(*a):
+def run(*a, ok=True):
     r = subprocess.run([sys.executable, str(HERE / "gate-roots.py"), *a], capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr
+    assert (r.returncode == 0) == ok, r.stderr
     return r.stdout.splitlines()
 
 
@@ -30,6 +30,24 @@ class GateRoots(unittest.TestCase):
     def test_evidence_module_outside(self):
         # imported only by docs/research/*-axioms.lean
         self.assertNotIn("FV.Backend.Proof.StockCmpZero32EqAllValuesWitness", self.closure)
+
+
+class ExeRoots(unittest.TestCase):
+    def test_exe_root(self):
+        self.assertEqual(run("--exes", "lean-backend", "lean-link"),
+                         ["FVTest.Backend.Main", "FVTest.Link.LeanLinkMain"])
+
+    def test_exe_closure_without_proof_tables(self):
+        # the gate executables do not import the optimizer proofs or the isel certificates
+        # (#1293): job `exes` builds this closure by itself
+        out = set(run("--exes", "lean-backend", "lean-link", "--closure"))
+        self.assertIn("FVTest.Backend.Main", out)
+        self.assertTrue(out <= set(run("--closure")))
+        for m in ("FV.Opt.Proof.RuleShifts1", "FV.Backend.Proof.DefGenTab", "FV.Backend.Proof.IselPrgTab"):
+            self.assertNotIn(m, out)
+
+    def test_unknown_exe(self):
+        run("--exes", "no-such-exe", ok=False)
 
 
 if __name__ == "__main__":

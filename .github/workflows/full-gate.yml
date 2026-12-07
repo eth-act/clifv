@@ -11,13 +11,14 @@ name: Full gate
 # import closure is evidence: a failure in it turns the nightly report on #261 RED.
 #
 # The Lean build is split by scripts/ci-build-plan.py into up to four waves of parallel shards;
-# Lake outputs move between jobs as `lake cache stage` directories (artifacts). The gate lines
-# start from the waves' outputs: job `exes` links the gate executables (`lake-gate-bin`) for the
-# run-time and cargo fv lines; the audits and crate-proofs restore the stages. The assembled
-# build of a main commit (`lake-full`) is the baseline of later runs: only modules whose sources
-# differ from the baseline commit, and their importers, are rebuilt; GREEN needs it complete. The
-# modules that read other files while they elaborate are elaborated again on every run
-# (scripts/elab-inputs.py, #1012).
+# Lake outputs move between jobs as `lake cache stage` directories (artifacts). Beside the waves,
+# job `exes` builds the import closure of the gate executables' roots on one runner, from the
+# newest `lake-exes` (its own outputs in an earlier run), and links them (`lake-gate-bin`) for the
+# run-time and cargo fv lines; the audits and crate-proofs restore the waves' stages. The
+# assembled build of a main commit (`lake-full`) is the baseline of later runs: only modules whose
+# sources differ from the baseline commit, and their importers, are rebuilt; GREEN needs it
+# complete. The modules that read other files while they elaborate are elaborated again on every
+# run (scripts/elab-inputs.py, #1012).
 on:
   push:
     branches: [main]
@@ -76,6 +77,8 @@ jobs:
       contents: read
     outputs:
       base-run: ${{ steps.base.outputs.run }}
+      exes-base-run: ${{ steps.exesbase.outputs.run }}
+      exes-base-artifact: ${{ steps.exesbase.outputs.artifact }}
       targets-mode: ${{ steps.mode.outputs.mode }}
       deps-targets: ${{ steps.deps.outputs.targets }}
       wave1: ${{ steps.plan.outputs.wave1 || '[]' }}
@@ -224,10 +227,73 @@ jobs:
             --budget "$FV_CI_BUDGET" --heavy "$FV_CI_HEAVY" --max-jobs "$FV_CI_MAX_JOBS" \
             --mem-model "${FV_CI_MEM_MODEL:-rss}" \
             --out ci-plan.json --github-output --targets-file lean-targets.txt | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Find executables baseline
+        id: exesbase
+        if: steps.base.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWN_BRANCH: ${{ github.ref_name }}
+          BASE_RUN: ${{ inputs.base-run }}
+          FULL_RUN: ${{ steps.base.outputs.run }}
+          FULL_SHA: ${{ steps.base.outputs.sha }}
+          FULL_MISSING: ${{ steps.base.outputs.missing }}
+        run: |
+          # Job `exes` builds the closure of the gate executables' roots by itself (no waves):
+          # from the newest `lake-exes` (that job's outputs in an earlier run, ~2 GB: the closure's
+          # module archives and object files) of a run on main or on this branch (with `base-run`:
+          # that run's), else from the baseline lake-full. Content-addressed like lake-full, so
+          # any is safe: what differs is built again. Same repository filter as the baseline step.
+          read -r run sha < <(gh api "repos/$GITHUB_REPOSITORY/actions/${BASE_RUN:+runs/$BASE_RUN/}artifacts?name=lake-exes&per_page=100" \
+            --jq '[.artifacts[] | select(.expired | not)
+                   | select(.workflow_run.repository_id != null and .workflow_run.head_repository_id == .workflow_run.repository_id)
+                   | select((env.BASE_RUN // "") != "" or .workflow_run.head_branch == "main" or .workflow_run.head_branch == env.OWN_BRANCH)]
+                  | sort_by(.created_at) | last | "\(.workflow_run.id // "") \(.workflow_run.head_sha // "")"') || true
+          if [[ -n "${sha:-}" ]] && ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+            git fetch -q --depth 1 origin "$sha" || true
+          fi
+          if [[ -n "${run:-}" ]] && git cat-file -e "$sha^{commit}" 2>/dev/null; then
+            art=lake-exes missing=
+          elif [[ -n $FULL_RUN ]]; then
+            run=$FULL_RUN sha=$FULL_SHA art=lake-full missing=$FULL_MISSING
+          else
+            echo "no baseline: job exes builds every module of the closure"
+            exit 0
+          fi
+          echo "executables baseline: $art of run $run, commit $sha"
+          { echo "run=$run"; echo "sha=$sha"; echo "artifact=$art"; echo "missing=$missing"; } >> "$GITHUB_OUTPUT"
+      - name: Plan executables
+        # the plan's view of job exes's build (lake-serial-build.py there finds the out-of-date
+        # modules itself, from Lake's traces): for the step summary and the report
+        continue-on-error: true
+        env:
+          BASE: ${{ steps.exesbase.outputs.sha }}
+          ART: ${{ steps.exesbase.outputs.artifact }}
+          MISSING: ${{ steps.exesbase.outputs.missing }}
+          PEAKS: ${{ steps.peaks.outputs.peaks }}
+          TIME_SCALE: ${{ vars.FULL_GATE_TIME_SCALE || '2.0' }}
+          RAM: ${{ vars.FULL_GATE_RAM || '15G' }}
+          FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET || '15G' }}
+          FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY || '12G' }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '3' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
+        run: |
+          set -o pipefail
+          read -r -a exes <<< "$GATE_EXES"
+          python3 scripts/gate-roots.py --exes "${exes[@]}" > exes-roots.txt
+          echo "#### Job exes (one runner, from ${ART:-no baseline})" >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/ci-build-plan.py ${BASE:+--base "$BASE"} ${MISSING:+--missing "$MISSING"} \
+            ${PEAKS:+--profile scripts/lake-module-peaks.tsv --profile "$PEAKS"} \
+            --shards 1 --waves 1 --single-shard-max 1e9 \
+            --time-scale "$TIME_SCALE" --prefix-scale FV.Opt.Proof.=1.5 --ram "$RAM" \
+            --budget "$FV_CI_BUDGET" --heavy "$FV_CI_HEAVY" --max-jobs "$FV_CI_MAX_JOBS" \
+            --mem-model "${FV_CI_MEM_MODEL:-rss}" \
+            --out exes-plan.json --targets-file exes-roots.txt | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-plan
-          path: ci-plan.json
+          path: |
+            ci-plan.json
+            exes-plan.json
           retention-days: 7
 
   wave1:
@@ -399,13 +465,19 @@ jobs:
           exit 1
 
   exes:
-    # the gate executables, linked from the waves' outputs (every module is built there), so the
-    # run-time and cargo fv lines start without waiting for assemble
+    # The gate executables, built on one runner from the import closure of their roots alone
+    # (scripts/gate-roots.py --exes: about 1,050 modules, no proof tables) beside the waves, so
+    # the run-time and cargo fv lines wait for neither the waves nor assemble. The newest
+    # `lake-exes` (this job's outputs in an earlier run; else the baseline lake-full, step "Find
+    # executables baseline") restores the closure, and only its out-of-date modules are built here
+    # (without a baseline, all of them: about 1.5 h, still before a cold build's waves end). The
+    # waves build the same commit's modules for lake-full; assemble's completeness check of that
+    # build still decides GREEN.
     name: Gate executables
-    needs: [plan, wave1, wave2, wave3, wave4]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
-    timeout-minutes: 120
+    timeout-minutes: 300
     permissions:
       actions: read
       contents: read
@@ -416,18 +488,54 @@ jobs:
       - uses: ./.github/actions/fv-lean
         with:
           swap-gb: '24'
-          base-run-id: ${{ needs.plan.outputs.base-run }}
-          stages: stage-w*
+          base-run-id: ${{ needs.plan.outputs.exes-base-run }}
+          base-artifact: ${{ needs.plan.outputs.exes-base-artifact || 'lake-full' }}
       - name: Build the gate executables
+        id: build
+        env:
+          FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET }}
+          FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL }}
+          BASE_ARTIFACT: ${{ needs.plan.outputs.exes-base-artifact }}
         run: |
           set -o pipefail
           read -r -a exes <<< "$GATE_EXES"
+          out=$RUNNER_TEMP/exes
+          mkdir -p "$out"
+          mapfile -t roots < <(python3 scripts/gate-roots.py --exes "${exes[@]}")
+          python3 scripts/gate-roots.py --exes "${exes[@]}" --closure > "$out/modules.txt"
+          echo "${#roots[@]} roots, $(wc -l < "$out/modules.txt") modules in their closure"
           start=$(date +%s)
+          # the closure's out-of-date modules, with a shard's limits (.github/scripts/full-gate-shard.sh)
+          python3 scripts/lake-serial-build.py --out "$out/sched" --record "$out/peaks.tsv" \
+            --budget "${FV_CI_BUDGET:-15G}" --heavy "${FV_CI_HEAVY:-12G}" --heavy-avail 0 \
+            --pause-avail 1G --max-jobs "${FV_CI_MAX_JOBS:-3}" --margin 1.0 --max-cap 48G \
+            --mem-model "${FV_CI_MEM_MODEL:-rss}" --retry-failed --drift-time-scale 0 \
+            "${roots[@]}"
+          echo "modules: $(( $(date +%s) - start )) s"
           lake build "${exes[@]}" 2>&1 | tail -n 20
-          echo "lake build: $(( $(date +%s) - start )) s"
+          echo "modules and link: $(( $(date +%s) - start )) s"
           mkdir -p "$RUNNER_TEMP/gate-bin"
           for t in "${exes[@]}"; do cp ".lake/build/bin/$t" "$RUNNER_TEMP/gate-bin/"; done
           du -sh "$RUNNER_TEMP/gate-bin"
+          # The next run's lake-exes: the closure's module archives and object files. Listing them
+          # (-o) packs every module's archive again (Lake 4.34; about 3 min here), so a run that
+          # restored lake-exes and built no module of it publishes none: that lake-exes still holds
+          # every output (the next run takes the newest one).
+          built=$(sed -n 's/.* END [0-9]*\/[0-9]* ok, \([0-9]*\) built,.*/\1/p' "$out/sched/sched.log" | tail -n 1)
+          if [[ $BASE_ARTIFACT == lake-exes && $built == 0 ]]; then
+            echo "no module built: no new lake-exes"
+            exit 0
+          fi
+          lake build --no-build "${exes[@]}" -o "$out/all-outputs.jsonl" > "$out/outputs.log" 2>&1 \
+            || { tail -n 40 "$out/outputs.log"; exit 1; }
+          # not the executables (the outputs without an extension; linking them takes seconds)
+          jq -c 'select(type != "array" or (.[1] | type != "string" or contains(".")))' \
+            "$out/all-outputs.jsonl" > "$out/outputs.jsonl"
+          lake cache stage "$out/outputs.jsonl" "$out/stage"
+          echo "lake-exes: $(du -sh "$out/stage" | cut -f1), $(find "$out/stage" -type f | wc -l) files, $(( $(date +%s) - start )) s"
+          echo "stage=1" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: lake-gate-bin
@@ -435,6 +543,26 @@ jobs:
           compression-level: 6
           retention-days: 3
           if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.build.outputs.stage == '1'
+        with:
+          name: lake-exes
+          path: ${{ runner.temp }}/exes/stage
+          # ltar archives are compressed already
+          compression-level: 0
+          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        # the scheduler logs, as a shard's: the report's shard table and timing drift
+        if: always()
+        with:
+          name: shard-logs-exes
+          path: |
+            ${{ runner.temp }}/exes/modules.txt
+            ${{ runner.temp }}/exes/peaks.tsv
+            ${{ runner.temp }}/exes/sched
+          retention-days: 14
+          if-no-files-found: ignore
 
   audit:
     name: Axiom audits

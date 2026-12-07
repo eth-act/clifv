@@ -1205,7 +1205,9 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     `timeout-minutes: 35`, so a mirror outage fails the step within 35 minutes, not at the
     job limit (#726: a hung `apt-get update` and HTTP 503s turned main's record red twice on 2026-11-19).
     Contributors fill their `FV_LAKE_CACHE` from these builds with `scripts/fetch-lake-cache.sh`.
-    Then the job `exes` links the gate executables from the waves' outputs (`lake-gate-bin`), one job
+    Beside the waves, the job `exes` builds the import closure of the gate executables' roots on one
+    runner, from the newest `lake-exes` (its own outputs in an earlier run) or else the baseline
+    `lake-full`, and links the gate executables (`lake-gate-bin`); after the waves one job
     assembles every target and executable (`lake-full`, required for GREEN), and the gate jobs run
     every line of `scripts/main-gate.sh` (#998; since
     2026-11-11 a run on a PR's branch is the merge train's gate): `scripts/axiom-audit.py`,
