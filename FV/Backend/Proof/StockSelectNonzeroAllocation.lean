@@ -56,7 +56,7 @@ theorem stock_select_nonzero_actual_allocation {f : Clif.Function} {ctx : Ctx}
     · rw [finish]; exact Nat.le_refl _
     · rw [complete,finish]; rfl
     · rw [complete]; rfl
-  case i64 | f64 =>
+  case i64 | f64 | i8x8 | i16x4 | i32x2 | f32x2 =>
     obtain ⟨_,key,_,producer,finish⟩ := stock_select_nonzero_wide_emitter_observed inv true enoughEmit typed emitter
     rw [producer] at consumer
     obtain ⟨_,_,_,_,_,_,output,complete⟩ := stock_select_zero_observed data_program ctx rfl enoughSelect width
@@ -65,6 +65,7 @@ theorem stock_select_nonzero_actual_allocation {f : Clif.Function} {ctx : Ctx}
     · rw [finish]; exact Nat.le_refl _
     · rw [complete,finish]; rfl
     · rw [complete]; rfl
-  case i128 => simp [Clif.Ty.width] at conditionWidth
+  case i128 | i8x16 | i16x8 | i32x4 | i64x2 | f32x4 | f64x2 =>
+    simp [Clif.Ty.width] at conditionWidth
   case f16 => exact absurd rfl h16
 end Backend.Stock.Proof.ScalarSelect

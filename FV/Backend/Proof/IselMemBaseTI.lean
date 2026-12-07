@@ -43,7 +43,7 @@ theorem CtxTW.resTysE {f : Clif.Function} {ctx : Ctx} (h : CtxTW f ctx) {ii : Na
           revert this; cases q.ty <;> decide
       | _ => simp [Compile.isCallIndirect] at hci
   revert hm hnf
-  cases ty <;> simp [mCTys, eCTys, CTy.ofClif, Clif.Ty.isFloat]
+  cases ty <;> simp [mCtxTy, mCTys, eCTys, CTy.ofClif, Clif.Ty.isFloat]
 
 /-- **The result types of a subset-E instruction of a typed context are E's.** -/
 theorem CtxT.resTysE {f : Clif.Function} {ctx : Ctx} (h : CtxT f ctx) {ii : Nat} {info : IInfo}

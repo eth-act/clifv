@@ -56,9 +56,28 @@ theorem tysOf_okTF {f : Clif.Function} (hXE : f.externs.all (Compile.sigE ·.2.s
   simp only [tysOf, he, Clif.resultTypes_float, Option.getD_some, List.mem_singleton] at ht
   subst ht
   rw [he] at hk
-  rcases args with _ | ⟨x, _ | ⟨y, _ | ⟨z, zs⟩⟩⟩ <;> cases op <;> cases ty <;>
-    simp_all [Compile.fArithET, Compile.fCvtET, Compile.fCmpET, Clif.floatResTy, valTyOk, eTy,
-      fTyOk, fCvtTyOk, fBinaryOpcode, fUnaryOpcode, fCvtOpcode, Clif.Ty.isFloat, Clif.Ty.isInt]
+  have hty : ty = .f32 ∨ ty = .f64 ∨ ty = .i32 ∨ ty = .i64 := by
+    have arith : ty.isArithFloat = true → ty = .f32 ∨ ty = .f64 ∨ ty = .i32 ∨ ty = .i64 := by
+      cases ty <;> simp
+    rcases hk with hk | hk | hk
+    · unfold Compile.fArithET at hk
+      simp only [Bool.and_eq_true] at hk
+      have h := hk.2
+      unfold fTyOk at h
+      split at h <;> simp_all
+    · unfold Compile.fCvtET at hk
+      split at hk
+      · simp only [Bool.and_eq_true] at hk
+        have h := hk.2
+        unfold fCvtTyOk at h
+        split at h <;> simp_all
+      · simp at hk
+    · unfold Compile.fCmpET at hk
+      split at hk
+      · simp only [Bool.and_eq_true] at hk
+        simp_all
+      · simp at hk
+  rcases hty with rfl | rfl | rfl | rfl <;> cases op <;> rfl
 
 /-- `blockC_ofT` on the float scope. -/
 theorem blockC_ofTF {f : Clif.Function} (hETF : Compile.functionETF f = true)

@@ -145,7 +145,7 @@ theorem pinv_buildT (hdom : dominatedB f = true) (hs : LowerScopeT f)
     rw [hres] at ht
     obtain ⟨ty, hty, rfl⟩ := List.mem_map.mp ht
     have hnf := resTy_not_float hET hE (hctx.data j info c hi hc) hrt hty
-    revert hM hnf; cases ty <;> simp [mCTys, eCTys, CTy.ofClif, Clif.Ty.isFloat]
+    revert hM hnf; cases ty <;> simp [mCtxTy, mCTys, eCTys, CTy.ofClif, Clif.Ty.isFloat]
   -- termIntOf
   · intro B hB x hx t ht
     refine sp.eCTys_of_not_floatDef ht fun hfd => ?_

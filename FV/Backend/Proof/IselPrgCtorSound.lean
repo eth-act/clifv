@@ -88,6 +88,10 @@ theorem retRegsC_len : ∀ {cs : List RegClass} {nx nv : Nat} {ps : List Reg},
       simp [retRegsC_len hq]
     · cases h
 
+/-- Without native Q memory, the call-argument locations are `sigArgLocs`'s. -/
+private theorem sigArgLocsWithQMem_false (s : Clif.Signature) :
+    sigArgLocsWithQMem false s = sigArgLocs s := rfl
+
 set_option maxHeartbeats 4000000 in
 /-- Every alternative of `actor`'s dispatch past the type predicates is sound. -/
 theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : tyPred id = none) :
@@ -403,7 +407,7 @@ theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : ty
     split
     · exact CS.fin_ok ⟨_, rfl, _, rfl⟩
     · rename_i he
-      rw [hl] at he
+      rw [sigArgLocsWithQMem_false, hl] at he
       cases he
     · rename_i hmn _
       exact (CS.single_mapM_ne hmn (fun _ => rfl) h1).elim
@@ -417,7 +421,7 @@ theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : ty
     split
     · exact CS.fin_ok ⟨_, rfl, _, rfl⟩
     · rename_i he
-      rw [hl] at he
+      rw [sigArgLocsWithQMem_false, hl] at he
       cases he
     · rename_i hmn _
       exact (CS.single_mapM_ne hmn (fun _ => rfl) h1).elim
@@ -503,7 +507,7 @@ theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : ty
     obtain ⟨_, rfl, ds, rfl⟩ := hw4
     obtain ⟨⟨locs, k⟩, hl⟩ := hs.1
     red_safe externCtor
-    rw [hl]
+    rw [sigArgLocsWithQMem_false, hl]
     exact CS.fin_ok ⟨_, rfl, _, rfl⟩
   -- gen_call_info (`try_call` signature)
   · intro n1 n2 n3 n4 x1 x2; cintro; gl6; cok
@@ -514,7 +518,7 @@ theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : ty
     obtain ⟨_, rfl, ds, rfl⟩ := hw4
     obtain ⟨⟨locs, k⟩, hl⟩ := hs.1
     red_safe externCtor
-    rw [hl]
+    rw [sigArgLocsWithQMem_false, hl]
     exact CS.fin_ok ⟨_, rfl, _, rfl⟩
   -- gen_call_ind_info (signature)
   · intro n1 r n3 n4 x1; cintro; gl5
@@ -527,7 +531,7 @@ theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : ty
       obtain ⟨_, rfl, ds, rfl⟩ := hw4
       obtain ⟨⟨locs, k⟩, hl⟩ := hs.1
       red_safe externCtor
-      rw [hl]
+      rw [sigArgLocsWithQMem_false, hl]
       exact CS.fin_ok ⟨_, rfl, _, rfl⟩
     · cases h
   -- gen_call_ind_info (`try_call` signature)
@@ -541,7 +545,7 @@ theorem actor_none_sound (hP : PInv f ctx) (id : TermId) (as : List PA) (hp : ty
       obtain ⟨_, rfl, ds, rfl⟩ := hw4
       obtain ⟨⟨locs, k⟩, hl⟩ := hs.1
       red_safe externCtor
-      rw [hl]
+      rw [sigArgLocsWithQMem_false, hl]
       exact CS.fin_ok ⟨_, rfl, _, rfl⟩
     · cases h
   -- use_fp16

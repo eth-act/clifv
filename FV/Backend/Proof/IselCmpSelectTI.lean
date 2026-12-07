@@ -58,15 +58,15 @@ theorem select_ruleOkTI (F : BitVec 64 → Prop) (isem : Sem) (MR : MemRelT) (en
   rw [hres] at h659
   simp only [List.map_cons, List.map_nil, List.head?_cons, Option.getD_some,
     ofClif_int_width (isInt_of_eTy hety)] at h659
-  have hC := is_nonzero_cmp_okT hp hco hR hctx (hxi := hops c (by rw [intArgs_select_int hnf]; simp)) (hn := by omega) hvb h650
+  have hC := is_nonzero_cmp_okT hp hco hR hctx (hxi := hops c (by simp [intArgs_select_int hnf])) (hn := by omega) hvb h650
   obtain ⟨mf, cond, rx, ry, hflag, hrx, hry, rfl, hs⟩ :=
     lower_select_ok hp hco (hn := by omega) (cmp_eTy_widths hety) hC.shape h659
   rw [ctor_output'] at hout
   obtain ⟨rfl, rfl⟩ := hout
   have hx := hvb x rx hrx
   have hy := hvb y ry hry
-  rw [hctx.valueRegI x rx hrx (hops x (by rw [intArgs_select_int hnf]; simp))] at hs
-  rw [hctx.valueRegI y ry hry (hops y (by rw [intArgs_select_int hnf]; simp))] at hs
+  rw [hctx.valueRegI x rx hrx (hops x (by simp [intArgs_select_int hnf]))] at hs
+  rw [hctx.valueRegI y ry hry (hops y (by simp [intArgs_select_int hnf]))] at hs
   obtain ⟨hmono, ms, hf, hsem⟩ := condCode_csel hR hC hflag hx hy
   rw [hs]
   refine ⟨ms, hf.emitted, _, rfl, lowerInstOk_runs hMR hf.mono hf.defs rfl ?_⟩

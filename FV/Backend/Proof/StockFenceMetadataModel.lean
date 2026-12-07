@@ -20,10 +20,10 @@ private def bodyFull (start bi : Nat) (x : Clif.Stmt × Nat) (s : BodyState) :
     Id (ForInStep BodyState) :=
   if colored x.1.inst then
     pure (.yield (s.1.set! (start+x.2) bi,s.2.1.set! (start+x.2) s.2.2.2,
-      s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2+1))
+      s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2+1))
   else
     pure (.yield (s.1.set! (start+x.2) bi,s.2.1,
-      s.2.2.1.set! (start+x.2) (instArgs x.1.inst),s.2.2.2))
+      s.2.2.1.set! (start+x.2) x.1.inst.operands,s.2.2.2))
 
 private def blockFull (ranges : Array (Nat × Nat)) (x : Clif.Block × Nat) (s : FullState) :
     Id (ForInStep FullState) := do
@@ -54,9 +54,9 @@ private theorem body_project (start bi : Nat) (xs : List (Clif.Stmt × Nat)) (s 
   let next : BodyState → Clif.Stmt × Nat → BodyState := fun q x =>
     if colored x.1.inst then
       (q.1.set! (start+x.2) bi,q.2.1.set! (start+x.2) q.2.2.2,
-        q.2.2.1.set! (start+x.2) (instArgs x.1.inst),q.2.2.2+1)
+        q.2.2.1.set! (start+x.2) x.1.inst.operands,q.2.2.2+1)
     else (q.1.set! (start+x.2) bi,q.2.1,
-        q.2.2.1.set! (start+x.2) (instArgs x.1.inst),q.2.2.2)
+        q.2.2.1.set! (start+x.2) x.1.inst.operands,q.2.2.2)
   exact forIn_project (fun q : BodyState => (q.2.1,q.2.2.2)) (bodyFull start bi) next
     (bodyNext start) (by intro x q; unfold bodyFull next; split <;> rfl)
     (by intro q x; unfold next bodyNext; split <;> rfl) xs s

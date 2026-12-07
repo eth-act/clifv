@@ -44,6 +44,7 @@ def instWords : MInst → Nat
   | .jtSequence _ ts _ _ _ => 7 + ts.length
   | .condBr .. | .testBitAndBranch .. | .tryCall .. | .trapIf .. | .loadExtNameGot ..
   | .loadExtNameNear .. => 2
+  | .vecCSel .. => 4
   | .rets _ => 7
   | _ => 1
 
