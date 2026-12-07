@@ -1,3 +1,4 @@
+import FV.Link.MidPairDefs
 import FV.Opt.MidValCond
 import FV.Opt.Proof.MidValCondProg
 
@@ -18,20 +19,6 @@ itself). `lean-link` and `link-check` re-decide every pair on the bundle's own t
 -/
 
 namespace Link
-
-/-- **The per-function decision** (module doc): `g` is `f`, or the certificate and hints `emitC`
-computes for the pair pass the re-check `checkCertC` against `f` after constant-phi removal. -/
-def midPairB (f g : Clif.Function) : Bool :=
-  decide (f = g) ||
-    match Opt.MidVal.emitC (Opt.ConstPhi.run f) g with
-    | .ok (c, h) => Opt.MidVal.checkCertC (Opt.ConstPhi.run f) g c h
-    | .error _ => false
-
-/-- **The decision on two programs' function lists**: pointwise `midPairB`, equal lengths. -/
-def midValidatedB : List Clif.Function → List Clif.Function → Bool
-  | [], [] => true
-  | f :: fs, g :: gs => midPairB f g && midValidatedB fs gs
-  | _, _ => false
 
 /-- What `midPairB` decides: the same function, or a certificate and hints passing the re-check. -/
 theorem midPairB_sound {f g : Clif.Function} (h : midPairB f g = true) :

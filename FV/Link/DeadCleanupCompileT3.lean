@@ -1,3 +1,4 @@
+import FV.Link.DeadCleanupCompileT3Defs
 import FV.Link.DeadCleanupCompileT
 import FV.E2E.LinkScopeInputT3
 
@@ -16,19 +17,6 @@ namespace Link.DeadCleanup
 set_option autoImplicit false
 
 open E2E E2E.LinkCheck E2E.BinCheck E2E.Elf E2E.DeadCleanupBinary E2E.DeadCleanupExecBytes Backend LinkSpec
-
-/-- The error on an input outside `InScopeP` and `InScopeInT3`. -/
-def outOfScopeT3Msg : String := "the input is outside the verified subset (InScopeP, InScopeInT3)"
-
-/-- **The executable compiler with the decider-free typed scope**: `compileExe` on `InScopeP`;
-on `InScopeInT3` the Lean linker followed by the output checks `OutOkTCleanup`. -/
-def compileExeT3 (S : LinkSpec) (file0 : ByteArray) : Except String ByteArray :=
-  if inScopePar S.input0 then leanLink S file0
-  else if InScopeInT3 S.input0 then
-    match leanLink S file0 with
-    | .ok file => if OutOkTCleanup S.inputCleanup then .ok file else .error outOkTMsg
-    | .error e => .error e
-  else .error outOfScopeT3Msg
 
 /-- **`compileExeT3` is `compileExe` on `InScopeP`**. -/
 theorem compileExeT3_eq {S : LinkSpec} (hin : InScopeP S.input0 = true) (file0 : ByteArray) :

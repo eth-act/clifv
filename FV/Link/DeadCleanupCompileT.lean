@@ -1,3 +1,4 @@
+import FV.Link.DeadCleanupCompileTDefs
 import FV.Link.DeadCleanupExeT
 import FV.Link.ExeInputReachCleanupIn
 import FV.Link.DeadCleanupCompileTFast
@@ -19,33 +20,6 @@ The typed checks run in their std-sized forms (`FV/Link/DeadCleanupCompileTFast.
 namespace Link.DeadCleanup
 set_option autoImplicit false
 open E2E E2E.LinkCheck E2E.BinCheck E2E.Elf E2E.DeadCleanupBinary E2E.DeadCleanupExecBytes Backend LinkSpec
-
-/-- The error on a typed input whose `leanLink` output fails `OutOkTCleanup`. -/
-def outOkTMsg : String := "the typed input's compiled code fails the output checks (OutOkTCleanup)"
-
-/-- The error on an input outside `InScopeP` and `InScopePT`. -/
-def outOfScopeTMsg : String := "the input is outside the verified subset (InScopeP, InScopePT)"
-
-/-- The error on a typed-`try_call` input whose `leanLink` output fails the dead-cleanup
-checker. -/
-def outOkTCMsg : String :=
-  "the typed input's compiled code fails the dead-cleanup checker (okBCleanupT)"
-
-/-- **The executable compiler with the typed scope**: `compileExe` on `InScopeP`; on
-`InScopePT` the Lean linker followed by the output checks `OutOkTCleanup`. Both typed checks are
-evaluated in their std-sized forms (`inScopePTPar`, `outOkTFast`: hash maps, the pipeline once
-in parallel; equal to `InScopePT`, `OutOkTCleanup S.inputCleanup`, S11e6). -/
-def compileExeT (S : LinkSpec) (file0 : ByteArray) : Except String ByteArray :=
-  if inScopePar S.input0 then leanLink S file0
-  else if inScopePTPar S.input0 then
-    match leanLink S file0 with
-    | .ok file => if outOkTFast S then .ok file else .error outOkTMsg
-    | .error e => .error e
-  else
-    match leanLink S file0 with
-    | .ok file =>
-      if okBCleanupTFast S.inputCleanup then .ok file else .error outOkTCMsg
-    | .error e => .error e
 
 /-- `InScopePT` reads the program and the CLIF image's symbols, not the depth. -/
 theorem inScopePT_input (S : LinkSpec) : InScopePT S.inputCleanup = InScopePT S.input0 := rfl

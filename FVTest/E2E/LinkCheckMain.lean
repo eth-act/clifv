@@ -1,31 +1,30 @@
 import FV.E2E.GotIdx
 import FVTest.E2E.BinVerdict
-import FV.E2E.GotTab
+import FV.E2E.GotTabDefs
+import FV.E2E.PipelineCheckTDefs
+import FV.E2E.CalleeWith
+import FV.E2E.CodeMapFast
+import FV.Backend.SemanticABICheck
+import FV.E2E.DeadCleanupLinkCheck
+import FV.E2E.PreparedReturnPinCallsDefs
 import FV.E2E.ProductionPipelineWith
 import FV.E2E.LinkIdxT
 import FV.Backend.Lowering.StockVoidCallNI
-import FV.E2E.ReturnPinChecksWith
 import FVTest.E2E.ReturnPinLinkProofWith
 import FVTest.E2E.TypedLinkProofWith
 import FV.Front.Read
 import FVTest.E2E.LinkProof
-import FVTest.E2E.SemanticLinkProofWith
 import FV.E2E.BinCheckFast
-import FV.Link.Image
-import FV.E2E.DeadCleanupLinkCheckT
-import FV.E2E.SemanticPipelineCheckT
 import FVTest.E2E.TypedRouteChoice
 import FV.Link.ConstPhiCompile
-import FV.Link.RetypeInput
+import FV.Link.RetypeInputDefs
 import FV.E2E.StaticShare
 import FV.E2E.StaticShareR
 import FV.E2E.StaticShareRI
-import FV.E2E.MidValExecProvenR
-import FV.E2E.MidValExecProvenRI
 import FV.Front.BundleFast
 import FV.E2E.ReturnPinCheckIdx
-import FV.Link.MidPair
-import FV.Link.MidPairSyms
+import FV.Link.MidPairDefs
+import FV.Link.MidPairSymsDefs
 
 open E2E E2E.LinkCheck E2E.StackBound Lean Backend E2E.Elf E2E.BinCheck
 

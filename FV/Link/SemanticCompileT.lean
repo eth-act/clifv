@@ -1,3 +1,4 @@
+import FV.Link.SemanticCompileTDefs
 import FV.Link.SemanticExeWith
 import FV.E2E.SemanticExecTS
 import FV.E2E.SemanticExecTSR
@@ -30,10 +31,6 @@ set_option autoImplicit false
 namespace Link.SemanticCompilerWith
 open E2E E2E.LinkCheck E2E.BinCheck E2E.Elf E2E.SemanticBinary E2E.SemanticExecBytes Backend
 variable {lower : ProductionLowering}
-
-/-- The error of `attemptT` when its typed checks fail. -/
-def outOkTSMsg : String :=
-  "the typed checks on the Stock route's results fail (okRWithTSRI)"
 
 /-- **The typed executable compiler on the Stock route `lower`** (#722): the dead-cleanup Stock
 pipeline's results, accepted when the typed checks `okRWithTSRI` hold, linked by

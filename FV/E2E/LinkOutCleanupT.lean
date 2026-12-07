@@ -1,3 +1,4 @@
+import FV.E2E.LinkOutCleanupTDefs
 import FV.E2E.LinkOutT
 import FV.E2E.PipelineCheckT
 import FV.E2E.DeadCleanupLinkScope
@@ -13,9 +14,6 @@ linker's facts. -/
 namespace E2E.LinkCheck
 
 open Backend Backend.Proof Backend.Proof.Driver Backend.DeadCleanup
-
-/-- **`OutOkTCleanup`**: the output checks of the dead-cleanup pipeline's results. -/
-def OutOkTCleanup (I : LinkInput) : Bool := outOkTR I I.resultsCleanupT
 
 /-- The program's checks hold for the cleanup results of a typed in-scope input. -/
 theorem global_resultsCleanupTT {I : LinkInput} (hin : InScopePT I = true)

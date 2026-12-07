@@ -1,7 +1,6 @@
 import FV.E2E.ProductionPipelineWith
 import FV.Backend.Lowering.StockVoidCallNI
-import FV.E2E.SemanticPipelineCheckT
-import FV.E2E.SemanticPipelineCheckTR
+import FV.E2E.SemanticPipelineCheckTRDefs
 
 /-! # The typed Stock checker's route for one function (#1040)
 

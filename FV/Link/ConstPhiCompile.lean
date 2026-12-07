@@ -1,4 +1,6 @@
-import FV.Link.OptCompile
+import FV.E2E.LinkCheck
+import FV.Link.Layout
+import FV.Opt.ConstPhiSelect
 
 /-! # Constant-phi removal in the linked compiler's input: the definition (#990)
 

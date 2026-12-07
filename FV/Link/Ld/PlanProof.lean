@@ -1,3 +1,4 @@
+import FV.Link.Ld.PlanProofDefs
 import FV.Link.Ld.Layout
 import FV.Link.Ld.BuildProof
 import FV.Link.Ld.File0
@@ -23,19 +24,6 @@ namespace Link.Ld
 open E2E E2E.Elf E2E.BinCheck Link
 
 /-! ## Chains -/
-
-theorem chainB_pairwise {α : Type} {r : α → α → Bool}
-    (htr : ∀ a b c, r a b = true → r b c = true → r a c = true) :
-    ∀ {l : List α}, chainB r l = true → l.Pairwise (fun a b => r a b = true)
-  | [], _ => .nil
-  | [_], _ => List.pairwise_singleton _ _
-  | a :: b :: rest, h => by
-    simp only [chainB, Bool.and_eq_true] at h
-    have ih := chainB_pairwise htr (l := b :: rest) h.2
-    refine List.Pairwise.cons (fun c hc => ?_) ih
-    rcases List.mem_cons.1 hc with rfl | hc
-    · exact h.1
-    · exact htr _ _ _ h.1 (List.rel_of_pairwise_cons ih hc)
 
 theorem pairwise_mem_ne {α : Type} {R : α → α → Prop} :
     ∀ {l : List α}, l.Pairwise R → ∀ {a b : α}, a ∈ l → b ∈ l → a ≠ b → R a b ∨ R b a
@@ -202,10 +190,6 @@ theorem staticB_phdrs {pl : Plan} (h : pl.okB = true) {e : Ehdr} (h2 : e.type = 
       simp only [segBefore, decide_eq_true_eq] at this
       exact .inr (.inr (decide_eq_true this))
 
-/-- The thread-pointer offset of the start of a TLS block aligned to `al` (AArch64: after the
-16-byte TCB). -/
-def tlsBase (al : Nat) : Nat := (16 + max al 1 - 1) / max al 1 * max al 1
-
 /-- **Every value has a thread-pointer offset** (`PT_TLS` is always there). -/
 theorem tpOff_phdrs (pl : Plan) (v : Nat) : tpOff pl.phdrs v = some (tlsBase pl.tlsAlign + v) := by
   unfold tpOff Plan.phdrs
@@ -214,11 +198,6 @@ theorem tpOff_phdrs (pl : Plan) (v : Nat) : tpOff pl.phdrs v = some (tlsBase pl.
   rfl
 
 /-! ## The region -/
-
-/-- **The region `[R, R + n)` lies in the `R E` segment's file bytes** (after the headers). -/
-def Plan.regionInB (pl : Plan) (R n : Nat) : Bool :=
-  pl.segs.any fun s => s.kind == 1 && decide (s.vaddr ≤ R) && decide (R < s.vaddr + s.memsz) &&
-    decide (R + n ≤ s.vaddr + s.filesz) && decide (pl.hdrEnd ≤ s.offset + (R - s.vaddr))
 
 theorem regionInB_seg {pl : Plan} {R n : Nat} (h : pl.regionInB R n = true) :
     ∃ s ∈ pl.segs, s.kind = 1 ∧ s.vaddr ≤ R ∧ R < s.vaddr + s.memsz ∧ R + n ≤ s.vaddr + s.filesz ∧

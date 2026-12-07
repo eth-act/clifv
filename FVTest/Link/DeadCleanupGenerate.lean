@@ -1,4 +1,6 @@
-import FVTest.Link.DeadCleanupWitness
+import FVTest.Link.DeadCleanupWitnessDefs
+import FV.E2E.DeadCleanupBinCheck
+import FV.Link.DeadCleanupCompile
 import FVTest.E2E.LinkProof
 import FV.E2E.DeadCleanupStackBound
 

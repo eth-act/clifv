@@ -1,3 +1,4 @@
+import FV.Link.SemanticExeWithDefs
 import FV.Link.Exe
 import FV.Link.SemanticCompileWith
 import FV.Link.ProductionImageWithProof
@@ -9,9 +10,6 @@ set_option autoImplicit false
 namespace Link.SemanticCompilerWith
 open E2E E2E.LinkCheck E2E.BinCheck E2E.Elf E2E.SemanticBinary E2E.SemanticExecBytes Backend
 variable {lower : ProductionLowering}
-
-abbrev input (lower : ProductionLowering) (S : LinkSpec) (cleanup : Bool) : SemanticStackBound.CompilerInput :=
-  {toLinkInput := S.inputProductionWith lower cleanup,cleanup,lower}
 
 theorem attempt_spec {S : LinkSpec} {cleanup : Bool} {file0 file : ByteArray}
     (h : attempt lower S file0 cleanup = .ok file) :

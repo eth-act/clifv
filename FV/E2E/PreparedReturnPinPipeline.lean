@@ -1,3 +1,4 @@
+import FV.E2E.PreparedReturnPinPipelineDefs
 import FV.E2E.SemanticPreparedMetadata
 import FV.E2E.ReturnPinCheckFast
 
@@ -5,10 +6,6 @@ namespace E2E.LinkCheck
 open Backend Backend.Proof Backend.Proof.Driver
 set_option autoImplicit false
 set_option Elab.async false
-
-/-- Return compatibility uses only actual program metadata, not the base environment or world. -/
-def returnPinChecks (I : LinkInput) (R : Res) (g : Clif.Function) : Bool :=
-  (ofRes I R closedBase (fun _ => False)).returnPinsB g
 
 theorem returnPinChecks_eq (I : LinkInput) (R : Res) (B : BaseEnv)
     (F : BitVec 64 → Prop) (g : Clif.Function) :

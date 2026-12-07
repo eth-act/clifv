@@ -1,5 +1,5 @@
 import FV.Link.ActualImage
-import FV.Link.ExeInput
+import FV.Link.ExeInputDefs
 import FV.E2E.ProductionPipeline
 
 /-! The actual transactional result table drives placement, stack depth and

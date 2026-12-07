@@ -1,7 +1,4 @@
-import FV.E2E.TypedProductionChecksR
-import FV.E2E.TypedProductionChecksRI
 import FVTest.E2E.LinkProof
-import FV.E2E.SemanticPipelineCheck
 
 /-! Proof emitter for actual callback outputs. Original
 emitters remain unchanged, including their theorem variants and output format. With `tsr` (the

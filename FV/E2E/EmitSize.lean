@@ -15,8 +15,9 @@ counts items, never frame offsets, so it is cheap and independent of the frame l
 
 * an instruction (`instWords`): the lines of its `MInst.lines` expansion — a load/store/`LoadAddr`
   with `memFinalize`'s `x16` constant (≤ 5), the LL/SC loops and the TLS sequence (≤ 7), a jump
-  table (7 + its targets), the two-instruction forms (2; a `trapIf` counts its deferred `udf`), a
-  `Rets` its epilogue (7 besides the pops of the saved registers), everything else 1;
+  table (7 + its targets), a `vecCSel` (4: its diamond), the two-instruction forms (2; a `trapIf`
+  counts its deferred `udf`), a `Rets` its epilogue (7 besides the pops of the saved registers),
+  everything else 1;
 * a move (`moveWords`): a slot load or store (`slotLoadAt`/`slotStoreAt`, ≤ 10 words with
   `spAddrX16`), a register-to-register move at most two of them (20); a save or a restore emits
   nothing, its 10 words pay for its push in the prologue or its pop in the epilogue;

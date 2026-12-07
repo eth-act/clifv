@@ -1,5 +1,5 @@
 import FV.Link.SemanticCompileDefs
-import FV.E2E.PreparedReturnPinCalls
+import FV.E2E.PreparedReturnPinCallsDefs
 
 namespace Link.ReturnPinCompilerWith
 open Backend E2E E2E.LinkCheck

@@ -1,5 +1,5 @@
 import FV.E2E.StaticShareR
-import FV.E2E.SemanticPipelineCheckTRI
+import FV.E2E.SemanticPipelineCheckTRIDefs
 
 /-! # The static checks of `okRWithTSRI` from those of `okRWithTSR` (#1086)
 

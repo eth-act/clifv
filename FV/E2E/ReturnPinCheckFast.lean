@@ -1,5 +1,6 @@
-import FV.E2E.CompiledProgramReturnPins
+import FV.E2E.CompiledProgramReturnPinsDefs
 import FV.E2E.LinkCheckFast
+import FV.Opt.Basic
 
 namespace E2E.LinkCheck
 open Backend

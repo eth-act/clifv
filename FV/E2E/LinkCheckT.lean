@@ -1,3 +1,4 @@
+import FV.E2E.LinkCheckTDefs
 import FV.E2E.LinkCheck
 import FV.E2E.LinkArmT
 
@@ -35,10 +36,6 @@ def staticChksT (I : LinkInput) (g : Clif.Function) (r : Except String Art) : Li
    ("subset: indirect-call signatures", indSigsOk g),
    ("sret: subset E, lowerCheck", !(g.sig.params.any (·.purpose == .sret)) ||
      (Compile.functionE g && lowerCheck g a.vc))]
-
-/-- A function of `P` that `P` may call returns integers. -/
-def calleeIntChk (I : LinkInput) (P : Clif.Program) (g : Clif.Function) : Bool :=
-  !calleeB P (fun n => I.syms.lookup n) g || g.sig.returns.all (·.ty.isInt)
 
 /-- **The per-function checks** of `g`, typed. -/
 def chksT (I : LinkInput) (P : Clif.Program) (T : List (Clif.Function × Art)) (g : Clif.Function)

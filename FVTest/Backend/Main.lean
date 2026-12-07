@@ -51,11 +51,11 @@ import FV.E2E.IncomingArgSpFinal
 import FV.E2E.ProbeOffFinal
 import FV.E2E.ProbeOffMemFinal
 import FVTest.Backend.FnVerdict
-import FV.E2E.RetypeStock
+import FV.Opt.Retype
 import FV.Opt.MidValCond
 import FV.Link.ConstPhiCompile
-import FV.Link.MidPair
-import FV.Link.MidPairSyms
+import FV.Link.MidPairDefs
+import FV.Link.MidPairSymsDefs
 import FV.E2E.SrcScopeDefs
 import FV.E2E.LinkOwnFramesDefs
 import FV.E2E.OutFitsIDefs

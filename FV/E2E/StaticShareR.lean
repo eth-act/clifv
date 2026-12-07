@@ -1,5 +1,6 @@
 import FV.E2E.StaticShare
-import FV.E2E.SemanticPipelineCheckTR
+import FV.E2E.SemanticPipelineCheck
+import FV.E2E.SemanticPipelineCheckTRDefs
 
 /-! # The typed Stock checks with the register-guarded calls from the integer evaluation (#753)
 

@@ -1,3 +1,4 @@
+import FV.E2E.CompiledProgramReturnPinsDefs
 import FV.E2E.ReturnPinCheckSound
 import FV.E2E.LinkCheck
 
@@ -8,32 +9,6 @@ set_option Elab.async false
 
 namespace LinkSys
 variable (L : LinkSys)
-
-/-- Check actual direct or indirect targets using the retained reachability and GOT boundary.
-
-Since #1003 the check reads the call's **results** only, its first `h.sig.returns.length`
-definitions: a call's definitions are its declared results followed, at a `try_call`, by the
-exception payload registers x0, x1 that are not result registers (`Isel`'s `callRets`), and a
-linked call supplies the declared results only (`LinkSys.progXWithPins`, #587). Checking the
-payload definitions against the return pins as well rejected every `try_call` of an `sret`
-function compiled by the Stock route (pins `[x8]`, definitions x0, x1): 2 of the survey's 18
-executables. -/
-def returnPinSiteB (g : Clif.Function) (info : CallInfo) : Bool :=
-  match info.dest with
-  | .sym n => match L.P.func? n with
-    | some h => ReturnPinCheck.check (info.defs.take h.sig.returns.length) h (L.A h).vc
-    | none => true
-  | .reg (.vreg t .int) =>
-    L.P.funcs.all fun h =>
-      !indToB L.syms g h ||
-      (match gotOf (L.A g).vcp t with | some n => h.name != n | none => false) ||
-      decide ((regLocs h.sig).length ≠ info.uses.length) ||
-      ReturnPinCheck.check (info.defs.take h.sig.returns.length) h (L.A h).vc
-  | _ => true
-
-/-- The compiler checks every actual call and try-call before it creates the program artifact. -/
-def returnPinsB (g : Clif.Function) : Bool :=
-  allInsts (L.A g).vcp (siteB (L.returnPinSiteB g))
 
 /-- Static result compatibility follows from actual call metadata, never a caller execution certificate. -/
 structure ReturnPinsCompatible (g : Clif.Function) (selected : Clif.Function → List Reg := L.checkedReturnPins) : Prop where
@@ -71,14 +46,17 @@ theorem returnPinsB_sound {g : Clif.Function} (checked : L.returnPinsB g = true)
     simp only [returnPinSiteB,dest,List.all_eq_true] at selected
     have selected := selected h member
     have reachable := indToB_of target.1
-    have got : (match gotOf (L.A g).vcp t with | some n => h.name != n | none => false) = false := by
+    -- The matcher of `returnPinSiteB` lives in `CompiledProgramReturnPinsDefs`: split on
+    -- `gotOf` rather than restating the `match` (a restated one is a different matcher).
+    simp only [reachable,Bool.not_true,Bool.false_or,arity,ne_eq,not_true_eq_false,
+      decide_false,Bool.or_false] at selected
+    have selected : ReturnPinCheck.check (info.defs.take h.sig.returns.length) h (L.A h).vc =
+        true := by
       cases found : gotOf (L.A g).vcp t with
-      | none => rfl
+      | none => simpa [found] using selected
       | some name =>
         have same := target.2 name (gotOf_sound found)
-        simp [same]
-    simp only [reachable,Bool.not_true,Bool.false_or,got,arity,ne_eq,not_true_eq_false,
-      decide_false,Bool.or_false] at selected
+        simpa [found, same] using selected
     rw [defs,callDefs_take] at selected
     have matched := CallReturnPins.take_defs.mp (returnPinCheck_sound selected)
     simpa only [returnPinCheck_pins,checkedResultPins,checkedReturnPins] using matched

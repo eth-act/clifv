@@ -1,11 +1,12 @@
-import FV.Link.TypedCompileSourceModes
+import FV.Link.ReturnPinCompileDefs
+import FV.Link.TypedCompileModesDefs
+import FV.Backend.Lowering.StockVoidCallNI
 import FV.E2E.LinkIdxSig
-import FV.Link.ReturnPinExeSourceWith
-import FV.Link.RetypeExeSource
+import FV.Link.RetypeInputDefs
 import FV.Backend.Lowering.StockMemorySinkExtNI
 import FV.Link.Compile
 import FV.Link.DeadCleanupCompile
-import FV.Link.DeadCleanupCompileT3
+import FV.Link.DeadCleanupCompileT3Defs
 import FV.Link.TailCompile
 import FV.Link.OptCompile
 import FV.Link.ConstPhiCompile
@@ -16,21 +17,23 @@ import FV.Front.Read
 import FV.E2E.LinkScopeInputDefs
 import FV.E2E.LinkScopeInputDefsT
 import FV.E2E.LinkScopeInputDefsTC
-import FV.Link.Ld.Spec
+import FV.Link.Ld.SpecDefs
 import FV.Link.Ld.DataFast
 import FV.Link.ReachCheck
-import FV.Link.Ld.SpecTotal
+import FV.Link.Ld.SpecTotalDefs
+import FV.Link.Ld.LinkTotalDefs
 import FV.Link.Ld.RelsFast
 import FVTest.Link.LdArgs
 import FV.Link.ExeUCompile
 import FV.Link.SemanticCompileDefs
 import FV.Link.UnwReport
-import FV.Link.SemanticCompileT
+import FV.Link.SemanticCompileTDefs
+import FV.Link.SemanticExeWithDefs
 import FV.E2E.SrcScopeFast
-import FV.Link.TypedStockShared
+import FV.Link.TypedStockSharedDefs
 import FV.Front.BundleFast
-import FV.Link.MidPair
-import FV.Link.MidPairSyms
+import FV.Link.MidPairDefs
+import FV.Link.MidPairSymsDefs
 import FVTest.Link.Coverage
 
 /-! # `lake exe lean-link DIR [--dead-cleanup|--no-dead-cleanup] [--opt] [--verified] [--ld FILE]`:
