@@ -669,19 +669,38 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
         // the binary-level theorem's checks, per linked executable with Lean-compiled code; an
         // executable counts as verified only when the theorem's instance covers every
         // Lean-compiled function in it (#1130): lean-link's region count with --lean-link, else
-        // the markers resolved in the executable
+        // the markers resolved in the executable. `FV_LINK_CHECK_JOBS` checks at a time, their
+        // lines in the executables' order
         let manifest = value_of(&cargo_args, "--manifest-path");
+        let jobs = std::env::var("FV_LINK_CHECK_JOBS")
+            .ok()
+            .and_then(|j| j.parse().ok())
+            .unwrap_or(cargo_fv::bincheck::LINK_CHECK_JOBS);
+        let mut targets: Vec<&mut BinaryCheck> = report
+            .units
+            .iter_mut()
+            .filter_map(|u| u.unit.binary.as_mut())
+            .filter(|b| b.note.is_none() && b.lean_functions_linked > 0)
+            .collect();
+        let todo: Vec<(&str, usize, &'static str)> = targets
+            .iter()
+            .map(|b| match b.lean_link_region {
+                Some(n) => (b.path.as_str(), n, "lean-link's region count"),
+                None => (b.path.as_str(), b.lean_functions_linked, "the Lean markers resolved in the executable"),
+            })
+            .collect();
+        let mut verdicts = Vec::with_capacity(todo.len());
+        cargo_fv::bincheck::map_ordered(
+            &todo,
+            jobs,
+            |&(path, functions, from)| cargo_fv::bincheck::cover(cargo_fv::bincheck::check(&fv_dir, path, manifest.as_deref()), functions, from),
+            |k, v| {
+                eprintln!("cargo fv: binary {}: {}", todo[k].0, v.summary);
+                verdicts.push((todo[k].1, todo[k].2, v));
+            },
+        );
         let (mut checked, mut verified, mut fns, mut covered) = (0, 0, 0, 0);
-        for b in report.units.iter_mut().filter_map(|u| u.unit.binary.as_mut()) {
-            if b.note.is_some() || b.lean_functions_linked == 0 {
-                continue;
-            }
-            let (functions, from) = match b.lean_link_region {
-                Some(n) => (n, "lean-link's region count"),
-                None => (b.lean_functions_linked, "the Lean markers resolved in the executable"),
-            };
-            let v = cargo_fv::bincheck::cover(cargo_fv::bincheck::check(&fv_dir, &b.path, manifest.as_deref()), functions, from);
-            eprintln!("cargo fv: binary {}: {}", b.path, v.summary);
+        for (b, (functions, from, v)) in targets.iter_mut().zip(verdicts) {
             checked += 1;
             verified += usize::from(v.verified);
             fns += functions;

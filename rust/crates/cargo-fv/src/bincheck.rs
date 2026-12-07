@@ -8,6 +8,8 @@
 //! The verdict is printed next to the per-function report.
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 
 use crate::linkproof::NOT_IN_BUNDLE;
 use crate::pipeline::tag_of;
@@ -185,9 +187,42 @@ pub fn check(fv_dir: &Path, exe: &str, manifest: Option<&str>) -> Verdict {
     }
 }
 
+/// Binary checks at a time when `FV_LINK_CHECK_JOBS` is unset: each runs `link-check` with
+/// `LEAN_NUM_THREADS` threads, and its memory grows with the executable's bundle.
+pub const LINK_CHECK_JOBS: usize = 2;
+
+/// Run `f` on every item, at most `jobs` at a time, and pass each result to `emit` with its
+/// index, in the items' order: a result as soon as it and every earlier one are done.
+pub fn map_ordered<T: Sync, R: Send>(items: &[T], jobs: usize, f: impl Fn(&T) -> R + Sync, mut emit: impl FnMut(usize, R)) {
+    let next = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|s| {
+        for _ in 0..jobs.max(1).min(items.len()) {
+            let (tx, next, f) = (tx.clone(), &next, &f);
+            s.spawn(move || loop {
+                let i = next.fetch_add(1, Ordering::Relaxed);
+                let Some(item) = items.get(i) else { break };
+                if tx.send((i, f(item))).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+        let mut done: Vec<Option<R>> = items.iter().map(|_| None).collect();
+        let mut k = 0;
+        for (i, r) in rx {
+            done[i] = Some(r);
+            while let Some(r) = done.get_mut(k).and_then(Option::take) {
+                emit(k, r);
+                k += 1;
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cover, verdict_of};
+    use super::{cover, map_ordered, verdict_of};
     use crate::linkproof::NOT_IN_BUNDLE;
 
     const EXE: &str = "/w/target/fv/plain/aarch64-unknown-linux-musl/debug/build/bigframe-unwind/938e46b67ec0fe2f/out/bigframe_unwind-938e46b67ec0fe2f";
@@ -301,5 +336,40 @@ mod tests {
         assert!(!v.verified);
         assert!(v.summary.starts_with(&format!("not verified: 5 Lean-compiled function(s) of the executable (their __fvlean$ markers are in the link map) {NOT_IN_BUNDLE}: 1 unit(s): zerocopy-1")), "{}", v.summary);
         assert!(v.summary.contains("; E2E.ReturnPinExecBytes.binary_correct_exec_proven holds for its 74 Lean-compiled functions"), "{}", v.summary);
+    }
+
+    /// The binary checks run concurrently, their results come out in the executables' order: the
+    /// first item finishes only after the second one has, which needs a second worker.
+    #[test]
+    fn map_ordered_runs_concurrently_and_emits_in_order() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{mpsc, Mutex};
+        use std::time::Duration;
+        let (second_done, wait_second) = mpsc::channel::<()>();
+        let (second_done, wait_second) = (Mutex::new(second_done), Mutex::new(wait_second));
+        let (running, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let items: Vec<usize> = (0..6).collect();
+        let mut out = Vec::new();
+        map_ordered(
+            &items,
+            2,
+            |&i| {
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                match i {
+                    0 => wait_second.lock().unwrap().recv_timeout(Duration::from_secs(30)).expect("item 1 runs while item 0 does"),
+                    1 => second_done.lock().unwrap().send(()).unwrap(),
+                    _ => {}
+                }
+                running.fetch_sub(1, Ordering::SeqCst);
+                format!("line {i}")
+            },
+            |k, line| out.push((k, line)),
+        );
+        assert_eq!(out, (0..6).map(|i| (i, format!("line {i}"))).collect::<Vec<_>>());
+        assert_eq!(most.load(Ordering::SeqCst), 2);
+        // one job: in order as well
+        let mut seq = Vec::new();
+        map_ordered(&items, 1, |&i| i * 10, |k, r| seq.push((k, r)));
+        assert_eq!(seq, (0..6).map(|i| (i, i * 10)).collect::<Vec<_>>());
     }
 }
