@@ -1,3 +1,4 @@
+import FV.Link.TypedStockSharedDefs
 import FV.Link.SemanticCompileT
 import FV.Link.Placed
 
@@ -27,24 +28,10 @@ set_option autoImplicit false
 namespace Link.TypedStockShared
 open E2E E2E.LinkCheck Backend
 
-/-- `pipeTWithLowering` from the lowering's result `vr` (`pipeTWithLowering_from`). -/
-def pipeTFrom (vr : Except String VCode) (stage : Clif.Function → VCode → VCode)
-    (f : Clif.Function) (k : Nat) (base : BitVec 64) (o : Lean.Json) : Except String Art := do
-  let vc ← vr
-  let vcp ← prepare (stage f vc)
-  let ra := raAnswer vcp o
-  let af ← lowerAllocReady vcp ra
-  let fa ← emitFunc k af
-  let fb ← fa.layout
-  pure ⟨k, vc, vcp, allocResult vcp (readyAnswer vcp ra), af, fa, fb, base⟩
-
 theorem pipeTWithLowering_from (lower : Clif.Function → Except String VCode)
     (stage : Clif.Function → VCode → VCode) (f : Clif.Function) (k : Nat) (base : BitVec 64)
     (o : Lean.Json) :
     pipeTWithLowering lower stage f k base o = pipeTFrom (lower f) stage f k base o := rfl
-
-/-- The artifact `a` loaded at `b`. -/
-def artAt (b : BitVec 64) (a : Art) : Art := { a with base := b }
 
 /-- **The load address is a field of the result**: the pipeline at `b` is the pipeline at `0`
 loaded at `b`. -/
@@ -86,31 +73,6 @@ theorem pipeTFrom_ok {vr : Except String VCode} {stage : Clif.Function → VCode
   · cases h
   cases h; rfl
 
-/-- Whether `lean-backend` compiled `g` with a Stock lowering other than `lowerFunction` (#691):
-as it does, `lower` (the Stock routes, `lowerCheckedParameterCfgNI`'s chain) on a function
-without `try_call` (`compileFileParameterCfgNIWhen`), and a different `VCode` from
-`lowerFunction`'s (`Stock.D0.defaultLower`, `pipeCleanupT`'s); a function on which `lower`
-fails takes `lowerFunction` in both. -/
-def stockDiffersB (lower : Clif.Function → Except String VCode) (g : Clif.Function) : Bool :=
-  !(g.blocks.any fun b => b.term.isTry) &&
-    match lower g with
-    | .error _ => false
-    | .ok vc => match Stock.D0.defaultLower g with
-      | .ok vl => !decide (vc = vl)
-      | .error _ => true
-
-/-- The cleanup pipeline's result at address `0` (`DeadCleanup.placedPar`'s). -/
-def cleanupArt (fi : FnInput) : Except String Art := pipeCleanupT fi.func fi.k 0 (raJ fi.ra fi.j)
-
-/-- **The Stock route's result at address `0`**: the pipeline from the Stock lowering, else
-`lowerFunction`'s, both with the dead cleanup (`pipeProductionWith_eq`). -/
-def stockArt (lower : ProductionLowering) (fi : FnInput) : Except String Art :=
-  let f := fi.func
-  let o := raJ fi.ra fi.j
-  match pipeTFrom (lower f) cleanupStage f fi.k 0 o with
-  | .ok a => .ok a
-  | .error _ => pipeTFrom (Stock.D0.defaultLower f) cleanupStage f fi.k 0 o
-
 /-- **The Stock route's pipeline, on any input with the compiler's pipeline (`fallback`)**: the
 result at address `0` loaded at the function's address. -/
 theorem pipeProductionWith_eq (lower : ProductionLowering) (I : LinkInput) (h : I.fallback = true)
@@ -123,39 +85,6 @@ theorem pipeProductionWith_eq (lower : ProductionLowering) (I : LinkInput) (h : 
   have hs : productionStage true = cleanupStage := rfl
   rw [hs]
   rcases pipeTFrom (lower fi.func) cleanupStage fi.func fi.k 0 (raJ fi.ra fi.j) with _ | a <;> rfl
-
-/-- The lowering `lowerFunction` gave, read from the cleanup result `ac` when it has one. -/
-def lowerOf (f : Clif.Function) (ac : Except String Art) : Except String VCode :=
-  match ac with
-  | .ok a => .ok a.vc
-  | .error _ => Stock.D0.defaultLower f
-
-/-- **One function's step on the typed Stock route**, from its cleanup result `ac`: whether its
-units hold Stock code (`stockDiffersB`, `stockStep_fst`), the function, and the Stock route's
-result at address `0` (`stockArt`, `stockStep_snd`): `ac` itself where the Stock lowering's code
-is `lowerFunction`'s, so the Stock pipeline runs only where the two lowerings differ. -/
-def stockStep (lower : ProductionLowering) (fi : FnInput) (ac : Except String Art) :
-    Bool × Clif.Function × Except String Art :=
-  let f := fi.func
-  let o := raJ fi.ra fi.j
-  let lv := lower f
-  let dv := lowerOf f ac
-  let differs := !(f.blocks.any fun b => b.term.isTry) &&
-    match lv with
-    | .error _ => false
-    | .ok vc => match dv with
-      | .ok vl => !decide (vc = vl)
-      | .error _ => true
-  let stock (vc : VCode) : Except String Art :=
-    match pipeTFrom (.ok vc) cleanupStage f fi.k 0 o with
-    | .ok a => .ok a
-    | .error _ => ac
-  let as := match lv with
-    | .error _ => ac
-    | .ok vc => match ac with
-      | .ok a => if decide (a.vc = vc) then ac else stock vc
-      | .error _ => stock vc
-  (differs, f, as)
 
 /-- The cleanup result's lowering is `lowerFunction`'s. -/
 theorem cleanupArt_lower {fi : FnInput} {a : Art} (h : cleanupArt fi = .ok a) :
@@ -200,10 +129,6 @@ theorem stockStep_snd (lower : ProductionLowering) (fi : FnInput) :
 /-- The cleanup results of `S`'s functions (`cleanupArts_placed`). -/
 def cleanupArts (S : LinkSpec) : List (Except String Art) := S.funcs.map cleanupArt
 
-/-- `S` with the sizes of the results `A`. -/
-def placedFrom (S : LinkSpec) (A : List (Except String Art)) : LinkSpec :=
-  S.withSizes (A.map fun r => (getOk r).fb.words.size)
-
 /-- **The cleanup layout from the cleanup results.** -/
 theorem cleanupArts_placed (S : LinkSpec) :
     placedFrom S (cleanupArts S) = DeadCleanup.placedPar S := by
@@ -236,10 +161,6 @@ theorem stockSteps_fst (lower : ProductionLowering) (S : LinkSpec) :
   rw [stockSteps_cleanup, List.map_map]
   rfl
 
-/-- `S` with the sizes of the steps' Stock results. -/
-def placedStock (S : LinkSpec) (st : List (Bool × Clif.Function × Except String Art)) : LinkSpec :=
-  S.withSizes (st.map fun s => (getOk s.2.2).fb.words.size)
-
 theorem getOk_map_artAt (b : BitVec 64) (r : Except String Art) :
     (getOk (r.map (artAt b))).fb = (getOk r).fb := by
   cases r <;> rfl
@@ -250,12 +171,6 @@ theorem stockSteps_placed (lower : ProductionLowering) (S : LinkSpec) :
   rw [stockSteps_cleanup]
   simp only [placedStock, LinkSpec.placedProductionWith, List.map_map]
   congr 1
-
-/-- **The Stock route's results at the placed addresses**, from the steps' results at address `0`
-(the link map looked up in a hash map; `stockRes_eq`). -/
-def stockRes (SP : LinkSpec) (st : List (Bool × Clif.Function × Except String Art)) : Res :=
-  let m := assocMap SP.input0.addrs
-  st.map fun s => (s.2.1, s.2.2.map (artAt (BitVec.ofNat 64 ((m[s.2.1.name]?).getD 0))))
 
 theorem stockRes_eq (lower : ProductionLowering) (S : LinkSpec) :
     stockRes (S.placedProductionWith lower true) (stockSteps lower S (cleanupArts S)) =
@@ -269,13 +184,6 @@ theorem stockRes_eq (lower : ProductionLowering) (S : LinkSpec) :
   rw [pipeProductionWith_eq lower _ rfl fi]
   rfl
 
-/-- **`attemptT` from the Stock route's results `R`** (`attemptTFrom_eq`): `attemptTFast` with
-`R` for the pipeline's. -/
-def attemptTFrom (SP : LinkSpec) (file0 : ByteArray) (R : Res) : Except String ByteArray :=
-  if okRWithTSRI (productionStage true) (SP.input0.withDepth R) R then
-    leanLinkWithResults SP file0 (fun _ => R)
-  else .error SemanticCompilerWith.outOkTSMsg
-
 /-- **`lean-link`'s typed Stock route writes `attemptT`'s output.** -/
 theorem attemptTFrom_eq (lower : ProductionLowering) (S : LinkSpec) (file0 : ByteArray) :
     attemptTFrom (S.placedProductionWith lower true) file0
@@ -284,28 +192,9 @@ theorem attemptTFrom_eq (lower : ProductionLowering) (S : LinkSpec) (file0 : Byt
   rw [SemanticCompilerWith.attemptT_eq_fast, stockRes_eq]
   rfl
 
-/-- The names of the failing checks of `l`. -/
-def failNames (l : List (String × Bool)) : List String := (l.filter (!·.2)).map (·.1)
-
 theorem failNames_isEmpty (l : List (String × Bool)) : (failNames l).isEmpty = l.all (·.2) := by
   apply Bool.eq_iff_iff.2
   simp [failNames, List.filter_eq_nil_iff]
-
-/-- **The failing checks of `okRWithTS`** (#1108; `attemptTFrom`'s checks until #753, now
-`stockFailsR`'s): the failing global checks of `okRWithTS` (`okRWithTSFast`'s form) as
-`<global>`, then each function failing one of its per-function checks with those checks.
-`stockFails_isEmpty`: empty exactly when `okRWithTS` holds. -/
-def stockFails (SP : LinkSpec) (R : Res) : List (String × List String) :=
-  let I := SP.input0.withDepth R
-  let P := progOf R
-  let T := tabOf R
-  let C := LinkCtx.of I P T
-  let X := LinkIdx.of P C.ents
-  let SI := sigIdx P C.S
-  let gl := failNames (globalChksWith C I P T)
-  let rs := parMap (fun e => (e.1.name, failNames (staticChksWithTS (productionStage true) I e.1 e.2 ++
-      linkChksWithTSX C X SI e.1 e.2))) R
-  (if gl.isEmpty then [] else [("<global>", gl)]) ++ rs.filter (!·.2.isEmpty)
 
 theorem isEmpty_append' {α : Type} (a b : List α) : (a ++ b).isEmpty = (a.isEmpty && b.isEmpty) := by
   cases a <;> rfl
@@ -350,21 +239,6 @@ theorem stockFailsR_isEmpty (SP : LinkSpec) (R : Res) :
   simp only [stockFailsR, okRWithTSR, chksWithTSR, linkChksWithTSXR_of,
     globalChksWith_of, parMap_eq, isEmpty_append', isEmpty_ite_singleton, failsFilter_isEmpty,
     failNames_isEmpty]
-
-/-- **The failing checks of `attemptTFrom` over the invoked externs** (#1086): `stockFailsR` with
-the checks of `okRWithTSRI` (`okRWithTSRIFast`'s form: `staticChksWithTSRI`, `linkChksWithTSXRI`).
-`stockFailsRI_isEmpty`: empty exactly when they hold. -/
-def stockFailsRI (SP : LinkSpec) (R : Res) : List (String × List String) :=
-  let I := SP.input0.withDepth R
-  let P := progOf R
-  let T := tabOf R
-  let C := LinkCtx.of I P T
-  let X := LinkIdx.of P C.ents
-  let SI := sigIdx P C.S
-  let gl := failNames (globalChksWith C I P T)
-  let rs := parMap (fun e => (e.1.name, failNames (staticChksWithTSRI (productionStage true) I e.1 e.2 ++
-      linkChksWithTSXRI C X SI e.1 e.2))) R
-  (if gl.isEmpty then [] else [("<global>", gl)]) ++ rs.filter (!·.2.isEmpty)
 
 theorem stockFailsRI_isEmpty (SP : LinkSpec) (R : Res) :
     (stockFailsRI SP R).isEmpty = okRWithTSRI (productionStage true) (SP.input0.withDepth R) R := by
