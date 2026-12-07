@@ -1,3 +1,4 @@
+import FV.E2E.CompiledProgramReturnPinsDefs
 import FV.E2E.ReturnPinCheckSound
 import FV.E2E.LinkCheck
 
@@ -8,32 +9,6 @@ set_option Elab.async false
 
 namespace LinkSys
 variable (L : LinkSys)
-
-/-- Check actual direct or indirect targets using the retained reachability and GOT boundary.
-
-Since #1003 the check reads the call's **results** only, its first `h.sig.returns.length`
-definitions: a call's definitions are its declared results followed, at a `try_call`, by the
-exception payload registers x0, x1 that are not result registers (`Isel`'s `callRets`), and a
-linked call supplies the declared results only (`LinkSys.progXWithPins`, #587). Checking the
-payload definitions against the return pins as well rejected every `try_call` of an `sret`
-function compiled by the Stock route (pins `[x8]`, definitions x0, x1): 2 of the survey's 18
-executables. -/
-def returnPinSiteB (g : Clif.Function) (info : CallInfo) : Bool :=
-  match info.dest with
-  | .sym n => match L.P.func? n with
-    | some h => ReturnPinCheck.check (info.defs.take h.sig.returns.length) h (L.A h).vc
-    | none => true
-  | .reg (.vreg t .int) =>
-    L.P.funcs.all fun h =>
-      !indToB L.syms g h ||
-      (match gotOf (L.A g).vcp t with | some n => h.name != n | none => false) ||
-      decide ((regLocs h.sig).length ≠ info.uses.length) ||
-      ReturnPinCheck.check (info.defs.take h.sig.returns.length) h (L.A h).vc
-  | _ => true
-
-/-- The compiler checks every actual call and try-call before it creates the program artifact. -/
-def returnPinsB (g : Clif.Function) : Bool :=
-  allInsts (L.A g).vcp (siteB (L.returnPinSiteB g))
 
 /-- Static result compatibility follows from actual call metadata, never a caller execution certificate. -/
 structure ReturnPinsCompatible (g : Clif.Function) (selected : Clif.Function → List Reg := L.checkedReturnPins) : Prop where

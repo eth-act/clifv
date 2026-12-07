@@ -1,5 +1,5 @@
-import FV.Link.DeadCleanupCompileT
-import FV.E2E.LinkOutCleanupT
+import FV.Link.DeadCleanupCompileTDefs
+import FV.E2E.LinkOutCleanupTDefs
 import FV.E2E.LinkScopeInputDefsT3
 
 /-! # The shipped executable compiler with the decider-free typed scope: the definition
