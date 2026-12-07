@@ -92,6 +92,87 @@ theorem outcomeAgrees_sound {ty : Clif.Ty}
 def grid : Bool := configurations.all fun config => operations.all fun op =>
   [false,true].all fun safe => layouts.all fun layout =>
     sourceCases config op safe layout && checks config op safe layout false && checks config op safe layout true
+
+/-- The part of `checks` after the lowering, for one `cleanup`. -/
+def checksPost (code : VCode) (cleanup : Bool) : Bool :=
+  match Backend.prepare (Stock.Arithmetic.stage cleanup code) with
+  | .error _ => false
+  | .ok vcp =>
+    prepCheck (Stock.Arithmetic.stage cleanup code) vcp &&
+    match leanAlloc vcp with
+    | .error _ => false
+    | .ok rf =>
+      (checkAlloc vcp rf).isOk &&
+      match lowerRFunc vcp rf with
+      | .error _ => false
+      | .ok af =>
+        match emitFunc 0 af with
+        | .error _ => false
+        | .ok fa => formsCoveredB ⟨fa.k,af.slotBase⟩ vcp && fa.layout.isOk
+
+/-- `checks` for both `cleanup` values, lowering and checking the lowering once. -/
+def checksBoth (config : Configuration) (op : Clif.DivOp) (safe : Bool) (layout : Layout) : Bool :=
+  let f := function config op safe layout
+  lowerScopeB f && dominatedB f && sigAbiOk f.sig &&
+  match Stock.lower f with
+  | .error _ => false
+  | .ok result =>
+    DivBoundary.check f.sig result.code &&
+    Stock.Scalar.check f result.code && SemanticNI.check f result.code &&
+    (match Stock.Scalar.lowerValidated f with
+      | .error _ => false
+      | .ok vc => decide (vc = result.code)) &&
+    checksPost result.code false && checksPost result.code true
+
+/-- `checks` with its part after the lowering folded into `checksPost`. -/
+theorem checks_eq (config : Configuration) (op : Clif.DivOp) (safe : Bool) (layout : Layout)
+    (cleanup : Bool) : checks config op safe layout cleanup =
+      (lowerScopeB (function config op safe layout) && dominatedB (function config op safe layout) &&
+        sigAbiOk (function config op safe layout).sig &&
+        match Stock.lower (function config op safe layout) with
+        | .error _ => false
+        | .ok result =>
+          DivBoundary.check (function config op safe layout).sig result.code &&
+          Stock.Scalar.check (function config op safe layout) result.code &&
+          SemanticNI.check (function config op safe layout) result.code &&
+          (match Stock.Scalar.lowerValidated (function config op safe layout) with
+            | .error _ => false
+            | .ok vc => decide (vc = result.code)) &&
+          checksPost result.code cleanup) := rfl
+
+theorem checksBoth_eq (config : Configuration) (op : Clif.DivOp) (safe : Bool) (layout : Layout) :
+    checksBoth config op safe layout =
+      (checks config op safe layout false && checks config op safe layout true) := by
+  rw [checks_eq, checks_eq]
+  simp only [checksBoth]
+  generalize lowerScopeB (function config op safe layout) = a
+  generalize dominatedB (function config op safe layout) = b
+  generalize sigAbiOk (function config op safe layout).sig = c
+  cases Stock.lower (function config op safe layout) with
+  | error => cases a <;> cases b <;> cases c <;> rfl
+  | ok result =>
+    dsimp only
+    generalize DivBoundary.check (function config op safe layout).sig result.code = d
+    generalize Stock.Scalar.check (function config op safe layout) result.code = e
+    generalize SemanticNI.check (function config op safe layout) result.code = g
+    generalize checksPost result.code false = p
+    generalize checksPost result.code true = q
+    cases Stock.Scalar.lowerValidated (function config op safe layout) with
+    | error => dsimp only; cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases g <;> rfl
+    | ok vc =>
+      dsimp only
+      generalize decide (vc = result.code) = v
+      cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases g <;> cases v <;>
+        cases p <;> cases q <;> rfl
+
+/-- `grid`, lowering each configuration once for both `cleanup` values: the code `native_decide`
+runs for `checks_true`. -/
+def gridFast : Bool := configurations.all fun config => operations.all fun op =>
+  [false,true].all fun safe => layouts.all fun layout =>
+    sourceCases config op safe layout && checksBoth config op safe layout
+
+@[csimp] theorem grid_eq_gridFast : grid = gridFast := by
+  simp only [grid, gridFast, checksBoth_eq, Bool.and_assoc]
 -- witness: native_decide (288 fixed actual pipeline configurations only)
 theorem checks_true : grid = true := by native_decide
 
