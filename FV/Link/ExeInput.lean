@@ -1,3 +1,4 @@
+import FV.Link.ExeInputDefs
 import FV.Link.ExeTotal
 import FV.Link.ImageProof
 import FV.Link.EntryLines
@@ -47,26 +48,8 @@ open E2E E2E.LinkCheck E2E.BinCheck E2E.Elf Backend LinkSpec
 
 /-! ## The layout from the compiler -/
 
-/-- `S` with the names of its CLIF functions and the sizes `sz`. -/
-def LinkSpec.withSizes (S : LinkSpec) (sz : List Nat) : LinkSpec :=
-  { S with names := S.funcs.map (·.func.name), sizes := sz }
-
-/-- `LinkSpec.withSizes` with the functions' names parsed in parallel tasks (`withSizes_eq_par`,
-`@[csimp]`). -/
-def LinkSpec.withSizesPar (S : LinkSpec) (sz : List Nat) : LinkSpec :=
-  { S with names := parMap (·.func.name) S.funcs, sizes := sz }
-
-@[csimp] theorem LinkSpec.withSizes_eq_par : @LinkSpec.withSizes = @LinkSpec.withSizesPar := by
-  funext S sz
-  simp only [LinkSpec.withSizes, LinkSpec.withSizesPar, parMap_eq]
-
 /-- **The Lean compiler's layout**: the CLIF functions' names, the compiled code's sizes. -/
 def LinkSpec.placed (S : LinkSpec) : LinkSpec := S.withSizes S.sizesOf
-
-/-- **The layout's conditions on the base and the outside part**: `R` is nonzero, word-aligned,
-the region `[R, R + size)` is in the address space and holds no outside symbol. -/
-def LinkSpec.layoutOkB (P : LinkSpec) : Bool :=
-  decide (0 < P.R) && P.R % 4 == 0 && decide (P.R + P.size < 2 ^ 64) && clearOfB P.R P.size P.outside
 
 /-- `l` is the sum's term: a member is at most the sum. -/
 theorem le_sum_of_mem {l : List Nat} {x : Nat} (h : x ∈ l) : x ≤ l.sum := by
@@ -175,13 +158,6 @@ def symFootB (file : ByteArray) (hi : Nat) : Bool :=
           match shdr r e sh.link with
           | some st => decide (hi ≤ st.offset)
           | none => true)
-
-/-- **The TLS offsets**: every address of the layout's link map, and `0` (the address of a name
-outside it), has a thread-pointer offset (`file0` has a `PT_TLS` segment) below `2 ^ 32`. -/
-def tlsOkB (P : LinkSpec) (phs : List Phdr) : Bool :=
-  (0 :: P.addrs.map (·.2)).all fun v => match tpOff phs v with
-    | some x => decide (x < 2 ^ 32)
-    | none => false
 
 /-- **The conditions on rust-lld's executable `file0`** (program headers `phs`) for the layout `P`:
 the region of `P`'s size at `R` is a read-only part of one `PT_LOAD` segment (`regionOkB`), the

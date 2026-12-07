@@ -1,7 +1,7 @@
 import FV.E2E.ProductionPipelineWith
 import FV.E2E.SemanticPipelineCheckTRIDefs
 import FV.Link.ActualImage
-import FV.Link.ExeInput
+import FV.Link.ExeInputDefs
 import FV.Link.SemanticCompileTDefs
 
 /-! # `lean-link`'s typed Stock route with the per-function pipeline shared: the definitions

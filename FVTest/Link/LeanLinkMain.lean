@@ -1,5 +1,5 @@
 import FV.Link.ReturnPinCompileDefs
-import FV.Link.TypedCompileModes
+import FV.Link.TypedCompileModesDefs
 import FV.Backend.Lowering.StockVoidCallNI
 import FV.E2E.LinkIdxSig
 import FV.Link.RetypeInputDefs
@@ -26,9 +26,10 @@ import FVTest.Link.LdArgs
 import FV.Link.ExeUCompile
 import FV.Link.SemanticCompileDefs
 import FV.Link.UnwReport
-import FV.Link.SemanticCompileT
+import FV.Link.SemanticCompileTDefs
+import FV.Link.SemanticExeWithDefs
 import FV.E2E.SrcScopeFast
-import FV.Link.TypedStockShared
+import FV.Link.TypedStockSharedDefs
 import FV.Front.BundleFast
 import FV.Link.MidPairDefs
 import FV.Link.MidPairSymsDefs
