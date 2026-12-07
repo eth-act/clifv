@@ -1,11 +1,12 @@
-import FV.Link.TypedCompileSourceModes
+import FV.Link.ReturnPinCompileDefs
+import FV.Link.TypedCompileModes
+import FV.Backend.Lowering.StockVoidCallNI
 import FV.E2E.LinkIdxSig
-import FV.Link.ReturnPinExeSourceWith
 import FV.Link.RetypeInputDefs
 import FV.Backend.Lowering.StockMemorySinkExtNI
 import FV.Link.Compile
 import FV.Link.DeadCleanupCompile
-import FV.Link.DeadCleanupCompileT3
+import FV.Link.DeadCleanupCompileT3Defs
 import FV.Link.TailCompile
 import FV.Link.OptCompile
 import FV.Link.ConstPhiCompile
