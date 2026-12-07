@@ -50,7 +50,14 @@ done
 if [[ ${#FILES[@]} -gt 0 ]]; then SETS+=(files); fi
 if [[ ${#SETS[@]} -eq 0 ]]; then SETS=(corpus runtests survey); fi
 
-lake build clif-opt opt-difftest clif-filetest 2>&1 | tail -1
+# FV_PREBUILT_BIN=1 (CI full gate): the executables come prebuilt in .lake/build/bin
+if [[ ${FV_PREBUILT_BIN:-} == 1 ]]; then
+  for t in clif-opt opt-difftest clif-filetest; do
+    [[ -x .lake/build/bin/$t ]] || { echo "missing prebuilt $t" >&2; exit 2; }
+  done
+else
+  lake build clif-opt opt-difftest clif-filetest 2>&1 | tail -1
+fi
 cargo build --quiet --release --manifest-path rust/Cargo.toml -p clif-oracle
 ORACLE=rust/target/release/clif-oracle
 

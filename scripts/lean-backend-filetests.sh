@@ -61,7 +61,12 @@ if [[ ${#FILES[@]} -gt 0 ]]; then SETS+=(files); fi
 if [[ ${#SETS[@]} -eq 0 ]]; then SETS=(corpus runtests); fi
 
 echo "== build (objects: $([[ $ASM == 1 ]] && echo "llvm-mc from the Lean assembly" || echo "Lean encoder, no assembler"); allocator: $RA${OPTARGS[*]:+; mid-end: ${OPTARGS[*]}})"
-lake build lean-backend 2>&1 | tail -1
+# FV_PREBUILT_BIN=1 (CI full gate): the executable comes prebuilt in .lake/build/bin
+if [[ ${FV_PREBUILT_BIN:-} == 1 ]]; then
+  [[ -x .lake/build/bin/lean-backend ]] || { echo "missing prebuilt lean-backend" >&2; exit 2; }
+else
+  lake build lean-backend 2>&1 | tail -1
+fi
 cargo build --quiet --release --manifest-path rust/Cargo.toml -p clif-native -p clif-runlines
 # the external regalloc2 oracle, only when it is asked for
 if [[ $RA == regalloc2* ]]; then

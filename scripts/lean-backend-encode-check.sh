@@ -58,7 +58,14 @@ for s in "${SETS[@]}"; do
 done
 
 echo "== build"
-lake build lean-backend lean-backend-encode-test 2>&1 | tail -1
+# FV_PREBUILT_BIN=1 (CI full gate): the executables come prebuilt in .lake/build/bin
+if [[ ${FV_PREBUILT_BIN:-} == 1 ]]; then
+  for t in lean-backend lean-backend-encode-test; do
+    [[ -x .lake/build/bin/$t ]] || { echo "missing prebuilt $t" >&2; exit 2; }
+  done
+else
+  lake build lean-backend lean-backend-encode-test 2>&1 | tail -1
+fi
 # the external regalloc2 oracle, only when it is asked for
 if [[ $RA == regalloc2* ]]; then
   cargo build --quiet --release --manifest-path rust/Cargo.toml -p lean-regalloc
