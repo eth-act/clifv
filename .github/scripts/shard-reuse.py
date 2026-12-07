@@ -29,7 +29,7 @@ usage: shard-reuse.py plan PLAN.json WAVE SHARD PEER   (exit 1: nothing shared w
                       (until PEER/stop exists; then the remaining built modules are sent)
 Any failure of the agent writes PEER/off, which ends the scheduler's waiting.
 """
-import argparse, base64, datetime, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile, time, traceback, urllib.error, urllib.parse, urllib.request
+import argparse, base64, datetime, hashlib, importlib.util, json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile, time, traceback, urllib.error, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SERVICE = "github.actions.results.api.v1.ArtifactService"
@@ -41,18 +41,26 @@ def log(msg):
 
 
 def plan(a):
-    """PEER/shared.tsv: each module of this shard another shard of the wave also needs, whether
-    this shard is the lowest-numbered of them (1/0), and the other shards; PEER/wave.txt: every
-    module of the wave."""
+    """PEER/shared.tsv: each module of this shard another shard of the wave also needs and that
+    takes at least --min-secs recorded seconds (scripts/lake-module-peaks.tsv; 60 without a
+    record), whether this shard is the lowest-numbered of them (1/0), and the other shards;
+    PEER/wave.txt: every module of the wave. A cheaper module is built wherever it is needed: in
+    run 47891528793, 95 of the 112 modules several shards built made 0.45 of the 4.5 duplicate
+    runner-hours, and waiting for another shard's copy takes longer than building one of them."""
+    spec = importlib.util.spec_from_file_location("lsb", ROOT / "scripts/lake-serial-build.py")
+    lsb = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lsb)
+    prof = lsb.load_profile([ROOT / "scripts/lake-module-peaks.tsv"])
     waves = json.load(open(a.plan))["waves"]
     shards = [set(s["modules"]) for s in waves[a.wave - 1]]
     need = {}
     for i, ms in enumerate(shards):
         for m in ms:
             need.setdefault(m, []).append(i)
-    shared = {m: need[m] for m in shards[a.shard] if len(need[m]) > 1}
+    shared = {m: need[m] for m in shards[a.shard]
+              if len(need[m]) > 1 and prof.get(m, (0, 60.0))[1] >= a.min_secs}
     if not shared:
-        log(f"wave {a.wave} shard {a.shard}: no module shared with another shard")
+        log(f"wave {a.wave} shard {a.shard}: no module worth sharing with another shard")
         return 1
     peer = pathlib.Path(a.peer)
     peer.mkdir(parents=True, exist_ok=True)
@@ -290,6 +298,8 @@ def main():
     p.add_argument("wave", type=int)
     p.add_argument("shard", type=int)
     p.add_argument("peer")
+    p.add_argument("--min-secs", type=float, default=10,
+                   help="share only modules of at least this many recorded seconds")
     r = sub.add_parser("run")
     r.add_argument("peer")
     r.add_argument("--wave", type=int, required=True)
