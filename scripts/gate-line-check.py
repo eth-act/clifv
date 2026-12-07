@@ -342,8 +342,9 @@ def merge_logs(logs):
         counts = [COUNT.match(l) for l in shard if l.startswith("cargo fv: binary check:")]
         funcs = [m for m in map(FUNCS.match, shard) if m]
         exes = [m for m in map(EXE.match, shard) if m]
-        if len(same) != 1 or same[0] is None or int(same[0][1]) == 0:
-            errors.append(f"shard {i}: {len(same)} SAME lines, want 1 with test outcomes")
+        # a target without tests (the deps binary) has SAME: 0; the merged total must be above 0
+        if len(same) != 1 or same[0] is None:
+            errors.append(f"shard {i}: {len(same)} SAME lines, want 1")
         else:
             same_n += int(same[0][1])
         if len(counts) != 1 or counts[0] is None:

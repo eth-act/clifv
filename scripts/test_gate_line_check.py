@@ -767,7 +767,7 @@ class CommandLine(unittest.TestCase):
                 log.write_text("".join(covered(p, s, 0, h=h * 8) for p, s, h in linked[i])
                                + "".join(exe(p, s, h=h * 8) for p, s, h in linked[i]) + count(len(linked[i]), len(linked[i]))
                                + f"cargo fv: {v} of {f} functions compiled by the Lean backend ({v} verified): x\n"
-                               + "SAME: 8 test outcomes identical (logs: /t)\n")
+                               + f"SAME: {8 if i == 0 else 0} test outcomes identical (logs: /t)\n")
                 fvlog.write_text(LEAN_LD)
                 rep.write_text(report(units))
                 args += [log, fvlog, rep]

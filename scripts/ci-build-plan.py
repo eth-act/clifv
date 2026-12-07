@@ -39,7 +39,7 @@ Output (--out): JSON {"base", "all", "planned", "estimate_s", "waves": [[{"modul
 --github-output, also appends `waveN=[0,1,...]` (shard indices for a job matrix), `planned=N` and
 `estimate=H.Hh` to $GITHUB_OUTPUT.
 """
-import argparse, bisect, collections, heapq, importlib.util, itertools, json, os, pathlib, statistics, subprocess, sys, tomllib
+import argparse, bisect, collections, heapq, importlib.util, itertools, json, math, os, pathlib, statistics, subprocess, sys, tomllib
 
 GiB = 1024 ** 3
 HERE = pathlib.Path(__file__).resolve().parent
@@ -423,7 +423,7 @@ def main():
                       key=lambda m: (-secs[m] * nimp[m], m))[:10]
         grid = [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75]
         pts = sorted({round(f * cp) for f in grid}
-                     | {round(est[h] + secs[h]) for h in hubs if 0 < est[h] + secs[h] < cp})
+                     | {math.floor(est[h] + secs[h]) for h in hubs if 0 < est[h] + secs[h] < cp})
         cands = {bounds([0.0]): [0.0]}  # by the waves they make: candidates making equal waves are one
         for k in range(1, a.waves):
             for c in itertools.combinations(pts, k):

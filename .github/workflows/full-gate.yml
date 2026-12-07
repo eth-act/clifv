@@ -100,6 +100,9 @@ jobs:
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
       - name: examples/deps test targets
         id: deps
+        env:
+          # --no-deps metadata does not depend on the toolchain: skip installing the pinned one
+          RUSTUP_TOOLCHAIN: stable
         run: |
           # one cargo fv deps job per test target (lib, bins, tests); the verdict job merges them
           set -o pipefail
