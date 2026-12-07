@@ -1,21 +1,11 @@
 import FV.Link.ConstPhiCompile
+import FV.Link.RetypeInputDefs
 import FV.E2E.LegalSource
 import FV.E2E.RetypeLegal
 
 namespace Link
 
 open E2E.LinkCheck Opt.Retype
-
-/-- Preserve the link input's header and metadata. Reject a transformed input if its
-printed CLIF does not parse back to the function selected for scalar legalization. -/
-def retypeInput (fi : FnInput) : Except String FnInput :=
-  let f := fi.src
-  if useVec128 f then
-    let g := prepareVec128 f
-    let gi := { fi with clif := clifHeader fi.clif ++ g.print }
-    if gi.src = g then .ok gi
-    else .error s!"%{f.name}: retyped CLIF does not parse back to the selected function"
-  else .ok fi
 
 /-- The linker adapter passes exactly the shared preparation to scalar legalization. -/
 theorem retypeInput_src {fi gi : FnInput} (h : retypeInput fi = .ok gi) :
@@ -48,11 +38,6 @@ private theorem retypeInputs_src {fs gs : List FnInput}
         simp [hf, ht, Bind.bind, Except.bind, pure, Except.pure] at h
         subst gs
         simp only [List.map_cons, Function.comp_apply, retypeInput_src hf, ih ht]
-
-/-- Retype the compilation copy, without changing the original bundle or placement metadata. -/
-def LinkSpec.retypeVec128 (S : LinkSpec) : Except String LinkSpec := do
-  let funcs ← S.funcs.mapM retypeInput
-  return { S with funcs }
 
 theorem LinkSpec.retypeVec128_src {S G : LinkSpec} (h : S.retypeVec128 = .ok G) :
     G.funcs.map FnInput.src = (S.funcs.map FnInput.src).map prepareVec128 := by

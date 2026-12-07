@@ -1,7 +1,7 @@
 import FV.Link.TypedCompileSourceModes
 import FV.E2E.LinkIdxSig
 import FV.Link.ReturnPinExeSourceWith
-import FV.Link.RetypeExeSource
+import FV.Link.RetypeInputDefs
 import FV.Backend.Lowering.StockMemorySinkExtNI
 import FV.Link.Compile
 import FV.Link.DeadCleanupCompile

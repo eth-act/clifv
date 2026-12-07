@@ -16,7 +16,7 @@ import FV.E2E.DeadCleanupLinkCheckT
 import FV.E2E.SemanticPipelineCheckT
 import FVTest.E2E.TypedRouteChoice
 import FV.Link.ConstPhiCompile
-import FV.Link.RetypeInput
+import FV.Link.RetypeInputDefs
 import FV.E2E.StaticShare
 import FV.E2E.StaticShareR
 import FV.E2E.StaticShareRI
