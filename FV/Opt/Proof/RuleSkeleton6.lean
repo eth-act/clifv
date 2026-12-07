@@ -199,6 +199,25 @@ macro "skel_count_good" : tactic => `(tactic| (
     Option.some.injEq, reduceCtorEq] at hc
   all_goals subst hc))
 
+open Lean Meta Elab Tactic in
+/-- `opt_split_i128_one` restricted to the type of the counted operand (the type of a `clz`/`ctz`
+node): the right-hand side reads only that type, not the type of an `ireduce` of the count,
+which `opt_cases_ty` splits in `skel_count_finish`. -/
+elab "skel_count_split_one" : tactic => withMainContext do
+  let lctx ← getLCtx
+  for d in lctx do
+    if d.isImplementationDetail then continue
+    unless (← instantiateMVars d.type).isConstOf ``Clif.Ty do continue
+    let x := d.toExpr
+    let operand ← lctx.anyM fun d' => do
+      if d'.isImplementationDetail then return false
+      let t ← instantiateMVars d'.type
+      return t.isAppOfArity ``Membership.mem 5 &&
+        (t.getArg! 4).isAppOfArity ``Clif.Inst.unary 3 && (t.getArg! 4).getArg! 1 == x
+    if operand then
+      if ← splitI128 x then return
+  throwError "skel_count_split_one: nothing to split"
+
 set_option hygiene false in
 macro "skel_count_rule " r:ident : tactic => `(tactic| (
   skel_intro $r
@@ -206,7 +225,7 @@ macro "skel_count_rule " r:ident : tactic => `(tactic| (
   skel_reads
   rule_lhs hG
   all_goals rule_no_iflets
-  all_goals opt_split_i128
+  all_goals repeat (any_goals skel_count_split_one)
   all_goals opt_int_retry skel_count_rhs
   all_goals skel_count_good
   all_goals skel_count_finish))

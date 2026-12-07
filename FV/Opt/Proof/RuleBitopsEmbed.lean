@@ -287,48 +287,50 @@ end Opt.Proof
 namespace Opt.Proof
 open Lean Meta Elab Tactic
 
-/-- `opt_split_i128_one`: for the first local `t : Clif.Ty` without a hypothesis `t ≠ .i128`,
-split on `t = .i128` (substituted) or `t ≠ .i128`; for the first one with `t ≠ .i128` but
-without `t.isVec = false`, split on `t.isVec = false` or not (then the vector types, by cases);
+/-- The split of `opt_split_i128_one` on the local `x : Clif.Ty` (in the main goal): without a
+hypothesis `x ≠ .i128`, split on `x = .i128` (substituted) or `x ≠ .i128`; with it but without
+`x.isVec = false`, split on `x.isVec = false` or not (then the vector types, by cases). `false`
+(nothing done) if `x` has both hypotheses. -/
+def splitI128 (x : Expr) : TacticM Bool := withMainContext do
+  let isI128 (e : Expr) : Bool := e.isConstOf ``Clif.Ty.i128
+  let mut hasNe := false
+  let mut hasVec := false
+  for d' in ← getLCtx do
+    if d'.isImplementationDetail then continue
+    let t0 ← instantiateMVars d'.type
+    -- `x ≠ .i128` or `¬ x = .i128` (syntactically)
+    let t := if t0.isAppOfArity ``Not 1 then t0.appArg! else t0
+    if (t.isAppOfArity ``Ne 3 || t.isAppOfArity ``Eq 3) && t.appFn!.appArg! == x &&
+        isI128 t.appArg! && d'.type.isAppOfArity ``Eq 3 == false then
+      hasNe := true
+    -- `x.isVec = false` (syntactically)
+    if t0.isAppOfArity ``Eq 3 && t0.appArg!.isConstOf ``Bool.false &&
+        t0.appFn!.appArg!.isAppOfArity ``Clif.Ty.isVec 1 && t0.appFn!.appArg!.appArg! == x then
+      hasVec := true
+  if hasNe && hasVec then return false
+  let xs ← Term.exprToSyntax x
+  if !hasNe then
+    evalTactic (← `(tactic| ((rcases Classical.em ($xs = Clif.Ty.i128) with h128 | h128) <;>
+      try subst h128)))
+  else
+    let g ← getMainGoal
+    let rest := (← getGoals).drop 1
+    setGoals [g]
+    evalTactic (← `(tactic| rcases Classical.em (Clif.Ty.isVec $xs = false) with hvec | hvec))
+    let [gp, gn] ← getGoals | throwError "opt_split_i128_one: unexpected goals"
+    setGoals [gn]
+    evalTactic (← `(tactic| (cases $xs:term <;> try simp only [Clif.Ty.isVec, not_true_eq_false,
+      Bool.true_eq_false, Bool.false_eq_true, not_false_eq_true] at hvec)))
+    setGoals (gp :: (← getGoals) ++ rest)
+  return true
+
+/-- `opt_split_i128_one`: the split `splitI128` of the first local `t : Clif.Ty` that has one;
 fails if there is none. -/
 elab "opt_split_i128_one" : tactic => withMainContext do
-  let lctx ← getLCtx
-  for d in lctx do
+  for d in ← getLCtx do
     if d.isImplementationDetail then continue
-    let ty ← instantiateMVars d.type
-    unless ty.isConstOf ``Clif.Ty do continue
-    let x := d.toExpr
-    let isI128 (e : Expr) : Bool := e.isConstOf ``Clif.Ty.i128
-    let mut hasNe := false
-    let mut hasVec := false
-    for d' in lctx do
-      if d'.isImplementationDetail then continue
-      let t0 ← instantiateMVars d'.type
-      -- `x ≠ .i128` or `¬ x = .i128` (syntactically)
-      let t := if t0.isAppOfArity ``Not 1 then t0.appArg! else t0
-      if (t.isAppOfArity ``Ne 3 || t.isAppOfArity ``Eq 3) && t.appFn!.appArg! == x &&
-          isI128 t.appArg! && d'.type.isAppOfArity ``Eq 3 == false then
-        hasNe := true
-      -- `x.isVec = false` (syntactically)
-      if t0.isAppOfArity ``Eq 3 && t0.appArg!.isConstOf ``Bool.false &&
-          t0.appFn!.appArg!.isAppOfArity ``Clif.Ty.isVec 1 && t0.appFn!.appArg!.appArg! == x then
-        hasVec := true
-    if hasNe && hasVec then continue
-    let xs ← Term.exprToSyntax d.toExpr
-    if !hasNe then
-      evalTactic (← `(tactic| ((rcases Classical.em ($xs = Clif.Ty.i128) with h128 | h128) <;>
-        try subst h128)))
-    else
-      let g ← getMainGoal
-      let rest := (← getGoals).drop 1
-      setGoals [g]
-      evalTactic (← `(tactic| rcases Classical.em (Clif.Ty.isVec $xs = false) with hvec | hvec))
-      let [gp, gn] ← getGoals | throwError "opt_split_i128_one: unexpected goals"
-      setGoals [gn]
-      evalTactic (← `(tactic| (cases $xs:term <;> try simp only [Clif.Ty.isVec, not_true_eq_false,
-        Bool.true_eq_false, Bool.false_eq_true, not_false_eq_true] at hvec)))
-      setGoals (gp :: (← getGoals) ++ rest)
-    return
+    unless (← instantiateMVars d.type).isConstOf ``Clif.Ty do continue
+    if ← splitI128 d.toExpr then return
   throwError "opt_split_i128_one: nothing to split"
 
 /-- Split every `Clif.Ty` local on `= .i128` and on `isVec`. -/
