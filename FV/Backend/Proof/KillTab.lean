@@ -4,6 +4,7 @@ import FV.Backend.Proof.IselFlow
 import FV.Backend.Proof.IselShpOracle
 import FV.Backend.Proof.TermSetRoots
 import FV.Backend.Proof.TermSetData
+import FV.Backend.Proof.KillTabCheck
 
 /-!
 # Killed vregs of the ISLE lowering (V4, `SpillKillFree`): the rule-data facts
@@ -13,7 +14,7 @@ The terms the uniform invariant (`KillGen`) runs over: `killTabS` (reachable thr
 and `killTabB` (from the rules of `lower_branch`), not descending into the black-box oracle
 terms `killOracles` (`atomic_rmw_loop`, `atomic_cas_loop`, `br_table_impl`, the only builders of
 `AtomicRMWLoop`/`AtomicCASLoop`/`JTSequence` data). The generated literal sets are untrusted;
-leaf-wise kernel-checked certificates over the exported rule data establish:
+leaf-wise kernel-checked certificates over the exported rule data (`KillTabCheck.lean`) establish:
 
 * closure under the rules of the non-oracle terms, and of the root rules;
 * no call site builds `MInst` data of a variant with killed defs (`killCall`, for the call
@@ -42,32 +43,15 @@ def killCall (ty : TypeId) (t : TermId) : Prop :=
   ∀ term k, termOf program t = .ok term → term.kind = .enumVariant k →
     ¬(ty = tyMInst ∧ isKVariant k = true)
 
-/-- `killCall`, decided. -/
-def killCallB (ty : TypeId) (t : TermId) : Bool :=
-  match program.term? t with
-  | some term =>
-    match term.kind with
-    | .enumVariant k => !(ty == tyMInst && isKVariant k)
-    | _ => true
-  | none => true
-
 theorem killCall_of {ty : TypeId} {t : TermId} (h : killCallB ty t = true) : killCall ty t := by
   intro term k ht hk ⟨hty, hkv⟩
   rw [killCallB, termOf_program_eq ht] at h
   simp [hk, hty, hkv] at h
 
-/-- A rule's terms are in `L` and its call sites are allowed. -/
-def ruleOkB (L : List TermId) (rl : Rule) : Bool :=
-  (ruleTerms rl).all (L.contains ·) && (ruleTys rl).all fun q => killCallB q.1 q.2
-
 theorem ruleOk_of {L : List TermId} {rl : Rule} (h : ruleOkB L rl = true) :
     (∀ u ∈ ruleTerms rl, u ∈ L) ∧ ∀ q ∈ ruleTys rl, killCall q.1 q.2 := by
   simp only [ruleOkB, Bool.and_eq_true, List.all_eq_true] at h
   exact ⟨fun u hu => by simpa using h.1 u hu, fun q hq => killCall_of (h.2 q hq)⟩
-
-/-- Closure of `L` under the rules of its non-oracle terms. -/
-def tabOkB (L : List TermId) : Bool :=
-  L.all fun t => killOracles.contains t || (program.rulesOf t).all (ruleOkB L)
 
 theorem closed_of {L : List TermId} (h : tabOkB L = true) :
     ∀ t ∈ L, t ∉ killOracles → ∀ rl ∈ program.rulesOf t,
@@ -77,16 +61,6 @@ theorem closed_of {L : List TermId} (h : tabOkB L = true) :
   have ho' : killOracles.contains t = false := by simpa using ho
   rw [ho', Bool.false_or] at h1
   exact ruleOk_of (List.all_eq_true.mp h1 rl hrl)
-
-theorem tabOkB_S : tabOkB killTabS = true := by
-  simp only [tabOkB, killTabS, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-theorem tabOkB_B : tabOkB killTabB = true := by
-  simp only [tabOkB, killTabB, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 /-- **`killTabS` is closed** under the rules of its non-oracle terms, whose call sites are
 allowed. -/
@@ -99,19 +73,6 @@ allowed. -/
 theorem killTabB_closed : ∀ t ∈ killTabB, t ∉ killOracles → ∀ rl ∈ program.rulesOf t,
     (∀ u ∈ ruleTerms rl, u ∈ killTabB) ∧ ∀ q ∈ ruleTys rl, killCall q.1 q.2 :=
   closed_of tabOkB_B
-
-theorem rootS_ok : (program.rulesOf TId.lower).all
-    (fun rl => killExcl.contains rl.id || ruleOkB killTabS rl) = true := by
-  rw [show TId.lower = 686 from rfl, data_program.r686]
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-theorem rootB_ok : (program.rulesOf TId.lower_branch).all (ruleOkB killTabB) = true := by
-  rw [show TId.lower_branch = 687 from rfl, data_program.r687]
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 /-- **The statement root rules** (but 587, 636, 637) apply terms of `killTabS` at allowed call
 sites. -/
@@ -128,24 +89,12 @@ theorem killRootB : ∀ rl ∈ program.rulesOf TId.lower_branch,
     (∀ u ∈ ruleTerms rl, u ∈ killTabB) ∧ ∀ q ∈ ruleTys rl, killCall q.1 q.2 :=
   fun rl hrl => ruleOk_of (List.all_eq_true.mp rootB_ok rl hrl)
 
-theorem oracles_ok : killOracles.all (fun t => killTabS.contains t && killTabB.contains t) = true := by
-  simp only [killOracles, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
 /-- The oracles are in both sets. -/
 theorem killOracles_sub : ∀ t ∈ killOracles, t ∈ killTabS ∧ t ∈ killTabB := by
   intro t ht
   have h := List.all_eq_true.mp oracles_ok t ht
   simp only [Bool.and_eq_true, List.contains_iff_mem] at h
   exact h
-
-theorem noX_ok : (killTabS ++ killTabB).all (fun t => t != TId.«MInst.AtomicRMWLoop» &&
-    t != TId.«MInst.AtomicCASLoop» && t != TId.«MInst.JTSequence» && t != TId.invalid_reg) = true := by
-  simp only [List.all_append, killTabS, killTabB, List.all_cons, List.all_nil,
-    Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 /-- **No variant term of a variant with killed defs, and no `invalid_reg`**, in either set. -/
 theorem killTab_noX : ∀ t ∈ killTabS ++ killTabB, t ≠ TId.«MInst.AtomicRMWLoop» ∧
@@ -161,21 +110,6 @@ theorem genCallRets_ok : killTabB.contains TId.gen_call_rets = false := by decid
 theorem genCallRets_notB : TId.gen_call_rets ∉ killTabB := by
   have h := genCallRets_ok
   simpa using h
-
-/-- The term-level form of the variant condition. -/
-def varOkB (t : TermId) : Bool :=
-  match program.term? t with
-  | some term =>
-    match term.kind with
-    | .enumVariant k => !(term.ret == tyMInst && isKVariant k)
-    | _ => true
-  | none => true
-
-theorem variants_ok : (killTabS ++ killTabB).all varOkB = true := by
-  simp only [List.all_append, killTabS, killTabB, List.all_cons, List.all_nil,
-    Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 /-- **No variant term of either set builds `MInst` data of a variant with killed defs** (for its
 declared result type). -/
@@ -218,9 +152,6 @@ theorem nop_rhs_some {ctx : Ctx} {cfg : Config} (hc : cfg.checkOverlap = false) 
   subst hrl
   oracle_inv [rule_prelude_lower_105, program_term_170, program_term_164] at hma he
 
-/-- `nop`'s right-hand side calls no `partial` term. -/
-theorem totalE_nop : Cov.totalE program rule_lower_78.rhs = true := by decide +kernel
-
 /-- **`nop`'s rule (587, `output_reg invalid_reg`)**: its right-hand side, from any environment
 at any fuel, keeps the lowering state and returns only `[[Reg.invalid]]`. -/
 theorem nop_rhs (htot : Cov.Totality) {ctx : Ctx} {r : Rule} (hr : r ∈ program.rulesOf TId.lower)
@@ -236,9 +167,6 @@ theorem nop_rhs (htot : Cov.Totality) {ctx : Ctx} {r : Rule} (hr : r ∈ program
   obtain ⟨v, rfl⟩ := Option.isSome_iff_exists.mp (htot.1 ctx cfg n _ env _ o _ totalE_nop h)
   obtain ⟨rfl, rfl⟩ := nop_rhs_some hc h
   exact ⟨rfl, fun _ hv => (Option.some.inj hv).symm⟩
-
-theorem killImm_ok : (killTabS.contains TId.imm && killTabB.contains TId.imm) = true := by
-  decide +kernel
 
 /-- `imm` (a sub-run of `br_table_impl`) is in both sets. -/
 theorem imm_mem : TId.imm ∈ killTabS ∧ TId.imm ∈ killTabB := by

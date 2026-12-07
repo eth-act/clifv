@@ -1,5 +1,6 @@
 import FV.Isle.Interp
 import FV.Backend.MInst
+import FV.Backend.MInstTypes
 
 /-!
 # Instruction selection by interpreting Cranelift's ISLE rules (M4, unproven)
@@ -914,40 +915,6 @@ def sextFrom (bits : Nat) (i : Int) : Int :=
 
 /-- `u64` view of an `i64`/`Imm64`. -/
 def u64 (i : Int) : Nat := (i % (2 ^ 64 : Int)).toNat
-
-/-- Extern `Type → Option Type` predicates of `isle_prelude.rs` / `aarch64/lower/isle.rs`, by
-term id (no dynamic vectors exist here: `is_dynamic_vector` is false). -/
-def tyPred : TermId → Option (CTy → Bool)
-  | TId.fits_in_16 => some fun t => t.bits ≤ 16
-  | TId.fits_in_32 => some fun t => t.bits ≤ 32
-  | TId.fits_in_64 => some fun t => t.bits ≤ 64
-  | TId.ty_int_ref_scalar_64 | TId.ty_int_ref_scalar_64_extract =>
-    some fun t => t.bits ≤ 64 && !t.isFloat && !t.isVector
-  | TId.ty_32_or_64 => some fun t => t.bits == 32 || t.bits == 64
-  | TId.ty_8_or_16 => some fun t => t.bits == 8 || t.bits == 16
-  | TId.ty_16_or_32 => some fun t => t.bits == 16 || t.bits == 32
-  | TId.ty_16 => some fun t => t.bits == 16
-  | TId.ty_32 => some fun t => t.bits == 32
-  | TId.ty_64 => some fun t => t.bits == 64
-  | TId.ty_128 => some fun t => t.bits == 128
-  | TId.ty_int => some CTy.isInt
-  | TId.ty_scalar => some fun t => t.laneCount == 1
-  | TId.ty_scalar_float => some CTy.isFloat
-  | TId.ty_float_or_vec => some fun t => t.isFloat || t.isVector
-  | TId.ty_vector_float => some fun t => match t with | .vec _ _ f => f | _ => false
-  | TId.ty_vector_not_float => some fun t => match t with | .vec _ _ f => !f | _ => false
-  | TId.ty_vec64 => some fun t => t.isVector && t.bits == 64
-  | TId.ty_vec128 => some fun t => t.isVector && t.bits == 128
-  | TId.ty_vec64_int => some fun t => match t with | .vec _ _ f => !f && t.bits == 64 | _ => false
-  | TId.ty_vec128_int => some fun t => match t with | .vec _ _ f => !f && t.bits == 128 | _ => false
-  | TId.ty_dyn_vec64 | TId.ty_dyn_vec128 | TId.ty_dyn64_int | TId.ty_dyn128_int => some fun _ => false
-  | TId.lane_fits_in_32 => some fun t => t.isVector && t.laneBits ≤ 32
-  | TId.int_fits_in_32 => some fun t => t == .int 8 || t == .int 16 || t == .int 32
-  | TId.ty_int_ref_64 => some fun t => t == .int 64
-  | TId.ty_int_ref_16_to_64 => some fun t => t == .int 16 || t == .int 32 || t == .int 64
-  | TId.integral_ty | TId.valid_atomic_transaction =>
-    some fun t => t == .int 8 || t == .int 16 || t == .int 32 || t == .int 64
-  | _ => none
 
 /-- The variant index of an `IntCC` value. -/
 def V.intcc? : V → Option Nat := V.enum? tyIntCC some

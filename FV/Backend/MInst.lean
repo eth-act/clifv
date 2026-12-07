@@ -1,5 +1,6 @@
 import FV.Clif
 import FV.Isle.Generated.Program
+import FV.Backend.MInstTypes
 
 /-!
 # Typed view of the aarch64 `MInst` subset (M4 backend)
@@ -61,37 +62,15 @@ register with regalloc2's maximal index `VReg::MAX = 2^21 - 1`. Only the `nop` l
 never reaches VCode. -/
 def Reg.invalid : Reg := .vreg (2 ^ 21 - 1) .int
 
-/-! ## CLIF types as seen by the ISLE rules (`Type` values) -/
+/-! ## CLIF types as seen by the ISLE rules (`Type` values)
 
-/-- A Cranelift `Type`: scalar integers `I8..I128`, floats, fixed vectors and `INVALID` (the
-type of an instruction without results). Only what the rules mention. -/
-inductive CTy where
-  | invalid
-  | int (bits : Nat)
-  | float (bits : Nat)
-  | vec (laneBits lanes : Nat) (isFloat : Bool)
-  deriving DecidableEq, Repr, Inhabited, BEq, Hashable
+`CTy`, its sizes and kinds are in `FV/Backend/MInstTypes.lean`. -/
 
 namespace CTy
 def ofClif : Clif.Ty → CTy
   | .i8 => .int 8 | .i16 => .int 16 | .i32 => .int 32 | .i64 => .int 64 | .i128 => .int 128
   | .f32 => .float 32 | .f64 => .float 64 | .f16 => .float 16
   | .vec s => .vec s.laneBits s.lanes s.isFloatLane
-/-- `Type::bits`. -/
-def bits : CTy → Nat
-  | .invalid => 0 | .int b => b | .float b => b | .vec lb n _ => lb * n
-/-- `Type::lane_bits`. -/
-def laneBits : CTy → Nat
-  | .invalid => 0 | .int b => b | .float b => b | .vec lb _ _ => lb
-def bytes (t : CTy) : Nat := t.bits / 8
-def isInt : CTy → Bool
-  | .int _ => true | _ => false
-def isFloat : CTy → Bool
-  | .float _ => true | _ => false
-def isVector : CTy → Bool
-  | .vec .. => true | _ => false
-def laneCount : CTy → Nat
-  | .vec _ n _ => n | .invalid => 0 | _ => 1
 /-- The `$NAME` type constants of the ISLE prelude that the aarch64 rules mention. -/
 def ofName? : String → Option CTy
   | "I8" => some (.int 8) | "I16" => some (.int 16) | "I32" => some (.int 32)
@@ -324,14 +303,6 @@ structure TryInfo where
   handlers : List TryHandler
   clobberAll : Bool := false
   rets : Nat := 0
-  deriving DecidableEq, Repr, Inhabited, BEq
-
-inductive LoadOp where
-  | uload8 | sload8 | uload16 | sload16 | uload32 | sload32 | uload64 | fpuLoad128
-  deriving DecidableEq, Repr, Inhabited, BEq
-
-inductive StoreOp where
-  | store8 | store16 | store32 | store64 | fpuStore128
   deriving DecidableEq, Repr, Inhabited, BEq
 
 /-- Access size in bytes (`Inst::mem_type`), used by `mem_finalize`. -/
@@ -962,7 +933,6 @@ def mkVariant (ty : TypeId) (name : String) (fs : List V := []) : V :=
 
 open Isle.Aarch64
 
-abbrev tyMInst : TypeId := TyId.MInst
 abbrev tyAtomicRmwOp : TypeId := TyId.AtomicRmwOp
 abbrev tyALUOp : TypeId := TyId.ALUOp
 abbrev tyALUOp3 : TypeId := TyId.ALUOp3
@@ -1274,16 +1244,6 @@ def V.condBrKind? (v : V) : Option CondBrKind := do
   | VIdx.CondBrKind.NotZero, [r, s] => return .notZero (← r.reg?) (← s.size?)
   | VIdx.CondBrKind.Cond, [c] => return .cond (← c.cond?)
   | _, _ => none
-
-def loadOpOfIdx? : Nat → Option LoadOp
-  | VIdx.MInst.ULoad8 => some .uload8 | VIdx.MInst.SLoad8 => some .sload8
-  | VIdx.MInst.ULoad16 => some .uload16 | VIdx.MInst.SLoad16 => some .sload16
-  | VIdx.MInst.ULoad32 => some .uload32 | VIdx.MInst.SLoad32 => some .sload32
-  | VIdx.MInst.ULoad64 => some .uload64 | _ => none
-
-def storeOpOfIdx? : Nat → Option StoreOp
-  | VIdx.MInst.Store8 => some .store8 | VIdx.MInst.Store16 => some .store16
-  | VIdx.MInst.Store32 => some .store32 | VIdx.MInst.Store64 => some .store64 | _ => none
 
 /-- The typed instruction of an ISLE `MInst` value (`none`: not in the modelled subset).
 `BranchTarget` values are labels (`branch_target` is the identity on labels). -/

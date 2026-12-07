@@ -1,5 +1,8 @@
-import FV.Backend.Proof.KillBase
-import FV.Backend.Proof.IselFlowCheck
+import FV.Isle.Interp
+import FV.Isle.Generated.Program
+import FV.Backend.MInstTypes
+import FV.Backend.Proof.KillBaseDefs
+import FV.Backend.Proof.IselFlowCheckDefs
 
 /-!
 # Definedness of the ISLE runs (`DefRunsHyp`): the abstract interpreter

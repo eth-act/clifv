@@ -3,6 +3,7 @@ import FV.Backend.Proof.KillTermIds
 import FV.Backend.Proof.KillGen
 import FV.Backend.Proof.IselShpCtor
 import FV.Backend.Proof.TermSetData
+import FV.E2E.LinkOwnRetsIselCheck
 
 /-!
 # The ISLE inversion for `Rets`: `iselNoRets : IselNoRetsHyp`
@@ -11,10 +12,10 @@ The uniform invariant of ISLE runs (`Isle.Interp.UModel`, `KillGen.lean`) with t
 `NoRetsSince` on the term set `retTab`: the closure under `Isle.ruleTerms` of the terms applied
 by the rules of `lower` other than `rule_lower_2574` (the `return` rule, id 1037) and by the rules
 of `lower_branch`. The generated literal set is untrusted. Leaf-wise kernel-checked
-certificates over the exported rule data establish that `retTab` is closed and does not contain
-`gen_return`, the only extern constructor emitting a `Rets` (`Cov.externCtor_shp`; `emit`'s
-`MInst.ofV` decodes no `Rets`, `ofV_noRets`). Rule 1037 pins the `MultiAry` format, which no
-statement's data has (`ret_nomatch`).
+certificates over the exported rule data (`LinkOwnRetsIselCheck.lean`) establish that `retTab` is
+closed and does not contain `gen_return`, the only extern constructor emitting a `Rets`
+(`Cov.externCtor_shp`; `emit`'s `MInst.ofV` decodes no `Rets`, `ofV_noRets`). Rule 1037 pins the
+`MultiAry` format, which no statement's data has (`ret_nomatch`).
 -/
 
 namespace E2E.LinkCheck
@@ -78,27 +79,7 @@ theorem ctor_noRets (ctx : Ctx) {term : Term} {vs : List V} {s : LState} {v : V}
 
 /-! ## The term set -/
 
-/-- The terms of a rule are in `retTab`. -/
-def retRuleOkB (rl : Rule) : Bool := (ruleTerms rl).all (retTab.contains ·)
-
-theorem retTab_closedB : retTab.all (fun t => (program.rulesOf t).all retRuleOkB) = true := by
-  simp only [retTab, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
 theorem retTab_genReturn : retTab.contains TId.gen_return = false := by decide +kernel
-
-theorem retRootS_ok : (program.rulesOf TId.lower).all (fun rl => rl.id == 1037 || retRuleOkB rl) = true := by
-  rw [show TId.lower = 686 from rfl, data_program.r686]
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-theorem retRootB_ok : (program.rulesOf TId.lower_branch).all retRuleOkB = true := by
-  rw [show TId.lower_branch = 687 from rfl, data_program.r687]
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 theorem retRuleOk_of {rl : Rule} (h : retRuleOkB rl = true) : ∀ u ∈ ruleTerms rl, u ∈ retTab := by
   intro u hu
