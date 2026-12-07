@@ -6,7 +6,8 @@ usage: full-gate-report.py REPORT_DIR      (env NEEDS: toJSON(needs) of the repo
                                             PEAKS_BASE: base timing table, see drift_section)
 
 REPORT_DIR holds the downloaded artifacts: gate-*/summary.txt (one line per gate),
-shard-logs-w<W>-<S>/sched/sched.log (scheduler logs) and ci-plan/ci-plan.json.
+shard-logs-w<W>-<S>/sched/sched.log and shard-logs-exes/sched/sched.log (scheduler logs), and
+ci-plan/ci-plan.json and ci-plan/exes-plan.json (the plans of the waves and of job exes).
 The first line is `**Result: GREEN …` iff every build and gate job succeeded (or was skipped
 because there was nothing to build), and the std line (`cargo-fv-std`, #1040: the weekly run and
 runs dispatched with `std`) succeeded or did not run.
@@ -46,6 +47,12 @@ def main():
         out += ["", f"Build plan: {plan['planned']} modules "
                 f"({'all' if plan['all'] else 'changed since ' + str(plan['base'])[:8] + ' and importers'}), "
                 f"{' + '.join(str(len(w)) for w in waves) or 'no'} shards, "
+                f"estimate {plan['estimate_s'] / 3600:.2f} h."]
+    exes_f = rep / "ci-plan" / "exes-plan.json"
+    if exes_f.exists():
+        plan = json.loads(exes_f.read_text())
+        out += [f"Executables (job exes, one runner): {plan['planned']} modules "
+                f"({'all' if plan['all'] else 'changed since ' + str(plan['base'])[:8] + ' and importers'}), "
                 f"estimate {plan['estimate_s'] / 3600:.2f} h."]
     shards, mods = [], []
     for log in sorted(rep.glob("shard-logs-*/sched/sched.log")):
