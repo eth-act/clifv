@@ -7,7 +7,8 @@ open Backend.Proof Backend.Proof.Driver Isle Isle.Interp Isle.Aarch64
 open Backend.Stock.Proof.ScalarCmp
 private theorem operand_of_value {ty : Clif.Ty} (width : ty.width = 32 ∨ ty.width = 64)
     {u : BitVec ty.width} {A : CV} (sg : Bool) (held : VHolds ⟨ty,u⟩ A) : DivOpnd sg u A := by
-  cases ty <;> simp only [Clif.Ty.width] at width
+  cases ty <;> simp only [Clif.Ty.width, Clif.VShape.width, Clif.VShape.lanes,
+    Clif.VShape.laneBits] at width
   all_goals try (omega)
   all_goals first
     | exact divOpnd_of_vholds64 rfl held

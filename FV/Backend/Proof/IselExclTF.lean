@@ -222,7 +222,8 @@ theorem rule_lower_2179_nomatchT {f : Clif.Function} {ctx : Ctx} (hctx : CtxInvT
   | zero => rw [evalExpr.eq_1] at hv; cases hv
   | succ m =>
   isel_inv_all [] at hv hnil
-  simp only [mCTys, eCTys, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hm
+  simp only [mCtxTy, Bool.false_eq_true, ↓reduceIte, mCTys, eCTys, List.mem_append, List.mem_cons,
+    List.not_mem_nil, or_false] at hm
   rcases hm with (rfl | rfl | rfl | rfl) | (rfl | rfl) <;> cases hct
 
 set_option maxRecDepth 100000 in

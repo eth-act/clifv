@@ -28,7 +28,7 @@ theorem no_stack_read_two_i64 {sig : Clif.Signature}
       dsimp only at firstType secondType
       subst firstTy secondTy
       cases firstPurpose <;> cases secondPurpose <;>
-        simp [Backend.ABIReadOnly.stackRead,locsOf,sigArgLocs,sigArgs,paramLocs,
+        simp [Backend.ABIReadOnly.stackRead,locsOf,sigArgLocs,sigArgs,sigArgBytes,paramLocs,
           argLocsC,argLocStep,sretLocStep,tyClass,Clif.Ty.bytes,Clif.Ty.width,
           pure,Except.pure,bind,Except.bind]
 

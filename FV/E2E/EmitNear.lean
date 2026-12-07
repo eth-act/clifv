@@ -54,10 +54,13 @@ def Line.isBLine : Line → Bool
   | .ins (.b _) _ => true
   | _ => false
 
-/-- A line's branch shape: a `b` targets a block; a conditional branch carries no trap code and
-no `al`/`nv` condition (so retargeting it to a block makes it relaxable). -/
+/-- A line's branch shape: a `b` targets a block, or is the fixed `b .+8` (`.skip`) inside one
+instruction's lines (`vecCSel`'s diamond; `MachBuffer` never registers it, `Line.ubr?`); a
+conditional branch carries no trap code and no `al`/`nv` condition (so retargeting it to a block
+makes it relaxable). -/
 def Line.bOk : Line → Bool
   | .ins (.b (.block _)) _ => true
+  | .ins (.b .skip) _ => true
   | .ins (.b _) _ => false
   | .ins (.bcond c _) tr => tr.isNone && c != .al && c != .nv
   | .ins (.cbz ..) tr | .ins (.tbz ..) tr => tr.isNone

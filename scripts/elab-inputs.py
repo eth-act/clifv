@@ -49,6 +49,8 @@ NOT_READERS = {
     "FVTest.Backend.FnVerdictTest": "its `run_cmd` looks the per-function verdict's theorem names up in the "
                                     "environment; the reading calls among its imports are run-time ones "
                                     "(FV.Backend.Regalloc's lean-regalloc)",
+    "FVTest.Backend.NativeReceiptArtifact": "its `#eval` uses inline CLIF and the in-process spill allocator; "
+                                           "only its run-time `main` invokes lean-regalloc",
     "FV.E2E.EmitEnc": "its elaborators (`destr`, `destr_all`, `cases_op`) are case splits in MetaM; the reading "
                       "call among its imports is FV.Backend.Regalloc's run-time call of lean-regalloc",
     "FV.E2E.LinkOwnFrames": "its elaborator `qs_priv%` builds the name of a constant; the reading call among "
