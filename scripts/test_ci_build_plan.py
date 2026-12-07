@@ -386,6 +386,15 @@ class Profiles(unittest.TestCase):
         self.assertEqual(cap(prof["A"], "anon"), 6 * G)
         self.assertEqual(cap(None, "anon"), 6 * G)
 
+    def test_imports_come_from_the_header_only(self):
+        # a proof emitter holds generated Lean source with `import` lines in a string literal
+        with tempfile.TemporaryDirectory() as t:
+            p = pathlib.Path(t) / "M.lean"
+            p.write_text('/- doc\nimport FV.X -/\n-- c\nmodule\npublic import FV.A\nimport FV.B\n'
+                         'def src := "\nimport FV.C\n"\n')
+            mods = {"FV.A": 0, "FV.B": 0, "FV.C": 0, "FV.X": 0}
+            self.assertEqual(cbp.lsb.header_imports(p, mods), ["FV.A", "FV.B"])
+
 
 class Workflow(unittest.TestCase):
     def test_plan_step_fails_with_the_planner(self):

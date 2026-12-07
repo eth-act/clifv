@@ -188,16 +188,33 @@ def load_modules(root):
             mods[".".join(p.relative_to(base).with_suffix("").parts)] = p
         if (base / f"{name}.lean").exists():
             mods[name] = base / f"{name}.lean"
-    imports = {}
-    pat = re.compile(r"^(?:public\s+|meta\s+|private\s+)*import\s+(\S+)")
-    for m, p in mods.items():
-        deps = []
-        for line in p.read_text(errors="replace").splitlines():
-            mm = pat.match(line)
-            if mm and mm.group(1) in mods:
-                deps.append(mm.group(1))
-        imports[m] = deps
+    imports = {m: header_imports(p, mods) for m, p in mods.items()}
     return libs, mods, imports
+
+
+IMPORT = re.compile(r"^(?:public\s+|meta\s+|private\s+)*import\s+(\S+)")
+
+
+def header_imports(path, mods):
+    """The local imports of the Lean file `path`'s header, as Lake reads them: the import commands
+    before its first other command (not `import` lines of Lean source inside string literals)."""
+    out, depth = [], 0
+    for line in path.read_text(errors="replace").splitlines():
+        s = line.strip()
+        if depth:
+            depth += s.count("/-") - s.count("-/")
+            continue
+        if not s or s.startswith("--") or s in ("prelude", "module"):
+            continue
+        if s.startswith("/-"):
+            depth = s.count("/-") - s.count("-/")
+            continue
+        m = IMPORT.match(s)
+        if not m:
+            break
+        if m.group(1) in mods:
+            out.append(m.group(1))
+    return out
 
 
 def load_profile(paths):
