@@ -6,6 +6,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Instant;
 
 const USAGE: &str = "\
 usage: cargo fv <build|run|test> [--opt | --opt-proven-only] [--no-fallback] [--trap-replaced] [--keep-temps]
@@ -544,7 +545,8 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
         let _ = std::fs::write(&stamp_path, &stamp);
     }
 
-    // phase 1: build (artifact list from cargo's JSON messages)
+    // phase 1: build (artifact list from cargo's JSON messages); its wall time on a `timing:` line
+    let build_start = Instant::now();
     let build_sub = if sub == "test" { "test" } else { "build" };
     let mut b = Command::new(&cargo);
     b.arg(build_sub);
@@ -556,6 +558,10 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
     setup(&mut b);
     b.stdout(Stdio::piped()).stderr(Stdio::inherit());
     let out = b.output().unwrap_or_else(|e| die(&format!("{}: {e}", cargo.display())));
+    eprintln!(
+        "cargo fv: timing: build {} s (cargo {build_sub}: rustc with cg_clif, lean-backend per function, the links)",
+        build_start.elapsed().as_secs()
+    );
     // every target unit cargo reported (members and dependencies, fresh or rebuilt)
     let mut artifacts: HashSet<(u64, u64)> = HashSet::new();
     for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -690,15 +696,24 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
             })
             .collect();
         let mut verdicts = Vec::with_capacity(todo.len());
+        let checks_start = Instant::now();
         cargo_fv::bincheck::map_ordered(
             &todo,
             jobs,
-            |&(path, functions, from)| cargo_fv::bincheck::cover(cargo_fv::bincheck::check(&fv_dir, path, manifest.as_deref()), functions, from),
-            |k, v| {
+            |&(path, functions, from)| {
+                let t = Instant::now();
+                let v = cargo_fv::bincheck::cover(cargo_fv::bincheck::check(&fv_dir, path, manifest.as_deref()), functions, from);
+                (v, t.elapsed().as_secs())
+            },
+            |k, (v, secs)| {
                 eprintln!("cargo fv: binary {}: {}", todo[k].0, v.summary);
+                eprintln!("cargo fv: timing: binary check {} s: {}", secs, todo[k].0);
                 verdicts.push((todo[k].1, todo[k].2, v));
             },
         );
+        if !todo.is_empty() {
+            eprintln!("cargo fv: timing: binary checks {} s ({jobs} at a time)", checks_start.elapsed().as_secs());
+        }
         let (mut checked, mut verified, mut fns, mut covered) = (0, 0, 0, 0);
         for (b, (functions, from, v)) in targets.iter_mut().zip(verdicts) {
             checked += 1;

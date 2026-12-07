@@ -47,13 +47,16 @@ case "$baseline" in
     flags="-Zcodegen-backend=$backend ${panic[*]}"; tdir=cg_clif ;;
   *) echo "BASELINE must be llvm or cg_clif" >&2; exit 2 ;;
 esac
+start=$SECONDS
 (cd "$dir" && CARGO_TARGET_DIR="$dir/target/$tdir" RUSTFLAGS="$flags" RUSTDOCFLAGS="${panic[*]}" \
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static \
   cargo +"$tc" test "${release[@]}" --workspace "${targets[@]}" --no-fail-fast --target aarch64-unknown-linux-musl) >"$tmp/ref.log" 2>&1
 ref=$?
+ref_s=$((SECONDS - start))
 (cd "$dir" && cargo fv test --workspace "${targets[@]}" --no-fail-fast "$@") >"$tmp/fv.log" 2>&1
 fv=$?
+fv_s=$((SECONDS - start - ref_s))
 outcomes "$tmp/ref.log" >"$tmp/ref.txt"
 outcomes "$tmp/fv.log" >"$tmp/fv.txt"
 grep -E '^  (package|total|your crate|dependencies|std |exe |  Lean in exe per|[A-Za-z0-9_-]+ +(lib|test|bin|dep) )' "$tmp/fv.log"
@@ -61,6 +64,7 @@ grep -E '^cargo fv:|^  panic=' "$tmp/fv.log"
 counts() { echo "$(grep -c ' ok$' "$1") ok, $(grep -c ' ignored' "$1") ignored, $(grep -vc ' ok$\| ignored' "$1") failed"; }
 echo "cargo test ($baseline): exit $ref, $(counts "$tmp/ref.txt")"
 echo "cargo fv test:       exit $fv, $(counts "$tmp/fv.txt")"
+echo "timing: cargo test ($baseline) ${ref_s} s, cargo fv test ${fv_s} s"
 if [[ "$baseline" == llvm ]]; then
   status_ok=$([[ $ref -eq 0 && $fv -eq 0 ]] && echo 1)
 else
