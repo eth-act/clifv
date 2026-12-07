@@ -12,16 +12,18 @@ name: Full gate
 #
 # The Lean build is split by scripts/ci-build-plan.py into up to four waves of parallel shards,
 # the last planned one always in job wave4 (--align-last); Lake outputs move between jobs as
-# `lake cache stage` directories (artifacts). Beside the waves, job `exes` builds the import
-# closure of the gate executables' roots on one runner, from the newest `lake-exes` (its own
-# outputs in an earlier run), and links them (`lake-gate-bin`) for the run-time and cargo fv
-# lines; the audits and crate-proofs restore the waves' stages. Job assemble restores the baseline
-# and the earlier waves' outputs while wave4 builds, then decides with a Lake build of every
-# target that the build is complete (GREEN needs it); job publish stages that build (`lake-full`)
-# beside the report. The `lake-full` of a main commit is the baseline of later runs: only modules
-# whose sources differ from the baseline commit, and their importers, are rebuilt. The modules
-# that read other files while they elaborate are elaborated again on every run
-# (scripts/elab-inputs.py, #1012).
+# `lake cache stage` directories (artifacts); with repository variable FULL_GATE_SHARD_REUSE=true
+# (or the dispatch input shard-reuse), a module several shards of a wave need is built by one of
+# them and sent to the others while the wave builds (.github/scripts/shard-reuse.py). Beside the
+# waves, job `exes` builds the import closure of the gate executables' roots on one runner, from
+# the newest `lake-exes` (its own outputs in an earlier run), and links them (`lake-gate-bin`) for
+# the run-time and cargo fv lines; the audits and crate-proofs restore the waves' stages. Job
+# assemble restores the baseline and the earlier waves' outputs while wave4 builds, then decides
+# with a Lake build of every target that the build is complete (GREEN needs it); job publish
+# stages that build (`lake-full`) beside the report. The `lake-full` of a main commit is the
+# baseline of later runs: only modules whose sources differ from the baseline commit, and their
+# importers, are rebuilt. The modules that read other files while they elaborate are elaborated
+# again on every run (scripts/elab-inputs.py, #1012).
 on:
   push:
     branches: [main]
@@ -48,6 +50,10 @@ on:
         default: false
       all-modules:
         description: Build every module (FV FVTest Corpus, as the nightly run), not only the gate targets
+        type: boolean
+        default: false
+      shard-reuse:
+        description: Cross-shard reuse in the waves (as repository variable FULL_GATE_SHARD_REUSE=true)
         type: boolean
         default: false
 
@@ -316,6 +322,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: ''
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   wave2:
     name: Build wave 2
@@ -336,6 +343,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w1-*
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   wave3:
     name: Build wave 3
@@ -354,6 +362,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w[12]-*
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   wave4:
     name: Build wave 4
@@ -372,6 +381,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w[123]-*
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   assemble:
     name: Assemble build and executables

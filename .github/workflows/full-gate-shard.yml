@@ -20,6 +20,10 @@ on:
         description: artifact pattern of earlier waves' staged outputs ('' = none)
         type: string
         default: ''
+      shard-reuse:
+        description: send modules several shards of the wave need from the one that builds them (.github/scripts/shard-reuse.py)
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -45,6 +49,8 @@ jobs:
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: ci-plan
+      - uses: ./.github/actions/runtime-env
+        if: inputs.shard-reuse
       - name: Build
         env:
           WAVE: ${{ inputs.wave }}
@@ -53,6 +59,7 @@ jobs:
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY }}
           FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS }}
           FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL }}
+          FV_SHARD_REUSE: ${{ inputs.shard-reuse && '1' || '' }}
           # stage only the outputs built here (full-gate-shard.sh)
           FV_UNSTAGED_LIST: ${{ runner.temp }}/unstaged.jsonl
         run: .github/scripts/full-gate-shard.sh ci-plan.json "$WAVE" "$SHARD" "$RUNNER_TEMP/shard"

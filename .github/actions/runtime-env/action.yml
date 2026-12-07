@@ -1,0 +1,8 @@
+name: Actions runtime environment
+description: >-
+  Export ACTIONS_RUNTIME_TOKEN and ACTIONS_RESULTS_URL (the job's artifact service credentials,
+  which the runner gives only to actions) to the later steps of the job, for
+  .github/scripts/shard-reuse.py (artifacts uploaded and fetched while a step runs).
+runs:
+  using: node24
+  main: index.js

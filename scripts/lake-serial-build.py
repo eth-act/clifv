@@ -32,6 +32,15 @@ imports (equal keys imply equal Lake input traces). If another scheduler holds i
 (without using the budget) until that build ends, then `lake build <M>` restores it from the cache
 (or builds it, if the other build failed).
 
+Cross-shard reuse (--peer-dir DIR, the full gate's shards with .github/scripts/shard-reuse.py):
+DIR/await.txt lists modules another shard of the wave builds. Such a module, once its imports are
+done, waits (without using the budget) until DIR/ready/<M> appears (the reuse agent unstaged the
+other shard's copy into the cache; a batch check then restores it), at most --peer-wait-base +
+--peer-wait-scale x its recorded seconds; after that it is claimed (DIR/claim/<M>, so the agent no
+longer delivers it) and built here. Every module built here is announced as DIR/built/<M>.
+DIR/wave.txt (every module of the wave) extends the critical-path ranking over the other shards'
+modules, so the shared imports they wait for go first. DIR/off ends all waiting.
+
 Launch rules (checked every second):
   * light modules (recorded peak <= --heavy, cap <= --budget): run concurrently while the sum of
     caps <= --budget and at most --max-jobs run;
@@ -376,6 +385,12 @@ def main():
                     help="ignore the clifv slice's memory limit and the machine-wide heavy queue")
     ap.add_argument("--slice-margin", default="4G",
                     help="headroom kept below the clifv slice's MemoryHigh/MemoryMax")
+    ap.add_argument("--peer-dir", metavar="DIR",
+                    help="cross-shard reuse directory (see above; .github/scripts/shard-reuse.py)")
+    ap.add_argument("--peer-wait-base", type=float, default=90,
+                    help="seconds a module another shard builds waits for it, plus ...")
+    ap.add_argument("--peer-wait-scale", type=float, default=2.0,
+                    help="... this factor x its recorded seconds")
     a = ap.parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda s, _f: sys.exit(128 + s))  # run the clean-up in main()'s finally
@@ -459,6 +474,40 @@ def main():
     print(f"{len(want)} modules ({nheavy} heavy, {sum(1 for m in want if m not in prof)} "
           f"without a record); critical path {max(crit.values(), default=0) / 3600:.2f} h, "
           f"serial {sum(secs.values()) / 3600:.2f} h (recorded)")
+    peer = pathlib.Path(a.peer_dir) if a.peer_dir else None
+    awaited = {}           # m -> seconds it may wait for another shard's copy once ready
+    if peer:
+        aw = peer / "await.txt"
+        for m in (aw.read_text().split() if aw.exists() else ()):
+            if m in want and m not in assumed:
+                awaited[m] = a.peer_wait_base + a.peer_wait_scale * secs[m]
+        wv = peer / "wave.txt"
+        wave_mods = set(wv.read_text().split()) & mods.keys() if wv.exists() else set()
+        if wave_mods - want:
+            # rank by the longest recorded path to any sink of the wave, not only of this shard
+            nodes = want | wave_mods
+            wsecs = {m: prof.get(m, (0, 60.0))[1] for m in nodes}
+            wr = {m: [] for m in nodes}
+            for m in nodes:
+                for d in imports[m]:
+                    if d in nodes:
+                        wr[d].append(m)
+            wcrit = {}
+            for m in nodes:
+                todo = [] if m in wcrit else [m]
+                while todo:
+                    x = todo[-1]
+                    pend = [r for r in wr[x] if r not in wcrit]
+                    if pend:
+                        todo.extend(pend)
+                        continue
+                    todo.pop()
+                    wcrit[x] = wsecs[x] + max((wcrit[r] for r in wr[x]), default=0)
+            for m in want:
+                crit[m] = wcrit[m]
+        for d in ("built", "claim", "ready"):
+            (peer / d).mkdir(parents=True, exist_ok=True)
+        print(f"cross-shard reuse: {len(awaited)} modules come from other shards of the wave")
     if a.dry_run:
         for m in sorted(want, key=lambda m: -cap[m])[:20]:
             print(f"  {gib(cap[m]):>4} {secs[m]:7.0f}s {m}")
@@ -485,6 +534,8 @@ def main():
     polled = {}            # m -> highest memory.peak seen while running
     sampled = {}           # m -> pid of its running build (the anon sampler's view of `running`)
     anon_peak = {}         # m -> highest RssAnon of its build's process tree
+    peer_since = {}        # m -> when a module another shard builds first was ready here
+    peer_restored = peer_built = 0
     sample_lock = threading.Lock()
     stop_sampler = threading.Event()
 
@@ -831,6 +882,8 @@ def main():
                         built += 1
                         rec.write(f"{m}\t{(peak or rss) // 2 ** 20}\t{dt:.0f}"
                                   + (f"\t{anon // 2 ** 20}" if anon else "") + "\n"); rec.flush()
+                        if peer:
+                            (peer / "built" / m).touch()
                 elif (bad_files := perm_denied.findall(text)) and m not in perm_fixed:
                     # a module Lake rebuilt over a read-only cache link: unlink, retry once
                     perm_fixed.add(m)
@@ -868,6 +921,52 @@ def main():
                 if unchecked:
                     settle(unchecked, "ready")
                     continue
+            if awaited:
+                # modules another shard of the wave builds: restore its copy once the reuse agent
+                # has unstaged it, else wait (at most awaited[m] seconds), then build it here
+                now = time.time()
+                off = (peer / "off").exists()
+                arrived, held = [], set()
+                for m in ready:
+                    if m not in awaited:
+                        continue
+                    since = peer_since.setdefault(m, now)
+                    if (peer / "ready" / m).exists():
+                        arrived.append(m)
+                    elif off or now - since >= awaited[m]:
+                        try:
+                            os.close(os.open(peer / "claim" / m, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                        except FileExistsError:
+                            if not off:
+                                held.add(m)  # the agent is unstaging the other shard's copy now
+                                continue
+                        del awaited[m]
+                        peer_built += 1
+                        say(f"peer wait over for {m} after {now - since:.0f}s: building it here")
+                    else:
+                        held.add(m)
+                if arrived:
+                    bad = batch_check(set(arrived))
+                    for m in arrived:
+                        del awaited[m]
+                        if bad is not None and m not in bad:
+                            status[m] = "ok"
+                            peer_restored += 1
+                            say(f"peer done {m} after {now - peer_since[m]:.0f}s: restored")
+                        else:
+                            ood.add(m)
+                            peer_built += 1
+                            say(f"peer copy of {m} is not up to date here: building it")
+                    continue
+                if held:
+                    ready = [m for m in ready if m not in held]
+                    if not running and not ready:
+                        key = f"waiting for {len(held)} modules from other shards"
+                        if key != last_wait:
+                            say(key + ": " + " ".join(sorted(held)[:5]))
+                        last_wait = key
+                        time.sleep(1)
+                        continue
             if not running and not ready:
                 if not (batch and verify_rounds < 3 and want - assumed):
                     break
@@ -1033,6 +1132,9 @@ def main():
         for k, m, rec, mv in pu.drift(rows, meas):
             if k != "new":
                 say(pu.fmt(k, m, rec, mv))
+    if peer:
+        say(f"cross-shard reuse: {peer_restored} modules restored from other shards, "
+            f"{peer_built} built here after waiting for them")
     say(f"END {ok}/{len(want)} ok, {built} built, wall {dt / 60:.1f} min")
     return 0 if ok == len(want) else 1
 

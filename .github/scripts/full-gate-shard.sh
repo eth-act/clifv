@@ -28,12 +28,29 @@ echo "wave $wave shard $shard: ${#mods[@]} modules"
 # variables FULL_GATE_BUDGET / FULL_GATE_HEAVY / FULL_GATE_MAX_JOBS, docs/TO-PROVE.md §7);
 # FV_CI_MEM_MODEL (FULL_GATE_MEM_MODEL) `anon` caps modules by their recorded anonymous memory.
 rc=0
+# FV_SHARD_REUSE=1 (full-gate.yml, FULL_GATE_SHARD_REUSE): a module several shards of this wave
+# need is built by the lowest-numbered of them and sent to the others (.github/scripts/shard-reuse.py)
+peer_args=() reuse_pid=
+if [[ ${FV_SHARD_REUSE:-} == 1 && -n ${ACTIONS_RUNTIME_TOKEN:-} && -n ${FV_UNSTAGED_LIST:-} ]] \
+    && python3 .github/scripts/shard-reuse.py plan "$plan" "$wave" "$shard" "$out/peer"; then
+  mkdir -p "$out/sched"
+  python3 .github/scripts/shard-reuse.py run "$out/peer" --wave "$wave" --shard "$shard" \
+    --list "$FV_UNSTAGED_LIST" > "$out/sched/reuse.log" 2>&1 &
+  reuse_pid=$!
+  peer_args=(--peer-dir "$out/peer")
+fi
 python3 scripts/lake-serial-build.py --only "$out/modules.txt" --out "$out/sched" \
   --record "$out/peaks.tsv" --budget "${FV_CI_BUDGET:-15G}" --heavy "${FV_CI_HEAVY:-12G}" \
   --heavy-avail 0 --pause-avail 1G --max-jobs "${FV_CI_MAX_JOBS:-3}" --margin 1.0 --max-cap 48G \
   --mem-model "${FV_CI_MEM_MODEL:-rss}" \
-  --retry-failed --drift-time-scale 0 \
+  --retry-failed --drift-time-scale 0 "${peer_args[@]}" \
   "${mods[@]}" || rc=$?
+if [[ -n $reuse_pid ]]; then
+  # the agent sends what is left to send, then exits
+  touch "$out/peer/stop"
+  wait "$reuse_pid" || true
+  grep -E 'reuse: (sent [0-9]+ modules in|failed)' "$out/sched/reuse.log" || true
+fi
 # with failed modules, `lake build --no-build` exits non-zero but still restores and checks every
 # module that is up to date
 if ! lake build --no-build "${mods[@]}" > "$out/no-build.log" 2>&1; then
