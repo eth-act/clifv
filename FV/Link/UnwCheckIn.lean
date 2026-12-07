@@ -1,3 +1,4 @@
+import FV.Link.UnwCheckInDefs
 import FV.Link.UnwTryIn
 import FV.Backend.Proof.LowerSimUCheck
 import FV.Backend.Proof.UnwTryShape
@@ -113,15 +114,6 @@ set_option autoImplicit false
 open Backend Backend.Proof Backend.Proof.Driver Backend.Proof.UnwShape E2E
 
 /-! ## The input condition -/
-
-/-- **The `try_call` signatures of `f`**: each has at most two ABI returns (the call then
-defines exactly x0 and x1, the payload registers, `tryUOk`). -/
-def tryRetsB (f : Clif.Function) : Bool :=
-  f.blocks.all fun B => match B.term with
-    | .tryCall _ _ et | .tryCallIndirect _ _ et => match f.sigDecls.lookup et.sig with
-      | some sig => decide ((sigRets sig).length ≤ 2)
-      | none => true
-    | _ => true
 
 theorem tryRets_of {f : Clif.Function} (h : tryRetsB f = true) {B : Clif.Block}
     (hB : B ∈ f.blocks) {et : Clif.ExnTable} (ht : IsTryWith B.term et) {sig : Clif.Signature}

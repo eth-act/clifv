@@ -1,3 +1,4 @@
+import FV.Link.UnwTryInDefs
 import FV.Link.UnwFnsComplete
 import FV.Backend.Proof.LowerComplete
 import FV.Backend.Proof.SpillEdges
@@ -38,19 +39,6 @@ set_option autoImplicit false
 open Backend Backend.Proof Backend.Proof.Driver E2E
 
 /-! ## The input condition -/
-
-/-- An exception-table item `lowerFunction`'s unwinding covers: a cleanup (`tag 0`) or catch
-(`tag 1`) handler. -/
-def itemOkB : Clif.ExnItem → Bool
-  | .tag n _ => decide (n ≤ 1)
-  | _ => false
-
-/-- **The `try_call` tables of `f`**: each has at least one item, each a `tag 0`/`tag 1`
-handler. -/
-def tryTablesB (f : Clif.Function) : Bool :=
-  f.blocks.all fun B => match B.term with
-    | .tryCall _ _ et | .tryCallIndirect _ _ et => !et.items.isEmpty && et.items.all itemOkB
-    | _ => true
 
 theorem tryTables_of {f : Clif.Function} (h : tryTablesB f = true) {B : Clif.Block}
     (hB : B ∈ f.blocks) {et : Clif.ExnTable} (ht : IsTryWith B.term et) :

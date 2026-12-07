@@ -1,3 +1,4 @@
+import FV.Link.UnwFnsCompleteDefs
 import FV.E2E.RegLevelUTry
 import FV.E2E.EmitPreOk
 import FV.E2E.EmitLabels
@@ -227,15 +228,6 @@ theorem label_off_ge {vc : VCode} {rf : RFunc} {af : AFunc} {k : Nat} {fa : FnAs
 /-- The `try_call` handlers' landing pads: at least one handler, none at the entry block. -/
 def PadsOk (af : AFunc) (l0 : Label) : Prop :=
   ∀ ti, some ti ∈ af.calls → ti.handlers ≠ [] ∧ ∀ h ∈ ti.handlers, h.label ≠ l0
-
-/-- No block-label alias of the emitted code resolves to the entry block (decidable): a landing
-pad `callSites` resolves through an alias (`siteLabs`) is then at a label other than the
-entry's, at offset ≥ 8. (Since #553 `callSites` reads `MachBuffer`'s aliases `fa.alias`; an
-alias to the entry block would need a forwarding block `b <entry>`. On the pipeline's output
-there is none (`alias_ne_entry` with `fwd_ne_entry_input`, FV/Link/UnwTryIn.lean): this check is
-the premise of the generic `padsNonzero_complete` only, where `vc` is arbitrary.) -/
-def aliasEntryOkB (af : AFunc) (fa : FnAsm) : Bool :=
-  fa.alias.all fun p => some p.2 != af.blocks[0]?.map (·.1)
 
 /-! ## No alias to the entry block -/
 
