@@ -401,15 +401,16 @@ jobs:
           swap-gb: '24'
           base-run-id: ${{ needs.plan.outputs.base-run }}
           stages: stage-w[123]-*
-          unstaged-list: ${{ runner.temp }}/unstaged.txt
+          unstaged-list: ${{ runner.temp }}/unstaged.jsonl
       - name: Restore the outputs that are up to date
         run: |
           mapfile -t exes < <(python3 -c 'import tomllib; print("\n".join(e["name"] for e in tomllib.load(open("lakefile.toml", "rb"))["lean_exe"]))')
           start=$(date +%s)
-          # Lake unpacks every module whose input hash the restored outputs hold (for -o, it also
-          # packs each again; doing that here spares Build below) and builds nothing: most of the
-          # restore, done while wave4 builds. Build then replays these in seconds.
-          lake build --no-build FV FVTest Corpus "${exes[@]}" -o "$RUNNER_TEMP/prewarm-outputs.jsonl" > prewarm.log 2>&1 || true
+          # Lake unpacks every module whose input hash the restored outputs hold and builds
+          # nothing: most of the restore, done while wave4 builds. Build then replays these in
+          # seconds. No -o: it would pack every unpacked module's archive again (5-6x the time);
+          # the mappings come from the trace files (scripts/lake-trace-outputs.py).
+          lake build --no-build FV FVTest Corpus "${exes[@]}" > prewarm.log 2>&1 || true
           echo "restored $(grep -c '^✔ .* Unpacked ' prewarm.log) modules, $(grep -c '^✖ ' prewarm.log) out of date: $(( $(date +%s) - start )) s"
       - name: Wait for wave 4
         id: wave4
@@ -428,7 +429,7 @@ jobs:
           STAGES: ${{ runner.temp }}/lake-stages-w4
         run: |
           mkdir -p "$STAGES"
-          python3 scripts/lake-unstage.py --list "$RUNNER_TEMP/unstaged.txt" "$STAGES"
+          python3 scripts/lake-unstage.py --list "$RUNNER_TEMP/unstaged.jsonl" "$STAGES"
           rm -rf "$STAGES"
       - name: Build every Lean target and executable
         id: build
@@ -444,14 +445,14 @@ jobs:
           if [[ $WAVES_OK == true ]]; then
             # anything a shard did not cover (none, if the plan is right) builds here; only this
             # build of the targets decides `complete`
-            if lake build "${targets[@]}" "${exes[@]}" -o full-outputs.jsonl > build.log 2>&1; then complete=1; fi
+            if lake build "${targets[@]}" "${exes[@]}" > build.log 2>&1; then complete=1; fi
             tail -n 40 build.log
           fi
           echo "lake build: $(( $(date +%s) - start )) s"
           if (( ! complete )); then
             # a shard failed (its modules are not rebuilt here, on one runner) or the build did:
             # publish the modules that are up to date and list the ones that are not
-            lake build --no-build "${targets[@]}" -o full-outputs.jsonl > no-build.log 2>&1 || true
+            lake build --no-build "${targets[@]}" > no-build.log 2>&1 || true
             mkdir -p "$RUNNER_TEMP/lake-full-missing"
             sed -n 's/^✖ \[[0-9]*\/[0-9]*\] Building \([^ ]*\).*/\1/p' no-build.log | sort -u \
               > "$RUNNER_TEMP/lake-full-missing/missing.txt"
@@ -460,12 +461,11 @@ jobs:
           fi
           echo "complete=$complete" >> "$GITHUB_OUTPUT"
           if [[ $MODE == gate ]]; then
-            # carry the evidence outputs that are still up to date (from the baseline) into
-            # lake-full, and list the evidence modules that are not: the next run that builds
-            # every module plans them (job plan, lake-full-evidence-missing). Seconds: the
-            # restore step above unpacked them.
-            lake build --no-build FV FVTest Corpus "${exes[@]}" -o all-outputs.jsonl > evidence-no-build.log 2>&1 || true
-            if [[ -s all-outputs.jsonl ]]; then mv all-outputs.jsonl full-outputs.jsonl; fi
+            # restore the evidence outputs that are still up to date (from the baseline; the
+            # restore step above unpacked them) so lake-full carries them, and list the evidence
+            # modules that are not: the next run that builds every module plans them (job plan,
+            # lake-full-evidence-missing)
+            lake build --no-build FV FVTest Corpus "${exes[@]}" > evidence-no-build.log 2>&1 || true
             set -o pipefail
             python3 scripts/gate-roots.py --closure | sort -u > gate-closure.txt
             mkdir -p "$RUNNER_TEMP/lake-full-evidence-missing"
@@ -475,15 +475,21 @@ jobs:
             echo "evidence modules out of date (not built in gate mode): $n" | tee -a "$GITHUB_STEP_SUMMARY"
             if (( n )); then echo "evidence-missing=1" >> "$GITHUB_OUTPUT"; fi
           fi
-          # for job publish: this build's mappings (lake-full, the next runs' baseline) and the
-          # artifacts they name that no downloaded staging directory holds (built or packed
-          # here; none, if the plan is right)
+          # For job publish: the mappings of every output that is up to date here (lake-full, the
+          # next runs' baseline: what `lake build --no-build FV FVTest Corpus <exes> -o` lists)
+          # and the artifacts they name that no downloaded staging directory holds (object files
+          # and executables made here).
           out=$RUNNER_TEMP/lake-full-outputs
           mkdir -p "$out"
-          if [[ -s full-outputs.jsonl ]]; then
-            cp full-outputs.jsonl "$out/"
-            python3 scripts/lake-stage.py full-outputs.jsonl "$out/extra" \
-              --from "$LAKE_CACHE_DIR/artifacts" --skip "$RUNNER_TEMP/unstaged.txt"
+          touch "$RUNNER_TEMP/unstaged.jsonl"
+          if ! python3 scripts/lake-trace-outputs.py .lake/build "$RUNNER_TEMP/unstaged.jsonl" > "$out/full-outputs.jsonl"; then
+            # modules built here (none, if the plan is right) have no archive yet: Lake packs
+            # them, and every module it unpacked, for -o
+            lake build --no-build FV FVTest Corpus "${exes[@]}" -o "$out/full-outputs.jsonl" > outputs.log 2>&1 || true
+          fi
+          if [[ -s $out/full-outputs.jsonl ]]; then
+            python3 scripts/lake-stage.py "$out/full-outputs.jsonl" "$out/extra" \
+              --from "$LAKE_CACHE_DIR/artifacts" --skip "$RUNNER_TEMP/unstaged.jsonl"
             echo "staged=1" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

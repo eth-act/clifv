@@ -12,13 +12,15 @@ earlier one: a string is an artifact file name, a number a content hash without 
 and objects are searched), here hard-linked (else copied) from the first file of that name below
 the --from directories instead of from the Lake cache. Artifact names are content hashes, so any
 file of that name holds the same bytes. An artifact found nowhere is an error (as in `lake cache
-stage`) unless FILE (--skip, one name per line) lists it: those are left out.
+stage`) unless an entry of FILE (--skip: mappings lines, other lines ignored) names it: those are
+left out.
 
 The full gate (.github/workflows/full-gate.yml) publishes `lake-full` with this: job assemble
 decides with Lake that the build is complete and uploads the build's mappings and, staged with
---skip (the names the downloaded staging directories hold), the artifacts it made itself; job
-publish stages the mappings from the baseline `lake-full`, the waves' stages and those, beside the
-report. `lake cache unstage OUT` then restores what it would after `lake cache stage`.
+--skip (what it unstaged from the downloaded staging directories, scripts/lake-unstage.py
+--list), the artifacts it made itself; job publish stages the mappings from the baseline
+`lake-full`, the waves' stages and those, beside the report. `lake cache unstage OUT` then
+restores what it would after `lake cache stage`.
 """
 import argparse, json, os, pathlib, shutil, sys
 
@@ -61,14 +63,18 @@ def main():
     ap.add_argument("mappings")
     ap.add_argument("out")
     ap.add_argument("--from", dest="dirs", action="append", default=[], metavar="DIR")
-    ap.add_argument("--skip", metavar="FILE", help="artifact names to leave out (one per line)")
+    ap.add_argument("--skip", metavar="FILE", help="leave out the artifacts the mappings lines of FILE name")
     a = ap.parse_args()
     try:
         names = artifact_names(a.mappings)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
-    skip = set(pathlib.Path(a.skip).read_text().split()) if a.skip else set()
+    skip = set()
+    for line in pathlib.Path(a.skip).read_text().splitlines() if a.skip else []:
+        entry = json.loads(line) if line.strip() else None
+        if isinstance(entry, list) and len(entry) >= 2:
+            skip.update(descrs(entry[1]))
     found = {}
     for d in a.dirs:
         for root, _, files in sorted(os.walk(d)):

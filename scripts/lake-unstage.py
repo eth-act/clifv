@@ -16,8 +16,9 @@ input hash the copy kept is the one whose stages hold the most recorded seconds
 (scripts/lake-module-peaks.tsv; 60 s without a record) of importers of the module that no stage
 with another copy holds; ties keep the first copy. Modules are known by the last component of
 their name (the .ltar header), so a shared last component can only overcount. --list appends the
-names of the artifact files the staging directories hold to FILE (the full gate's assemble job:
-what job publish can take from the same artifacts, scripts/lake-stage.py --skip).
+mappings it unstaged to FILE (the schema line, then one `[input hash, output]` line each, the one
+Lake's cache kept first), for the full gate's assemble job (scripts/lake-trace-outputs.py,
+scripts/lake-stage.py --skip).
 """
 import argparse, collections, importlib.util, json, os, pathlib, shutil, subprocess, sys, tempfile
 
@@ -127,10 +128,10 @@ def main():
             dirs.insert(0, pathlib.Path(tmp))
         for d in dirs:
             subprocess.run(["lake", "cache", "unstage", str(d)], cwd=root, check=True)
-    if a.list:
+    if a.list and stages:
+        pairs = [(h, o) for h, o, _, _ in kept] + [(h, o) for _, _, e in stages for h, o in e.items()]
         with open(a.list, "a") as f:
-            f.writelines(p.name + "\n" for s, _, _ in stages
-                         for p in sorted(s.iterdir()) if p.name != "outputs.jsonl")
+            f.write("\n".join([stages[0][1], *(json.dumps(p, separators=(",", ":")) for p in pairs)]) + "\n")
     print(f"unstaged {len(stages)} staging directories")
     return 0
 

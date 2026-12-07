@@ -74,8 +74,9 @@ class LakeStageTest(unittest.TestCase):
         cache.mkdir()
         (cache / "eeeeeeeeeeeeeeee.ltar").write_text("new")
         (cache / "aaaaaaaaaaaaaaaa.ltar").write_text("bytes of aaaaaaaaaaaaaaaa.ltar")
-        skip = self.t / "unstaged.txt"
-        skip.write_text("aaaaaaaaaaaaaaaa.ltar\n")
+        # what assemble unstaged (scripts/lake-unstage.py --list, appended per batch)
+        skip = self.t / "unstaged.jsonl"
+        skip.write_text(HEADER + '\n["a1","aaaaaaaaaaaaaaaa.ltar"]\n' + HEADER + "\n")
         r = self.run_stage(m, self.t / "extra", "--from", cache, "--skip", skip)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(sorted(p.name for p in (self.t / "extra").iterdir()),
