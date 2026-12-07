@@ -564,3 +564,4 @@ theorem prepare_ok_cfg {f : Clif.Function} {vc : VCode} (hd : dominatedB f = tru
   exact cfg3 (Driver.prepDomain_of (lowerScope_of hs) hl) (cfg_spec hc0) (cfg_spec hc2) hS
 
 end Backend.Proof.Prep
+-- test only: a comment for a full-gate dispatch with a mid-size cone
