@@ -2,6 +2,7 @@
 """The verdict of a gate line whose exit status alone does not say that the check ran (#998).
 
 usage: gate-line-check.py cargo-fv EXAMPLE [--lean-link] [--rise-ok] [--known FILE] [--expected FILE] [--leftout FILE] [--base FILE] [--summary FILE] COMPARE_LOG FV_LOG
+       gate-line-check.py cargo-fv EXAMPLE [options as above] --merge COMPARE_LOG FV_LOG [COMPARE_LOG FV_LOG]...
        gate-line-check.py base-pins OUT (--before SHA | --local REV)
        gate-line-check.py arm-fault-cosim LOG
 
@@ -60,6 +61,11 @@ in its `(logs: DIR)`):
     executables stay red (#1042).
   --summary FILE appends the counts (pinned and measured) and the known-unverified executables
   with cargo fv's reasons to FILE as Markdown (the CI job summary).
+  --merge: the line ran in shards (one per cargo test target of the example), and the logs are
+  (COMPARE_LOG, FV_LOG) pairs, one per shard. Every shard's COMPARE_LOG must have exactly one
+  `SAME` line with N > 0, one `binary check:` line and one functions line; their counts are
+  summed, the logs joined, and the conditions above apply to the merged log as to one run: the
+  pins are the example's totals, unchanged, so a missing shard fails them.
 
 base-pins (run in the checkout): writes to OUT the expected counts of the base revision of this
 run, for `cargo-fv --base OUT`, and prints the revision. The base revision is never the tested
@@ -309,6 +315,44 @@ def base_leftout_fails(pinned, base):
     return fails
 
 
+def merge_logs(logs):
+    """(compare.sh log text, fv log text, errors) of a line run in shards (--merge): `logs` is
+    the (compare.sh log, fv log) texts of every shard. The SAME, binary check and functions lines
+    of the shards become one line each with the summed counts; every other line is kept. A shard
+    without exactly one readable line of each is an error (its counts are left out)."""
+    lines, fv, errors = [], [], []
+    same_n = exes = verified_exes = lean = funcs_n = verified = 0
+    for i, (text, fv_log) in enumerate(logs, 1):
+        shard = text.splitlines()
+        same = [SAME.match(l) for l in shard if l.startswith("SAME")]
+        counts = [COUNT.match(l) for l in shard if l.startswith("cargo fv: binary check:")]
+        funcs = [m for m in map(FUNCS.match, shard) if m]
+        if len(same) != 1 or same[0] is None or int(same[0][1]) == 0:
+            errors.append(f"shard {i}: {len(same)} SAME lines, want 1 with test outcomes")
+        else:
+            same_n += int(same[0][1])
+        if len(counts) != 1 or counts[0] is None:
+            errors.append(f"shard {i}: {len(counts)} `binary check:` lines, want 1 readable")
+        else:
+            verified_exes += int(counts[0][1])
+            exes += int(counts[0][2])
+        if len(funcs) != 1:
+            errors.append(f"shard {i}: {len(funcs)} `functions compiled by the Lean backend` lines, want 1")
+        else:
+            lean += int(funcs[0][1])
+            funcs_n += int(funcs[0][2])
+            verified += int(funcs[0][3])
+        lines += [l for l in shard if not (l.startswith(("SAME", "cargo fv: binary check:")) or FUNCS.match(l))]
+        fv.append(fv_log)
+    if not errors:
+        lines += [f"cargo fv: binary check: {verified_exes} of {exes} executable(s) verified "
+                  f"(merged over {len(logs)} shards)",
+                  f"cargo fv: {lean} of {funcs_n} functions compiled by the Lean backend "
+                  f"({verified} verified) (merged over {len(logs)} shards)",
+                  f"SAME: {same_n} test outcomes identical (merged over {len(logs)} shards)"]
+    return "\n".join(lines) + "\n", "".join(fv), errors
+
+
 def cargo_fv(example, text, lean_link, known=(), fv_log="", pinned=None, base=None, rise_ok=False,
              leftout=None, base_leftout=None):
     """(ok, one-line summary) for the text of a compare.sh log and of cargo fv's own log;
@@ -486,7 +530,7 @@ def base_pins(out, mode, value, env=os.environ):
 
 
 def usage():
-    print("\n".join(__doc__.strip().splitlines()[2:5]), file=sys.stderr)
+    print("\n".join(__doc__.strip().splitlines()[2:6]), file=sys.stderr)
     return 2
 
 
@@ -503,23 +547,32 @@ def main(argv):
         a = rest.pop(0)
         if a in ("--known", "--expected", "--leftout", "--base", "--summary") and kind == "cargo-fv" and rest and a not in opts:
             opts[a] = rest.pop(0)
-        elif a in ("--lean-link", "--rise-ok") and kind == "cargo-fv" and a not in opts:
+        elif a in ("--lean-link", "--rise-ok", "--merge") and kind == "cargo-fv" and a not in opts:
             opts[a] = True
         elif a.startswith("-"):
             return usage()
         else:
             args.append(a)
-    if len(args) != (3 if kind == "cargo-fv" else 1) or not all(a.strip() for a in args):
+    merge = "--merge" in opts
+    if (not all(a.strip() for a in args)
+            or (len(args) < 3 or len(args) % 2 == 0 if merge else len(args) != (3 if kind == "cargo-fv" else 1))):
         return usage()
     try:
-        with open(args[1] if kind == "cargo-fv" else args[0], errors="replace") as f:
-            text = f.read()
         if kind == "arm-fault-cosim":
+            with open(args[0], errors="replace") as f:
+                text = f.read()
             ok, line = arm_fault_cosim(text)
         else:
             example = args[0]
-            with open(args[2], errors="replace") as f:
-                fv_log = f.read()
+            logs = []
+            for i in range(1, len(args), 2):
+                with open(args[i], errors="replace") as f, open(args[i + 1], errors="replace") as g:
+                    logs.append((f.read(), g.read()))
+            shard_errors = []
+            if merge:
+                text, fv_log, shard_errors = merge_logs(logs)
+            else:
+                (text, fv_log), = logs
             known, errors = read_known(pathlib.Path(opts.get("--known", KNOWN)).read_text(), example)
             pinned, errors2 = read_expected(pathlib.Path(opts.get("--expected", EXPECTED)).read_text(), example)
             lp = pathlib.Path(opts.get("--leftout", LEFTOUT))
@@ -535,7 +588,7 @@ def main(argv):
                     errors3 += [f"base revision: {e}" for e in e5]
             ok, line = cargo_fv(example, text, "--lean-link" in opts, known, fv_log, pinned, base,
                                 "--rise-ok" in opts, leftout, base_leftout)
-            errors += errors4
+            errors += errors4 + shard_errors
             if errors + errors2 + errors3:
                 ok, line = False, " ".join([line] + [f"FAIL: {e}" for e in errors + errors2 + errors3])
             if "--summary" in opts:

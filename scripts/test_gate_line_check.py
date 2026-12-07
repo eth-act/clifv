@@ -738,6 +738,40 @@ class CommandLine(unittest.TestCase):
             r = self.run_script("cargo-fv", "no-such-example", "--lean-link", log, fvlog)
             self.assertIn("FAIL: no pinned counts for no-such-example", r.stdout)
 
+    def test_merge_shards(self):
+        # the deps line in shards (one per cargo test target): the counts of the shard logs sum
+        # to the example's pins; a missing shard leaves them short, a shard without SAME is red
+        e, lean, verified = gc.read_expected((HERE / "gate-expected-counts.txt").read_text(), "deps")[0]
+        left = gc.read_leftout((HERE / "gate-expected-leftout.txt").read_text(), "deps")[0] or {}
+        covers = "".join(covered(*x.split("/"), n, h=f"{i:016x}") for i, (x, ns) in enumerate(left.items()) for n in ns)
+        e1, l1, v1 = e // 2, lean // 3, verified // 3
+        parts = [(e1, l1, v1), (e - e1, lean - l1, verified - v1)]
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            args = []
+            for i, (ne, nl, nv) in enumerate(parts):
+                log, fvlog = t / f"deps{i}.log", t / f"fv{i}.log"
+                log.write_text((covers if i == 0 else "") + exe("deps-demo", "deps_demo") * ne + count(ne, ne)
+                               + f"cargo fv: {nl} of {nl} functions compiled by the Lean backend ({nv} verified): x\n"
+                               + "SAME: 8 test outcomes identical (logs: /t)\n")
+                fvlog.write_text(LEAN_LD)
+                args += [log, fvlog]
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn(f"binary check: {e} of {e} executable(s) verified", r.stdout)
+            self.assertIn("SAME: 16 test outcomes", r.stdout)
+            # one shard alone: short of the pins
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args[:2])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(f"pinned {e} (exact", r.stdout)
+            # a shard whose comparison has no SAME line
+            args[2].write_text(args[2].read_text().replace("SAME: 8", "DIFFERENT: 8"))
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("FAIL: shard 2: 0 SAME lines", r.stdout)
+            # pairs only
+            self.assertEqual(self.run_script("cargo-fv", "deps", "--merge", *args[:3]).returncode, 2)
+
     def test_arm_fault_cosim(self):
         with tempfile.TemporaryDirectory() as t:
             log = pathlib.Path(t) / "faultcosim.log"
