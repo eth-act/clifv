@@ -795,7 +795,7 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(r.returncode, 1)
             self.assertIn("executable deps-demo/crates has other lines", r.stdout)
             # a shard whose comparison has no SAME line
-            args[3].write_text(text.replace("SAME: 8", "DIFFERENT: 8"))
+            args[3].write_text(text.replace("SAME: 0", "DIFFERENT: 8"))
             r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
             self.assertEqual(r.returncode, 1)
             self.assertIn("FAIL: shard 2: 0 SAME lines", r.stdout)
