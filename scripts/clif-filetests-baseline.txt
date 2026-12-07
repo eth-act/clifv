@@ -3,5 +3,9 @@
 # changes CLIF semantics updates it (recorded on 778b97a5, S11b #264; main 9f3d0cd9c gives
 # 11728 8 13; f16 layer 1 (#35): + 65 runs of Cranelift's f16-bitcast/f16-memory/f16-select/
 # f16const runtests and 27 of FVTest/Clif/fixtures/f16-moves.clif, all agreeing with the interpreter;
-# #1073: + 5 runs of FVTest/Clif/fixtures/parse-float-late-def.clif, agreeing).
-11825 8 13
+# #1073: + 5 runs of FVTest/Clif/fixtures/parse-float-late-def.clif, agreeing;
+# #1214 (fixed-vector data movement): + 55 passes and 8 disagreements, all Cranelift SIMD bitcast
+# runtests (simd-bitcast-128 %bitcast_i128_to_i64x2 ×2, simd-bitcast-64bit %bitcast_i64_to_i32x2 ×2,
+# simd-small %bitcast_i64_to_i32x2 ×4): the interpreter returns the runtest's expected value and the
+# Cranelift oracle disagrees; the 13 earlier disagreements are unchanged).
+11880 8 21
