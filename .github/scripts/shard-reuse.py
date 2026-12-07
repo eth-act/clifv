@@ -108,11 +108,18 @@ class Artifacts:
         if not r.get("ok"):
             raise RuntimeError(f"FinalizeArtifact {name}: {r}")
 
-    def names(self):
-        return [x["name"] for x in self.call("ListArtifacts", {}).get("artifacts", [])]
+    def listing(self):
+        """{name: the backend ids of the job that uploaded it} of the run's artifacts."""
+        out = {}
+        for x in self.call("ListArtifacts", {}).get("artifacts", []):
+            out[x["name"]] = {k: x.get(k) or x.get(c) for k, c in (
+                ("workflow_run_backend_id", "workflowRunBackendId"),
+                ("workflow_job_run_backend_id", "workflowJobRunBackendId"))}
+        return out
 
-    def download(self, name, path):
-        url = self.call("GetSignedArtifactURL", {"name": name})["signed_url"]
+    def download(self, name, ids, path):
+        # signed for the uploading job's ids (as actions/download-artifact asks for them)
+        url = self.call("GetSignedArtifactURL", {**ids, "name": name})["signed_url"]
         subprocess.run(["curl", "-sS", "--fail", "--retry", "4", "--retry-all-errors", "-o", str(path), url],
                        check=True)
 
@@ -192,16 +199,14 @@ def run(a):
                        if not (peer / "ready" / m).exists() and not (peer / "claim" / m).exists()}
             if pending and time.time() - last_poll >= POLL_S:
                 last_poll = time.time()
-                for name in sorted(set(art.names()) - seen):
-                    parts = name.split("-")
-                    if not name.startswith(prefix) or parts[2] == f"s{a.shard}":
-                        seen.add(name)
-                        continue
-                    if str(a.shard) not in parts[-1][1:].split("."):
-                        seen.add(name)
-                        continue
+                listing = art.listing()
+                for name in sorted(listing.keys() - seen):
                     seen.add(name)
-                    fetch(art, name, work, peer, awaited, a.list, stats)
+                    parts = name.split("-")
+                    # another shard's batch of this wave with a module for this one
+                    if (name.startswith(prefix) and parts[2] != f"s{a.shard}"
+                            and str(a.shard) in parts[-1][1:].split(".")):
+                        fetch(art, name, listing[name], work, peer, awaited, a.list, stats)
             time.sleep(3)
     except BaseException:
         (peer / "off").touch()
@@ -213,11 +218,11 @@ def run(a):
     return 0
 
 
-def fetch(art, name, work, peer, awaited, unstaged, stats):
+def fetch(art, name, ids, work, peer, awaited, unstaged, stats):
     """Download one batch, claim the modules of it this shard still waits for, unstage them."""
     t0 = time.time()
     tar = work / "in.tar"
-    art.download(name, tar)
+    art.download(name, ids, tar)
     d = work / "in"
     shutil.rmtree(d, ignore_errors=True)
     with tarfile.open(tar) as t:
