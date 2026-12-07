@@ -477,7 +477,10 @@ fn compile_one(
             cfg.keep_link().then(|| (crate::linkproof::RA_OUT, out.with_extension("ra.json").into())).into_iter().collect();
         // a `lean-backend --serve` worker (`FV_BACKEND_SERVE`, the same run without the process
         // start), else a process of its own
-        let served = cfg.backend_serve.then(|| crate::serve::run(&cfg.lean_backend(), &args, &env, cfg.fn_time_limit)).flatten();
+        let served = cfg
+            .backend_serve
+            .then(|| crate::serve::run(&cfg.lean_backend(), &args, &env, cfg.fn_time_limit, cfg.serve_retire_mb))
+            .flatten();
         let r = served.unwrap_or_else(|| {
             let mut cmd = Command::new(cfg.lean_backend());
             cmd.args(&args).envs(env.iter().map(|(k, v)| (k, v)));
@@ -1348,6 +1351,7 @@ mod tests {
             fn_time_limit: limit,
             midval: false,
             backend_serve: false,
+            serve_retire_mb: crate::config::DEFAULT_SERVE_RETIRE_MB,
         }
     }
 
@@ -1385,13 +1389,11 @@ mod tests {
     /// error), whose message names the function and how to skip it.
     #[test]
     fn slow_backend_is_a_build_error() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("cargo-fv-timelimit-{}", std::process::id()));
         let bin = root.join(".lake/build/bin");
         fs::create_dir_all(&bin).unwrap();
         let backend = bin.join("lean-backend");
-        fs::write(&backend, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::serve::write_exe(&backend, "#!/bin/sh\nexec sleep 30\n");
         let split = root.join("split");
         let outdir = root.join("o");
         fs::create_dir_all(&split).unwrap();
@@ -1413,7 +1415,7 @@ mod tests {
         assert!(e.starts_with("a::f::<u8> (_RNxC1a1f): lean-backend did not finish within FV_FN_TIME_LIMIT=1 s"));
         assert!(e.contains("skip = [\"_RNxC1a1f\"]") && e.contains("FV_SKIP=_RNxC1a1f"));
         // the same function within the limit: lean-backend's own result
-        fs::write(&backend, "#!/bin/sh\necho 'lean-backend: x.clif: %f: unsupported: test' >&2\n").unwrap();
+        crate::serve::write_exe(&backend, "#!/bin/sh\necho 'lean-backend: x.clif: %f: unsupported: test' >&2\n");
         let c = compile_one(&test_config(&root, 30), &syms, &split, &outdir, 0, &d, "f");
         assert!(matches!(&c, Compiled::Fallback(why) if why == "unsupported: test"));
         fs::remove_dir_all(&root).unwrap();
@@ -1424,12 +1426,11 @@ mod tests {
     /// is still the build's error, and the next function is served again.
     #[test]
     fn served_backend_gives_the_process_results() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("cargo-fv-served-{}", std::process::id()));
         let bin = root.join(".lake/build/bin");
         fs::create_dir_all(&bin).unwrap();
         let backend = bin.join("lean-backend");
-        fs::write(
+        crate::serve::write_exe(
             &backend,
             r#"#!/bin/bash
 one() { case "$(cat "$1")" in *slow*) exec sleep 30 ;; esac; echo "lean-backend: $1: %f: unsupported: test${FV_RA_OUT:+ ra=${FV_RA_OUT##*/}}" >&2; }
@@ -1444,9 +1445,7 @@ while read -r tag nonce ne na; do
   printf '\036FV-SERVE-END %s 0\n' "$nonce" >&2
 done
 "#,
-        )
-        .unwrap();
-        fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let split = root.join("split");
         let outdir = root.join("o");
         fs::create_dir_all(&split).unwrap();
@@ -1505,17 +1504,14 @@ done
     /// `--opt` and `--opt-proven-only` without `--lean-link` do not.
     #[test]
     fn plain_mode_keeps_unverified() {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!("cargo-fv-plain-skip-{}", std::process::id()));
         let bin = root.join(".lake/build/bin");
         fs::create_dir_all(&bin).unwrap();
         let backend = bin.join("lean-backend");
-        fs::write(
+        crate::serve::write_exe(
             &backend,
             "#!/bin/sh\ncase \" $* \" in\n  *' --skip-unverified '*) echo 'lean-backend: x.clif: %f: not compiled (--skip-unverified), unverified (validation budget): 9 instructions × values > 1, lowerCheck not run' >&2 ;;\n  *) echo 'lean-backend: x.clif: %f: unsupported: compiled' >&2 ;;\nesac\n",
-        )
-        .unwrap();
-        fs::set_permissions(&backend, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let (split, outdir) = (root.join("split"), root.join("o"));
         fs::create_dir_all(&split).unwrap();
         fs::create_dir_all(&outdir).unwrap();

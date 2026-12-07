@@ -89,7 +89,9 @@ must not depend on the machine's load); skip it with [package.metadata.fv] skip 
 FV_SKIP, or report it.
 
 FV_BACKEND_SERVE=0: one lean-backend process per function instead of the default long-lived
-`lean-backend --serve` workers (FV_JOBS of them; the same runs without the process start).
+`lean-backend --serve` workers (the same runs without the process start). FV_SERVE_RETIRE_MB=N
+(default 1024): the idle workers of one fv-rustc process hold at most N MiB of peak RSS
+together; the oldest are stopped beyond it.
 
 `cargo fv link-proof` (after a build with --keep-temps): the input of the crate-level linking
 theorem for one executable's Lean-compiled functions, checked by `lake exe link-check`
@@ -461,6 +463,8 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
             .unwrap_or_else(|e| die(&e)),
         midval,
         backend_serve: std::env::var("FV_BACKEND_SERVE").map_or(true, |v| v.trim() != "0"),
+        serve_retire_mb: cargo_fv::config::parse_serve_retire_mb(std::env::var("FV_SERVE_RETIRE_MB").ok().as_deref())
+            .unwrap_or_else(|e| die(&e)),
     };
     let wrapper = std::env::current_exe()
         .ok()

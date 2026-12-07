@@ -106,6 +106,9 @@ pub struct Config {
     /// goes to a long-lived worker of this process instead of a process of its own (the same
     /// run without the process start; [`crate::serve`]).
     pub backend_serve: bool,
+    /// `FV_SERVE_RETIRE_MB` (default [`DEFAULT_SERVE_RETIRE_MB`]): the peak RSS the idle
+    /// workers of one `fv-rustc` process may hold together (the oldest are stopped beyond it).
+    pub serve_retire_mb: u64,
 }
 
 fn var(k: &str) -> Result<String, String> {
@@ -122,6 +125,18 @@ pub fn parse_fn_time_limit(v: Option<&str>) -> Result<u64, String> {
         None | Some("") => Ok(DEFAULT_FN_TIME_LIMIT),
         Some("off") => Ok(0),
         Some(s) => s.parse().map_err(|_| format!("FV_FN_TIME_LIMIT={s}: not a number of seconds (or `off`)")),
+    }
+}
+
+/// `FV_SERVE_RETIRE_MB`'s default: 1 GiB, about ten times a worker's RSS after the 1,024 deps
+/// functions of the serve measurement (109 MB), so up to `FV_JOBS` typical workers stay idle.
+pub const DEFAULT_SERVE_RETIRE_MB: u64 = 1024;
+
+/// `FV_SERVE_RETIRE_MB`: MiB; unset: [`DEFAULT_SERVE_RETIRE_MB`].
+pub fn parse_serve_retire_mb(v: Option<&str>) -> Result<u64, String> {
+    match v.map(str::trim) {
+        None | Some("") => Ok(DEFAULT_SERVE_RETIRE_MB),
+        Some(s) => s.parse().map_err(|_| format!("FV_SERVE_RETIRE_MB={s}: not a number of MiB")),
     }
 }
 
@@ -176,6 +191,7 @@ impl Config {
             ("FV_FN_TIME_LIMIT".into(), self.fn_time_limit.to_string()),
             ("FV_MIDVAL".into(), if self.midval { "1" } else { "0" }.into()),
             ("FV_BACKEND_SERVE".into(), if self.backend_serve { "1" } else { "0" }.into()),
+            ("FV_SERVE_RETIRE_MB".into(), self.serve_retire_mb.to_string()),
             (
                 "FV_PKG_SKIP".into(),
                 self.pkg_skip.iter().map(|(d, p)| format!("{}\t{p}", d.display())).collect::<Vec<_>>().join("\n"),
@@ -209,6 +225,9 @@ impl Config {
                 fn_time_limit: var("FV_FN_TIME_LIMIT")?.parse().map_err(|_| "FV_FN_TIME_LIMIT: not a number".to_string())?,
                 midval: var("FV_MIDVAL")? == "1",
                 backend_serve: var("FV_BACKEND_SERVE")? == "1",
+                serve_retire_mb: var("FV_SERVE_RETIRE_MB")?
+                    .parse()
+                    .map_err(|_| "FV_SERVE_RETIRE_MB: not a number".to_string())?,
                 pkg_skip: var("FV_PKG_SKIP")?
                     .lines()
                     .filter_map(|l| l.split_once('\t').map(|(d, p)| (PathBuf::from(d), p.to_string())))

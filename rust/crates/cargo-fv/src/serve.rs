@@ -6,7 +6,11 @@
 //! writes between two requests, so a run gives the same [`Output`] as a process would.
 //!
 //! The workers of one `fv-rustc` process are kept between the functions of its codegen units
-//! (idle ones in [`IDLE`]) and stopped by [`shutdown`] once its objects are processed. A run that
+//! and stopped by [`shutdown`] once its objects are processed. A process has at most as many
+//! workers as runs at once (its compile threads, at most `FV_JOBS`), and the idle ones are
+//! bounded by memory ([`release`]): after a run, the idle workers are stopped, oldest first,
+//! while their peak RSS (`VmHWM`: an idle worker keeps the memory of the largest function it
+//! compiled) sums to more than `FV_SERVE_RETIRE_MB`. A run that
 //! exceeds the time limit kills its worker ([`Run::TimedOut`], as a process killed by the
 //! watchdog); a worker that dies during a run gives the run's output so far and the worker's
 //! exit status, as the process would have; either way the next run starts a new worker.
@@ -30,8 +34,61 @@ const END: &str = "\x1eFV-SERVE-END ";
 /// How long a new worker may take to write [`READY`] (the process start, under load).
 const READY_LIMIT: Duration = Duration::from_secs(120);
 
-/// The idle workers of this process.
-static IDLE: Mutex<Vec<Worker>> = Mutex::new(Vec::new());
+/// The idle workers of one program in this process, oldest first.
+struct Pool {
+    program: PathBuf,
+    idle: Vec<Worker>,
+}
+
+static POOLS: Mutex<Vec<Pool>> = Mutex::new(Vec::new());
+
+/// `f` on the pool of `program` (created empty).
+fn with_pool<T>(program: &Path, f: impl FnOnce(&mut Pool) -> T) -> T {
+    let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+    let i = match pools.iter().position(|p| p.program == program) {
+        Some(i) => i,
+        None => {
+            pools.push(Pool { program: program.to_path_buf(), idle: Vec::new() });
+            pools.len() - 1
+        }
+    };
+    f(&mut pools[i])
+}
+
+/// The peak resident set size (`VmHWM`) of process `pid`, in KiB.
+fn peak_kib(pid: u32) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    s.lines().find_map(|l| l.strip_prefix("VmHWM:"))?.trim().strip_suffix("kB")?.trim().parse().ok()
+}
+
+/// A worker after a clean run: idle, then the idle workers of its program are stopped, oldest
+/// first, while their peak RSS sums to more than `retire_mb` MiB (a peak that cannot be read
+/// counts as over it). One worker over the limit by itself is stopped at once.
+fn release(mut w: Worker, retire_mb: u64) {
+    let limit = retire_mb.saturating_mul(1024);
+    let peak = peak_kib(w.child.id()).unwrap_or(u64::MAX);
+    if peak > limit {
+        w.kill();
+        return;
+    }
+    let program = w.program.clone();
+    let extra: Vec<Worker> = with_pool(&program, |p| {
+        let mut peaks: Vec<u64> = p.idle.iter().map(|w| peak_kib(w.child.id()).unwrap_or(u64::MAX)).collect();
+        p.idle.push(w);
+        peaks.push(peak);
+        let mut sum: u128 = peaks.iter().map(|&k| k as u128).sum();
+        let mut n = 0;
+        while sum > limit as u128 {
+            sum -= peaks[n] as u128;
+            n += 1;
+        }
+        p.idle.drain(..n).collect()
+    });
+    for mut x in extra {
+        x.kill();
+    }
+}
+
 /// The programs that did not start as a worker (a `lean-backend` without `--serve`): every later
 /// run of them in this process is a process of its own.
 static UNSUPPORTED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
@@ -194,19 +251,23 @@ fn request(nonce: &str, args: &[OsString], env: &[(&str, OsString)]) -> Option<S
 }
 
 /// Run `program args` with the environment overrides `env` in a worker, killed after
-/// `limit_secs` seconds of wall time (0: no limit): the [`Run`] the process would give.
+/// `limit_secs` seconds of wall time (0: no limit): the [`Run`] the process would give. After
+/// the run the worker is kept idle or stopped ([`release`]; `retire_mb`: `FV_SERVE_RETIRE_MB`).
 /// `None`: the run cannot go to a worker (workers off, the program has no `--serve`, or an
 /// argument the protocol cannot carry); the caller starts a process.
-pub fn run(program: &Path, args: &[OsString], env: &[(&str, OsString)], limit_secs: u64) -> Option<std::io::Result<Run>> {
+pub fn run(
+    program: &Path,
+    args: &[OsString],
+    env: &[(&str, OsString)],
+    limit_secs: u64,
+    retire_mb: u64,
+) -> Option<std::io::Result<Run>> {
     if UNSUPPORTED.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|u| u == program) {
         return None;
     }
     let nonce = format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     let req = request(&nonce, args, env)?;
-    let idle = {
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        idle.iter().position(|w| w.program == program).map(|i| idle.swap_remove(i))
-    };
+    let idle = with_pool(program, |p| p.idle.pop());
     // an idle worker that cannot take the request (it ended meanwhile) is replaced
     let idle = idle.and_then(|mut w| {
         if w.send(&req).is_ok() {
@@ -248,7 +309,7 @@ pub fn run(program: &Path, args: &[OsString], env: &[(&str, OsString)], limit_se
             let clean = rest.is_empty() && w.out.buf.is_empty() && w.err.buf.is_empty();
             match rc {
                 Some(rc) if clean => {
-                    IDLE.lock().unwrap_or_else(|e| e.into_inner()).push(w);
+                    release(w, retire_mb);
                     Some(Ok(Run::Done(Output { status: ExitStatus::from_raw(((rc & 0xff) as i32) << 8), stdout, stderr })))
                 }
                 _ => {
@@ -285,13 +346,41 @@ pub fn shutdown() {
 
 fn stop(which: impl Fn(&Path) -> bool) {
     let ws: Vec<Worker> = {
-        let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
-        let (stop, keep) = std::mem::take(&mut *idle).into_iter().partition(|w| which(&w.program));
-        *idle = keep;
-        stop
+        let mut pools = POOLS.lock().unwrap_or_else(|e| e.into_inner());
+        pools.iter_mut().filter(|p| which(&p.program)).flat_map(|p| std::mem::take(&mut p.idle)).collect()
     };
     for mut w in ws {
         w.kill();
+    }
+}
+
+/// The idle workers of `program` (tests).
+#[cfg(test)]
+fn idle_count(program: &Path) -> usize {
+    with_pool(program, |p| p.idle.len())
+}
+
+/// Write the executable script `path` (tests). A process another test thread forks while the
+/// file is open for writing holds the write descriptor until it execs, and an exec of the file
+/// meanwhile fails with ETXTBSY: the file is written under another name, renamed into place,
+/// and started (and killed) until an exec succeeds, after which no write descriptor is left.
+#[cfg(test)]
+pub(crate) fn write_exe(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, text).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, path).unwrap();
+    loop {
+        match Command::new(path).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut c) => {
+                let _ = c.kill();
+                let _ = c.wait();
+                return;
+            }
+            Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(Duration::from_millis(5)),
+            Err(e) => panic!("{}: {e}", path.display()),
+        }
     }
 }
 
@@ -299,7 +388,6 @@ fn stop(which: impl Fn(&Path) -> bool) {
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A stub worker in sh: per request, the arguments decide the run (`sleep`: hang; `crash`:
     /// print and die of SIGABRT; `out S`: print S to stdout; otherwise print the arguments and
@@ -313,6 +401,7 @@ while read -r tag nonce ne na; do
   for ((i = 0; i < na; i++)); do read -r l; args+=("$l"); done
   case "${args[0]}" in
     sleep) sleep 30 ;;
+    nap) sleep 0.5; rc=0 ;;
     crash) echo "partial" >&2; kill -ABRT $$ ;;
     out) printf '%s' "${args[1]}"; rc=0 ;;
     *) echo "pid=$$ args=${args[*]} env=${env[*]}" >&2; rc=${args[0]} ;;
@@ -326,8 +415,7 @@ done
         let dir = std::env::temp_dir().join(format!("cargo-fv-serve-{}-{name}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p = dir.join("lean-backend");
-        fs::write(&p, text).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        write_exe(&p, text);
         p
     }
 
@@ -355,51 +443,91 @@ done
     #[test]
     fn runs_reuse_a_worker_and_recover_from_timeout_and_crash() {
         let p = stub("main", STUB);
-        let a = done(run(&p, &args(&["3", "x y"]), &[("FV_RA_OUT", "/tmp/r.json".into())], 30));
+        let a = done(run(&p, &args(&["3", "x y"]), &[("FV_RA_OUT", "/tmp/r.json".into())], 30, 1024));
         assert_eq!(a.status.code(), Some(3));
         assert!(String::from_utf8_lossy(&a.stderr).ends_with("args=3 x y env=FV_RA_OUT=/tmp/r.json\n"));
         assert!(a.stdout.is_empty());
-        let b = done(run(&p, &args(&["0"]), &[], 30));
+        let b = done(run(&p, &args(&["0"]), &[], 30, 1024));
         assert!(b.status.success());
         assert_eq!(pid_of(&a), pid_of(&b), "the worker is reused");
-        let o = done(run(&p, &args(&["out", "no newline"]), &[], 30));
+        let o = done(run(&p, &args(&["out", "no newline"]), &[], 30, 1024));
         assert_eq!(o.stdout, b"no newline");
         assert!(o.stderr.is_empty());
 
         let t = Instant::now();
-        assert!(matches!(run(&p, &args(&["sleep"]), &[], 1), Some(Ok(Run::TimedOut))));
+        assert!(matches!(run(&p, &args(&["sleep"]), &[], 1, 1024), Some(Ok(Run::TimedOut))));
         assert!(t.elapsed().as_secs() < 10, "killed after {:?}", t.elapsed());
-        let c = done(run(&p, &args(&["1"]), &[], 30));
+        let c = done(run(&p, &args(&["1"]), &[], 30, 1024));
         assert_eq!(c.status.code(), Some(1));
         assert_ne!(pid_of(&b), pid_of(&c), "a new worker after the time limit");
 
-        let d = done(run(&p, &args(&["crash"]), &[], 30));
+        let d = done(run(&p, &args(&["crash"]), &[], 30, 1024));
         assert_eq!(d.status.signal(), Some(6));
         assert_eq!(d.stderr, b"partial\n");
-        let e = done(run(&p, &args(&["0"]), &[], 30));
+        let e = done(run(&p, &args(&["0"]), &[], 30, 1024));
         assert!(e.status.success());
         assert_ne!(pid_of(&c), pid_of(&e), "a new worker after the crash");
         stop(|w| w == p);
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 
-    /// Runs from several threads at once each get their own result.
+    /// Runs from several threads at once each get their own result, from at most one worker per
+    /// thread (none is stopped under the memory limit).
     #[test]
     fn parallel_runs_keep_their_results() {
         let p = stub("par", STUB);
+        let pids = Mutex::new(std::collections::BTreeSet::new());
         std::thread::scope(|s| {
             for t in 0..4 {
-                let p = &p;
+                let (p, pids) = (&p, &pids);
                 s.spawn(move || {
                     for k in 0..20u32 {
                         let rc = (t * 20 + k) % 200;
-                        let o = done(run(p, &args(&[&rc.to_string(), &format!("t{t} k{k}")]), &[], 30));
+                        let o = done(run(p, &args(&[&rc.to_string(), &format!("t{t} k{k}")]), &[], 30, 1024));
                         assert_eq!(o.status.code(), Some(rc as i32));
                         assert!(String::from_utf8_lossy(&o.stderr).contains(&format!("args={rc} t{t} k{k} ")));
+                        pids.lock().unwrap().insert(pid_of(&o));
                     }
                 });
             }
         });
+        let n = pids.lock().unwrap().len();
+        assert!(n <= 4, "{n} workers for 4 threads");
+        assert!(done(run(&p, &args(&["0"]), &[], 30, 1024)).status.success());
+        assert_eq!(idle_count(&p), n, "every worker idle under the limit");
+        stop(|w| w == p);
+        fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    /// A worker whose peak RSS (`VmHWM`) is over the retire limit is stopped after its run (the
+    /// next run starts a new one); under the limit it is kept; idle workers whose peaks sum to
+    /// more than the limit are stopped, oldest first.
+    #[test]
+    fn workers_over_the_retire_limit_are_stopped() {
+        let p = stub("retire", STUB);
+        let a = done(run(&p, &args(&["0"]), &[], 30, 0));
+        assert_eq!(idle_count(&p), 0, "retired");
+        let b = done(run(&p, &args(&["0"]), &[], 30, 0));
+        assert_ne!(pid_of(&a), pid_of(&b), "a new worker after retirement");
+        let c = done(run(&p, &args(&["0"]), &[], 30, 1024));
+        assert_eq!(idle_count(&p), 1, "kept under the limit");
+        let d = done(run(&p, &args(&["0"]), &[], 30, 1024));
+        assert_eq!(pid_of(&c), pid_of(&d));
+        // a limit one worker's peak fits in, two do not
+        let one = peak_kib(pid_of(&d).parse().unwrap()).unwrap();
+        let limit = (one * 3 / 2).div_ceil(1024);
+        assert!(limit * 1024 < 2 * one, "peak {one} KiB too small for the test");
+        let nap = |p: &Path, l: u64| {
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    s.spawn(move || assert!(done(run(p, &args(&["nap"]), &[], 30, l)).status.success()));
+                }
+            })
+        };
+        nap(&p, 1024);
+        assert_eq!(idle_count(&p), 2, "both kept under 1 GiB");
+        nap(&p, limit);
+        assert_eq!(idle_count(&p), 1, "the older one stopped over {limit} MiB");
         stop(|w| w == p);
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
@@ -409,11 +537,11 @@ done
     #[test]
     fn unservable_runs_are_left_to_processes() {
         let p = stub("nl", STUB);
-        assert!(run(&p, &args(&["a\nb"]), &[], 30).is_none());
+        assert!(run(&p, &args(&["a\nb"]), &[], 30, 1024).is_none());
         fs::remove_dir_all(p.parent().unwrap()).unwrap();
         let q = stub("old", "#!/bin/sh\necho usage >&2\nexit 2\n");
-        assert!(run(&q, &args(&["0"]), &[], 30).is_none());
-        assert!(run(&q, &args(&["0"]), &[], 30).is_none());
+        assert!(run(&q, &args(&["0"]), &[], 30, 1024).is_none());
+        assert!(run(&q, &args(&["0"]), &[], 30, 1024).is_none());
         fs::remove_dir_all(q.parent().unwrap()).unwrap();
     }
 }
