@@ -19,7 +19,8 @@ in DIR. Modules of the current sources outside the json's `modules` (the root's 
 CodeRefs ran) are new, for example a `<B>Defs` split off since: they count as code modules.
 
 Work: seconds per module from the --sched-log files (`done M rc=0 Ns ...` lines of
-scripts/lake-serial-build.py, CI seconds as they are), else from the --profile tables
+scripts/lake-serial-build.py, CI seconds as they are; the longest where shards built a module
+more than once), else from the --profile tables
 (scripts/lake-module-peaks.tsv by default) times --time-scale, else the median of the profile
 seconds times --time-scale.
 """
@@ -89,7 +90,7 @@ def load_secs(profiles, logs, scale):
         for line in pathlib.Path(p).read_text(errors="replace").splitlines():
             mm = DONE.match(line)
             if mm:
-                ci[mm.group(1)] = float(mm.group(2))
+                ci[mm.group(1)] = max(ci.get(mm.group(1), 0.0), float(mm.group(2)))
     default = statistics.median(prof.values()) * scale if prof else 60.0
 
     def secs(m):
