@@ -2,7 +2,8 @@
 """Markdown report of a full-gate run (.github/workflows/full-gate.yml) for the job summary and
 the continuous-gate issue.
 
-usage: full-gate-report.py REPORT_DIR      (env NEEDS: toJSON(needs) of the report job)
+usage: full-gate-report.py REPORT_DIR      (env NEEDS: toJSON(needs) of the report job;
+                                            PEAKS_BASE: base timing table, see drift_section)
 
 REPORT_DIR holds the downloaded artifacts: gate-*/summary.txt (one line per gate),
 shard-logs-w<W>-<S>/sched/sched.log (scheduler logs) and ci-plan/ci-plan.json.
@@ -12,8 +13,9 @@ runs dispatched with `std`) succeeded or did not run.
 """
 import importlib.util, json, os, pathlib, re, sys
 
-GATES = ["assemble", "audit", "crate-proofs", "crate-proofs-fresh", "float-spec", "e2e", "runtime", "cargo-fv"]
-BUILD = ["plan", "wave1", "wave2", "wave3"]
+GATES = ["assemble", "exes", "audit", "crate-proofs", "crate-proofs-fresh", "float-spec", "e2e", "runtime",
+         "cargo-fv", "cargo-fv-deps", "cargo-fv-deps-verdict"]
+BUILD = ["plan", "wave1", "wave2", "wave3", "wave4"]
 # runs only in the weekly run and on request (full-gate.yml, input `std`): skipped otherwise
 WEEKLY = ["cargo-fv-std"]
 
@@ -53,7 +55,7 @@ def main():
         if end:
             ok, n, built, wall = end[-1]
             shards.append((float(wall), f"{name}: {built} built, {ok}/{n} ok, {float(wall):.0f} min"))
-        for m, secs, rss in re.findall(r"done (\S+) rc=0 (\d+)s maxrss=([\d.]+)G built", text):
+        for m, secs, rss in re.findall(r"done (\S+) rc=0 (\d+)s maxrss=([\d.]+)G(?: \S+=\S+)* built", text):
             mods.append((m, int(secs), float(rss)))
     if shards:
         shards.sort(reverse=True)
@@ -72,10 +74,12 @@ def main():
 
 
 def drift_section(rep, scheds):
-    """Modules whose runner time or memory drifted from scripts/lake-module-peaks.tsv
-    (scripts/peaks-update.py, in table units: runner seconds / FULL_GATE_TIME_SCALE, FV.Opt.Proof.*
-    a further / 1.5 as in the plan), and REPORT_DIR/lake-module-peaks.tsv: the table with those
-    rows and the new modules replaced by this run's measurements."""
+    """Modules whose runner time or memory drifted from the base table (scripts/peaks-update.py,
+    in table units: runner seconds / FULL_GATE_TIME_SCALE, FV.Opt.Proof.* a further / 1.5 as in
+    the plan), and REPORT_DIR/lake-module-peaks.tsv: the base table with those rows and the new
+    modules replaced by this run's measurements. The base table is the file env PEAKS_BASE names
+    (the previous main run's `lake-module-peaks` artifact, so the table accumulates across runs)
+    when it exists, else scripts/lake-module-peaks.tsv."""
     if not scheds:
         return []
     root = pathlib.Path(__file__).resolve().parent.parent.parent
@@ -83,14 +87,21 @@ def drift_section(rep, scheds):
     pu = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pu)
     ts = float(os.environ.get("TIME_SCALE") or 2.0)
-    header, rows = pu.read_table(root / "scripts/lake-module-peaks.tsv")
+    base = pathlib.Path(os.environ.get("PEAKS_BASE") or root / "scripts/lake-module-peaks.tsv")
+    if not base.is_file():
+        base = root / "scripts/lake-module-peaks.tsv"
+    header, rows = pu.read_table(base)
     # several shards build the same module; one paging to swap reads a lower RSS
     meas = pu.collect(scheds, ts, [("FV.Opt.Proof.", 1.5)], max_peak=True)
     found = pu.drift(rows, meas)
+    # the anon peak (--mem-model anon) is recorded for every module built, drifted or not
+    for m, (_, _, anon) in meas.items():
+        if anon is not None and m in rows:
+            rows[m] = (*rows[m][:2], anon)
     for _, m, _, _ in found:
-        rows[m] = (meas[m][0], max(1.0, round(meas[m][1])))
+        rows[m] = (meas[m][0], max(1.0, round(meas[m][1])), meas[m][2])
     (rep / "lake-module-peaks.tsv").write_text(
-        "\n".join(header + [f"{m}\t{mb}\t{x:.0f}" for m, (mb, x) in sorted(rows.items())]) + "\n")
+        "\n".join(header + [pu.row_line(m, r) for m, r in sorted(rows.items())]) + "\n")
     shown = [pu.fmt(*f) for f in found if f[0] != "new"]
     new = sum(1 for f in found if f[0] == "new")
     res = ["", f"Timing table: {len(meas)} modules built, {len(shown)} drifted (2x and 60 s or 1 GB), "
