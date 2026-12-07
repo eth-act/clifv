@@ -1,4 +1,5 @@
 import FV.Link.MidPair
+import FV.Link.MidPairSymsDefs
 import FV.Opt.Proof.MidValSymsSim
 
 /-! # The mid-end validator's decision at the executable's symbol table (#1119, hoisting)
@@ -24,26 +25,6 @@ them (`Opt.MidVal.checkCertSymsAt_sound`). `link-check` and `lean-link` hold tha
 -/
 
 namespace Link
-
-/-- **The copy of `f` the hoisting mode accepts `g` against** (module doc), or `none`. -/
-def hoistCopy (f g : Clif.Function) : Option Clif.Function :=
-  match Opt.MidVal.emitC (Opt.ConstPhi.run f) g (hoist := true) with
-  | .ok (c, h) => Opt.MidVal.symsCopy (Opt.ConstPhi.run f) g c h
-  | .error _ => none
-
-/-- **The per-function decision at the symbol table `syms`** (module doc). -/
-def midPairSymsB (syms : String → Option Nat) (f g : Clif.Function) : Bool :=
-  midPairB f g || match hoistCopy f g with
-    | some f' => Opt.MidVal.globalsResolve f' syms
-    | none => false
-
-/-- **The decision on two programs' function lists at `syms`**: pointwise `midPairSymsB`, equal
-lengths. -/
-def midValidatedSymsB (syms : String → Option Nat) :
-    List Clif.Function → List Clif.Function → Bool
-  | [], [] => true
-  | f :: fs, g :: gs => midPairSymsB syms f g && midValidatedSymsB syms fs gs
-  | _, _ => false
 
 /-- What `hoistCopy` decides: `g` simulates `f` at every symbol table where the copy's global
 values resolve. -/

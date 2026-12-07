@@ -29,8 +29,8 @@ import FV.Link.SemanticCompileT
 import FV.E2E.SrcScopeFast
 import FV.Link.TypedStockShared
 import FV.Front.BundleFast
-import FV.Link.MidPair
-import FV.Link.MidPairSyms
+import FV.Link.MidPairDefs
+import FV.Link.MidPairSymsDefs
 import FVTest.Link.Coverage
 
 /-! # `lake exe lean-link DIR [--dead-cleanup|--no-dead-cleanup] [--opt] [--verified] [--ld FILE]`:

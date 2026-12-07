@@ -24,8 +24,8 @@ import FV.E2E.MidValExecProvenR
 import FV.E2E.MidValExecProvenRI
 import FV.Front.BundleFast
 import FV.E2E.ReturnPinCheckIdx
-import FV.Link.MidPair
-import FV.Link.MidPairSyms
+import FV.Link.MidPairDefs
+import FV.Link.MidPairSymsDefs
 
 open E2E E2E.LinkCheck E2E.StackBound Lean Backend E2E.Elf E2E.BinCheck
 
