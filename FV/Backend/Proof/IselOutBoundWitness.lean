@@ -52,4 +52,3 @@ theorem outgoing_le_applies : vc.outgoing ≤ 16 ∧ vc.outgoing = 16 := by
   · cases hl
 
 end Backend.Proof.OutBound.Witness
--- checked by scripts/audit/unwind.lean
