@@ -282,7 +282,8 @@ def callSite (ty : TypeId) (t : TermId) : Prop :=
 
 theorem callSite_of {ty : TypeId} {t : TermId} (h : callSiteB ty t = true) : callSite ty t := by
   intro term k ht hk ⟨hty, hkv⟩
-  rw [callSiteB, Kill.termOf_program_eq ht] at h
+  unfold callSiteB at h
+  rw [Kill.termOf_program_eq ht] at h
   simp [hk, hty, hkv] at h
 
 theorem callRuleOk_of {rl : Rule} (h : callRuleOkB rl = true) :

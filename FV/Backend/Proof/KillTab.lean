@@ -45,7 +45,8 @@ def killCall (ty : TypeId) (t : TermId) : Prop :=
 
 theorem killCall_of {ty : TypeId} {t : TermId} (h : killCallB ty t = true) : killCall ty t := by
   intro term k ht hk ⟨hty, hkv⟩
-  rw [killCallB, termOf_program_eq ht] at h
+  unfold killCallB at h
+  rw [termOf_program_eq ht] at h
   simp [hk, hty, hkv] at h
 
 theorem ruleOk_of {L : List TermId} {rl : Rule} (h : ruleOkB L rl = true) :
@@ -117,7 +118,8 @@ theorem killTab_variants : ∀ t ∈ killTabS ++ killTabB, ∀ term k, termOf pr
     term.kind = .enumVariant k → ¬(term.ret = tyMInst ∧ isKVariant k = true) := by
   intro t ht term k htm hk ⟨hty, hkv⟩
   have h := List.all_eq_true.mp variants_ok t ht
-  rw [varOkB, termOf_program_eq htm] at h
+  unfold varOkB at h
+  rw [termOf_program_eq htm] at h
   simp [hk, hty, hkv] at h
 
 /-! ## The excluded root rules -/
