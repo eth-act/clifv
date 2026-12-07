@@ -24,8 +24,10 @@
 # loop.log, loop.pid. `loop` runs a copy of this script ($GATE_DIR/main-gate.sh), so checking out
 # other commits does not change the running loop (restart the loop to pick up a new version).
 #
-# The list: lake-serial-build.py FV FVTest Corpus, then `lake build` of every library and
-# executable; crate-proofs `lake build`; scripts/axiom-audit.py (scripts/audit/);
+# The list: lake-serial-build.py of the gate targets (.github/scripts/lean-targets.sh gate:
+# FVTest, Corpus and the modules a gate line consumes, scripts/gate-roots.py; GATE_ALL=1: every
+# library, FV FVTest Corpus), then `lake build` of those targets and of every executable;
+# crate-proofs `lake build`; scripts/axiom-audit.py (scripts/audit/);
 # scripts/elab-inputs.py check (the modules that read files while they elaborate, elaborated
 # again: Lake and its cache do not see those files, #1012); lean-e2e-check;
 # lean-backend-encode-check.sh; lean-backend-filetests.sh; arm-fault-cosim.sh; clif-filetests.sh against
@@ -120,8 +122,13 @@ run_gate() { # LOGDIR CLIF DEPS; cwd: the worktree root
   local cap=${GATE_CAP:-28G}
   {
   echo "start $(date -Is) HEAD $(git rev-parse --short=8 HEAD)"
+  # the gate targets (GATE_ALL=1: every library, as the nightly and weekly CI runs)
+  local targets
+  mapfile -t targets < <(.github/scripts/lean-targets.sh "$([ "${GATE_ALL:-0}" = 1 ] && echo all || echo gate)")
+  [ "${#targets[@]}" -gt 0 ] || { echo "lean-targets.sh printed no target"; fail=1; }
+  echo "lean targets: ${#targets[@]} ($([ "${GATE_ALL:-0}" = 1 ] && echo all || echo gate))"
   python3 scripts/lake-serial-build.py --budget "${GATE_BUDGET:-32G}" --max-cap "${GATE_MAX_CAP:-28G}" \
-    --max-jobs 12 --others-by-usage --retry-failed --out "$L/sched" FV FVTest Corpus > "$L/sched.out" 2>&1 &
+    --max-jobs 12 --others-by-usage --retry-failed --out "$L/sched" "${targets[@]}" > "$L/sched.out" 2>&1 &
   wait $!
   r=$?; local nf; nf=$(grep -cE -- '-> fail' "$L/sched/sched.log" 2>/dev/null)
   echo "serial-build rc=$r fails=$nf: $(tail -n 1 "$L/sched/sched.log" 2>/dev/null)"
@@ -130,7 +137,7 @@ run_gate() { # LOGDIR CLIF DEPS; cwd: the worktree root
   EXES=$(awk '/^\[\[/{sec=$0} sec=="[[lean_exe]]" && /^name *=/{gsub(/.*= *"|".*/,""); print}' lakefile.toml | tr '\n' ' ')
   echo "executables: $EXES"
   # shellcheck disable=SC2086
-  mc "$cap" lake build FV FVTest Corpus $EXES > "$L/build.log" 2>&1
+  mc "$cap" lake build "${targets[@]}" $EXES > "$L/build.log" 2>&1
   r=$?; echo "full build rc=$r: $(tail -n 1 "$L/build.log")"; grep -E '^error|error:' "$L/build.log" | head -n 20
   [ $r = 0 ] || { fail=1; stale="lake build of the executables failed"; }
   mc "$cap" env -C crate-proofs lake build > "$L/crate.log" 2>&1
