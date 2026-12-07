@@ -1059,6 +1059,14 @@ jobs:
         # examples/deps builds offline from cargo's registry cache (its .cargo/config.toml), as on
         # a developer's machine; fill the cache from its Cargo.lock
         run: (cd examples/deps && CARGO_NET_OFFLINE=false cargo +nightly-2026-09-26 fetch --locked)
+      - name: Reference build cache
+        # compare.sh's reference run (`cargo test` with LLVM, examples/deps/target/llvm) builds the
+        # 20 dependencies first, before cargo fv starts; cargo rebuilds what changed
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: examples/deps/target/llvm
+          key: full-gate-deps-ref-${{ matrix.target.name }}-${{ hashFiles('examples/deps/Cargo.lock', 'examples/deps/Cargo.toml', 'examples/deps/src/**', 'examples/deps/tests/**', 'examples/compare.sh') }}
+          restore-keys: full-gate-deps-ref-${{ matrix.target.name }}-
       - name: Run
         env:
           LEAN_NUM_THREADS: '4'
