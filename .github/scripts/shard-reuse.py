@@ -3,31 +3,37 @@
 FULL_GATE_SHARD_REUSE; plan step 1.8 of #1290).
 
 The planner gives each shard of a wave some of the wave's sinks with all their imports from the
-same wave, so an import several shards need is built in each of them (the weekly cold run
-47502225397: 44.9 of 94.8 runner-hours). With reuse, a module of the wave is owned by the
-lowest-numbered shard that needs it. The owner announces each owned module that other shards need
-as soon as it is built (the scheduler's PEER/built/<M>): this agent packs it (`lake build
-+M:ltar`), stages it (`lake cache stage`) and uploads the staging directory as a tar artifact of
-the run, `xs-w<W>-s<K>-<n>-c<shards that need some of it>`, through the artifact service the
-upload/download actions use (ACTIONS_RUNTIME_TOKEN and ACTIONS_RESULTS_URL, exported by
-.github/actions/runtime-env). A shard that needs a module another shard owns polls the run's
-artifacts while it waits for one; it downloads the batches tagged with its index, claims each
-module it still waits for (PEER/claim/<M>: the scheduler claims a module it starts building
-itself, so a module is never both built here and replaced by the other copy) and unstages those
-into the Lake cache (scripts/lake-unstage.py --list: the shard's own stage leaves them to the
-owner's) and marks them PEER/ready/<M>; scripts/lake-serial-build.py --peer-dir restores them,
-or builds a module itself once its wait is over. The artifacts expire after a day.
+same wave, so a module several shards need is built in each of them (the weekly cold run
+47502225397: 44.9 of 94.8 runner-hours; run 47891528793: 4.5 of 5.65). With reuse, the first
+shard to start such a shared module announces it, builds it and sends it to the others; they wait
+for it instead of building it. All of it goes through the run's artifacts, with the artifact
+service the upload/download actions use (ACTIONS_RUNTIME_TOKEN and ACTIONS_RESULTS_URL, exported
+by .github/actions/runtime-env); the artifacts expire after a day:
+  * `xs-w<W>-s<K>-start-<M>` (empty): shard K started building M. The scheduler
+    (scripts/lake-serial-build.py --peer-dir PEER) writes PEER/start/<M>; this agent uploads it.
+  * `xs-w<W>-s<K>-b<n>-c<shards>`: a tar of `lake cache stage` outputs of modules shard K built
+    (PEER/built/<M>, each packed alone with `lake build +M:ltar`) for the listed shards, with
+    modules.tsv (module, input hash).
+The agent polls the run's artifact list every POLL_S seconds: another shard's start of a shared
+module becomes PEER/started/<M> (the time it was first seen), and every batch tagged with this
+shard is downloaded; each of its modules this shard has neither started nor restored is claimed
+(PEER/claim/<M>: the scheduler takes the same claim before it starts a shared module, so a module
+is never both built here and replaced by the other copy), unstaged into the Lake cache
+(scripts/lake-unstage.py --list: this shard's stage leaves it to the builder's) and marked
+PEER/ready/<M>. The lowest-numbered shard that needs a module may start it at once; the others
+first wait --peer-grace seconds for an announcement (shards that reach a module together then
+build it once). Nothing here is needed for correctness: whatever does not arrive in time is built.
 
-usage: shard-reuse.py plan PLAN.json WAVE SHARD PEER   (exit 1: nothing to share in this shard)
+usage: shard-reuse.py plan PLAN.json WAVE SHARD PEER   (exit 1: nothing shared with this shard)
        shard-reuse.py run PEER --wave W --shard K --list UNSTAGED
-                      (until PEER/stop exists; then the remaining built exports are sent)
+                      (until PEER/stop exists; then the remaining built modules are sent)
 Any failure of the agent writes PEER/off, which ends the scheduler's waiting.
 """
 import argparse, base64, datetime, hashlib, json, os, pathlib, shutil, subprocess, sys, tarfile, tempfile, time, traceback, urllib.error, urllib.parse, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SERVICE = "github.actions.results.api.v1.ArtifactService"
-POLL_S = 15
+POLL_S = 5
 
 
 def log(msg):
@@ -35,28 +41,27 @@ def log(msg):
 
 
 def plan(a):
+    """PEER/shared.tsv: each module of this shard another shard of the wave also needs, whether
+    this shard is the lowest-numbered of them (1/0), and the other shards; PEER/wave.txt: every
+    module of the wave."""
     waves = json.load(open(a.plan))["waves"]
     shards = [set(s["modules"]) for s in waves[a.wave - 1]]
-    owner, need = {}, {}
+    need = {}
     for i, ms in enumerate(shards):
         for m in ms:
-            owner.setdefault(m, i)
             need.setdefault(m, []).append(i)
-    mine = shards[a.shard]
-    exports = {m: [i for i in need[m] if i != a.shard] for m in mine
-               if owner[m] == a.shard and len(need[m]) > 1}
-    awaited = sorted(m for m in mine if owner[m] != a.shard)
-    if not exports and not awaited:
+    shared = {m: need[m] for m in shards[a.shard] if len(need[m]) > 1}
+    if not shared:
         log(f"wave {a.wave} shard {a.shard}: no module shared with another shard")
         return 1
     peer = pathlib.Path(a.peer)
     peer.mkdir(parents=True, exist_ok=True)
-    (peer / "await.txt").write_text("".join(m + "\n" for m in awaited))
-    (peer / "exports.tsv").write_text("".join(f"{m}\t{' '.join(map(str, c))}\n"
-                                              for m, c in sorted(exports.items())))
+    (peer / "shared.tsv").write_text("".join(
+        f"{m}\t{int(n[0] == a.shard)}\t{' '.join(str(i) for i in n if i != a.shard)}\n"
+        for m, n in sorted(shared.items())))
     (peer / "wave.txt").write_text("".join(m + "\n" for m in sorted(set().union(*shards))))
-    log(f"wave {a.wave} shard {a.shard}: builds {len(exports)} modules other shards need, waits "
-        f"for {len(awaited)} of its {len(mine)} modules from other shards")
+    log(f"wave {a.wave} shard {a.shard}: {len(shared)} of its {len(shards[a.shard])} modules are "
+        f"shared with other shards, {sum(n[0] == a.shard for n in shared.values())} of them first here")
     return 0
 
 
@@ -137,89 +142,100 @@ def schema_line():
 def run(a):
     peer = pathlib.Path(a.peer)
     build = ROOT / ".lake/build"
-    exports = {}
-    for line in (peer / "exports.tsv").read_text().splitlines():
-        m, c = line.split("\t")
-        exports[m] = c.split()
-    awaited = set((peer / "await.txt").read_text().split())
+    others = {}
+    for line in (peer / "shared.tsv").read_text().splitlines():
+        m, _, o = line.split("\t")
+        others[m] = o.split()
+    for d in ("start", "started", "built", "claim", "ready"):
+        (peer / d).mkdir(exist_ok=True)
     work = peer / "work"
     work.mkdir(exist_ok=True)
+    (work / "empty").touch()
     art = Artifacts()
-    prefix = f"xs-w{a.wave}-"
-    sent, seen, nbatch = set(), set(), 0
-    stats = dict(up_n=0, up_mb=0.0, up_s=0.0, down_n=0, down_mb=0.0, down_s=0.0, restored=0)
+    prefix, me = f"xs-w{a.wave}-", f"xs-w{a.wave}-s{a.shard}-"
+    announced, sent, seen, nbatch = set(), set(), set(), 0
+    stats = dict(starts=0, up_n=0, up_mb=0.0, up_s=0.0, down_n=0, down_mb=0.0, down_s=0.0, restored=0)
     header = None
     last_poll = 0.0
-    stopping = None
     try:
         while True:
-            if stopping is None and (peer / "stop").exists():
-                stopping = time.time()
-            # ---- export the owned modules other shards need, as soon as they are built
-            new = sorted(m for m in exports if m not in sent and (peer / "built" / m).exists())
+            stopping = (peer / "stop").exists()
+            # ---- announce the shared modules the scheduler started here
+            for m in sorted(m for m in others if m not in announced and (peer / "start" / m).exists()):
+                art.upload(f"{me}start-{m}", work / "empty")
+                announced.add(m)
+                stats["starts"] += 1
+            # ---- send the shared modules built here to the other shards that need them
+            new = sorted(m for m in others if m not in sent and (peer / "built" / m).exists())
             if new:
-                t0 = time.time()
                 header = header or schema_line()
-                r = subprocess.run(["lake", "build", *(f"+{m}:ltar" for m in new)], cwd=ROOT,
-                                   capture_output=True, text=True)
-                if r.returncode:
-                    raise RuntimeError(f"packing {' '.join(new)}:\n{r.stdout[-2000:]}")
-                lines, manifest = [header], []
-                for m in new:
-                    rel = pathlib.Path(*m.split("."))
-                    h = json.loads((build / "lib/lean" / rel.with_suffix(".trace")).read_text())["depHash"]
-                    ltar = (build / "ir" / rel.with_suffix(".ltar.hash")).read_text().strip() + ".ltar"
-                    lines.append(json.dumps([h, ltar], separators=(",", ":")))
-                    manifest.append(f"{m}\t{h}\n")
-                stage = work / f"out{nbatch}"
-                (work / "mappings.jsonl").write_text("\n".join(lines) + "\n")
-                subprocess.run(["lake", "cache", "stage", str(work / "mappings.jsonl"), str(stage)],
-                               cwd=ROOT, check=True, capture_output=True)
-                (stage / "modules.tsv").write_text("".join(manifest))
-                tar = work / f"out{nbatch}.tar"
-                with tarfile.open(tar, "w") as t:
-                    t.add(stage, arcname=".")
-                to = sorted({int(c) for m in new for c in exports[m]})
-                name = f"{prefix}s{a.shard}-{nbatch}-c{'.'.join(map(str, to))}"
-                art.upload(name, tar)
-                mb = tar.stat().st_size / 2 ** 20
-                stats["up_n"] += len(new); stats["up_mb"] += mb; stats["up_s"] += time.time() - t0
-                log(f"sent {name}: {len(new)} modules, {mb:.0f} MiB, {time.time() - t0:.0f} s: {' '.join(new)}")
-                sent.update(new)
                 nbatch += 1
-                shutil.rmtree(stage)
-                tar.unlink()
+                send(art, new, others, header, build, work, f"{me}b{nbatch}", stats)
+                sent.update(new)
                 continue
-            if stopping is not None:
-                # the build is over: every module it built was sent above
+            if stopping:
                 break
-            # ---- fetch the other shards' batches while some awaited module is neither here nor
-            # built here
-            pending = {m for m in awaited
-                       if not (peer / "ready" / m).exists() and not (peer / "claim" / m).exists()}
-            if pending and time.time() - last_poll >= POLL_S:
+            # ---- other shards' announcements and batches
+            if time.time() - last_poll >= POLL_S:
                 last_poll = time.time()
                 listing = art.listing()
                 for name in sorted(listing.keys() - seen):
                     seen.add(name)
-                    parts = name.split("-")
-                    # another shard's batch of this wave with a module for this one
-                    if (name.startswith(prefix) and parts[2] != f"s{a.shard}"
-                            and str(a.shard) in parts[-1][1:].split(".")):
-                        fetch(art, name, listing[name], work, peer, awaited, a.list, stats)
-            time.sleep(3)
+                    if not name.startswith(prefix) or name.startswith(me):
+                        continue
+                    kind = name.split("-", 3)[3]
+                    if kind.startswith("start-"):
+                        m = kind[len("start-"):]
+                        if m in others and not (peer / "started" / m).exists():
+                            (peer / "started" / m).write_text(name.split("-")[2][1:])
+                    elif a.shard in {int(x) for x in name.rsplit("-c", 1)[1].split(".")}:
+                        fetch(art, name, listing[name], others, work, peer, a.list, stats)
+            time.sleep(1)
     except BaseException:
         (peer / "off").touch()
         log("failed; the scheduler builds every module it still waits for:\n" + traceback.format_exc())
         return 1
-    log(f"sent {stats['up_n']} modules in {nbatch} batches ({stats['up_mb']:.0f} MiB, {stats['up_s']:.0f} s); "
-        f"restored {stats['restored']} of the {stats['down_n']} modules downloaded "
-        f"({stats['down_mb']:.0f} MiB, {stats['down_s']:.0f} s)")
+    log(f"announced {stats['starts']} starts; sent {stats['up_n']} modules in {nbatch} batches "
+        f"({stats['up_mb']:.0f} MiB, {stats['up_s']:.0f} s); restored {stats['restored']} of the "
+        f"{stats['down_n']} modules downloaded ({stats['down_mb']:.0f} MiB, {stats['down_s']:.0f} s)")
     return 0
 
 
-def fetch(art, name, ids, work, peer, awaited, unstaged, stats):
-    """Download one batch, claim the modules of it this shard still waits for, unstage them."""
+def send(art, new, others, header, build, work, name, stats):
+    """Pack, stage and upload the modules `new` built here, for the shards that also need them."""
+    t0 = time.time()
+    r = subprocess.run(["lake", "build", *(f"+{m}:ltar" for m in new)], cwd=ROOT,
+                       capture_output=True, text=True)
+    if r.returncode:
+        raise RuntimeError(f"packing {' '.join(new)}:\n{r.stdout[-2000:]}")
+    lines, manifest = [header], []
+    for m in new:
+        rel = pathlib.Path(*m.split("."))
+        h = json.loads((build / "lib/lean" / rel.with_suffix(".trace")).read_text())["depHash"]
+        ltar = (build / "ir" / rel.with_suffix(".ltar.hash")).read_text().strip() + ".ltar"
+        lines.append(json.dumps([h, ltar], separators=(",", ":")))
+        manifest.append(f"{m}\t{h}\n")
+    stage = work / "out"
+    shutil.rmtree(stage, ignore_errors=True)
+    (work / "mappings.jsonl").write_text("\n".join(lines) + "\n")
+    subprocess.run(["lake", "cache", "stage", str(work / "mappings.jsonl"), str(stage)],
+                   cwd=ROOT, check=True, capture_output=True)
+    (stage / "modules.tsv").write_text("".join(manifest))
+    tar = work / "out.tar"
+    with tarfile.open(tar, "w") as t:
+        t.add(stage, arcname=".")
+    name += "-c" + ".".join(sorted({c for m in new for c in others[m]}, key=int))
+    art.upload(name, tar)
+    mb = tar.stat().st_size / 2 ** 20
+    stats["up_n"] += len(new); stats["up_mb"] += mb; stats["up_s"] += time.time() - t0
+    log(f"sent {name}: {len(new)} modules, {mb:.0f} MiB, {time.time() - t0:.0f} s: {' '.join(new)}")
+    shutil.rmtree(stage)
+    tar.unlink()
+
+
+def fetch(art, name, ids, others, work, peer, unstaged, stats):
+    """Download one batch, claim the modules of it this shard has neither started nor restored,
+    unstage those."""
     t0 = time.time()
     tar = work / "in.tar"
     art.download(name, ids, tar)
@@ -234,12 +250,12 @@ def fetch(art, name, ids, work, peer, awaited, unstaged, stats):
     out = {json.loads(x)[0]: x for x in lines[1:] if x.strip()}
     take = []
     for m, h in rows:
-        if m not in awaited or (peer / "ready" / m).exists():
+        if m not in others:
             continue
         try:
             os.close(os.open(peer / "claim" / m, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
         except FileExistsError:
-            continue  # the scheduler started building it here
+            continue  # started here, or already restored
         take.append((m, h))
     try:
         if take:

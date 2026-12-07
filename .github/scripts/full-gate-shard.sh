@@ -29,7 +29,7 @@ echo "wave $wave shard $shard: ${#mods[@]} modules"
 # FV_CI_MEM_MODEL (FULL_GATE_MEM_MODEL) `anon` caps modules by their recorded anonymous memory.
 rc=0
 # FV_SHARD_REUSE=1 (full-gate.yml, FULL_GATE_SHARD_REUSE): a module several shards of this wave
-# need is built by the lowest-numbered of them and sent to the others (.github/scripts/shard-reuse.py)
+# need is built once, by the first of them to start it, and sent to the others (.github/scripts/shard-reuse.py)
 peer_args=() reuse_pid=
 if [[ ${FV_SHARD_REUSE:-} == 1 && -n ${ACTIONS_RUNTIME_TOKEN:-} && -n ${FV_UNSTAGED_LIST:-} ]] \
     && python3 .github/scripts/shard-reuse.py plan "$plan" "$wave" "$shard" "$out/peer"; then
