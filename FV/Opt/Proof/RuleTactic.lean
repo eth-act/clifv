@@ -214,11 +214,135 @@ def vecWidthSplit (g : MVarId) (s : FVarId) : MetaM (Option (List MVarId)) := do
     saved.restore
     return none
 
+/-- The scalar types: the cases of a type with `t.isVec = false`. -/
+theorem _root_.Clif.Ty.scalar_cases (t : Clif.Ty) (h : t.isVec = false) :
+    t = .i8 ∨ t = .i16 ∨ t = .i32 ∨ t = .i64 ∨ t = .i128 ∨ t = .f32 ∨ t = .f64 ∨ t = .f16 := by
+  cases t <;> simp_all
+
+/-- The width of a type is one of the five integer widths. -/
+theorem ty_width_cases (t : Clif.Ty) :
+    t.width = 8 ∨ t.width = 16 ∨ t.width = 32 ∨ t.width = 64 ∨ t.width = 128 := by
+  cases t <;> simp [Clif.Ty.width]
+
+/-- The width of a scalar type other than `i128`. -/
+theorem ty_width_cases_scalar {t : Clif.Ty} (hv : t.isVec = false) (ht : t ≠ .i128) :
+    t.width = 8 ∨ t.width = 16 ∨ t.width = 32 ∨ t.width = 64 := by
+  cases t <;> simp_all [Clif.Ty.width]
+
+/-- The width of an integer type other than `i128`. -/
+theorem ty_width_cases_int {t : Clif.Ty} (hi : t.isInt = true) (ht : t ≠ .i128) :
+    t.width = 8 ∨ t.width = 16 ∨ t.width = 32 ∨ t.width = 64 := by
+  cases t <;> simp_all [Clif.Ty.width]
+
+/-- `e` is `t.isVec = false`. -/
+def isNotVecOf (t e : Expr) : Bool :=
+  e.isAppOfArity ``Eq 3 && e.appArg!.isConstOf ``Bool.false &&
+    e.appFn!.appArg! == mkApp (mkConst ``Clif.Ty.isVec) t
+
+/-- `e` is `t.isInt = true`. -/
+def isIntOf (t e : Expr) : Bool :=
+  e.isAppOfArity ``Eq 3 && e.appArg!.isConstOf ``Bool.true &&
+    e.appFn!.appArg! == mkApp (mkConst ``Clif.Ty.isInt) t
+
+/-- `e` is `t ≠ .i128` or `¬t = .i128`. -/
+def isNeI128Of (t e : Expr) : Bool :=
+  let ne (e : Expr) := e.appFn!.appArg! == t && e.appArg!.isConstOf ``Clif.Ty.i128
+  (e.isAppOfArity ``Ne 3 && ne e) ||
+    (e.isAppOfArity ``Not 1 && e.appArg!.isAppOfArity ``Eq 3 && ne e.appArg!)
+
+/-- `e` is a fact of the graph model (`i ∈ G.enodes st x`, `G.typeOf st x = some t`,
+`den st x = some v`) or of the interpreter's evaluation (`StateT.run … = …`): `tyWidthSplit` may
+drop it. -/
+def isModelFact (e : Expr) : Bool :=
+  (e.isAppOfArity ``Membership.mem 5 && (e.getArg! 3).isAppOf `Isle.Opt.EGraph.enodes) ||
+    (e.isAppOfArity ``Eq 3 &&
+      (let l := e.appFn!.appArg!
+       l.isAppOf `Isle.Opt.EGraph.typeOf || l.isAppOf ``StateT.run || (denKey? l).isSome))
+
+/-- Split `h : a₁ ∨ … ∨ aₙ` into `n` goals, each with its disjunct (the returned hypothesis). -/
+partial def splitOr (g : MVarId) (h : FVarId) : MetaM (List (MVarId × FVarId)) := g.withContext do
+  unless (← whnfR (← instantiateMVars (← h.getType))).isAppOfArity ``Or 2 do return [(g, h)]
+  let mut out := []
+  for sg in ← g.cases h do
+    let some f := sg.fields[0]? | throwError "splitOr: cases"
+    out := out ++ (← splitOr sg.mvarId f.fvarId!)
+  return out
+
+/-- A local `t : Ty` (`s`) of a goal whose target reads `t` only through its width `t.width` (a
+bit-level goal): generalize the width and split it into 8, 16, 32, 64 and 128 (five goals instead
+of eight scalar types and the vector shapes; 8 to 64 with hypotheses `t ≠ .i128` and
+`t.isVec = false` or `t.isInt = true`). The other hypotheses that read `t` must be facts of the
+graph model or of the evaluation (`isModelFact`), which are dropped; any other hypothesis can
+refute a type (e.g. `¬t.isInt = true` refutes the width 8), and then the result is `none` (state
+unchanged), as when the goal is not of that form. -/
+def tyWidthSplit (g : MVarId) (s : FVarId) : MetaM (Option (List MVarId)) := do
+  let saved ← saveState
+  try
+    g.withContext do
+      let x := mkFVar s
+      let wE := mkApp (mkConst ``Clif.Ty.width) x
+      let onlyWidth (e : Expr) : MetaM Bool := do
+        return !((← kabstract (← instantiateMVars e) wE).containsFVar s)
+      unless ← onlyWidth (← g.getType) do
+        saved.restore; return none
+      let mut drop := #[]
+      let mut hv := none
+      let mut hi := none
+      let mut ht := none
+      for d in ← getLCtx do
+        if d.isImplementationDetail || d.fvarId == s then continue
+        let t ← instantiateMVars d.type
+        unless t.containsFVar s do continue
+        if ← onlyWidth t then continue
+        if isNotVecOf x t then hv := some d.toExpr
+        else if isIntOf x t then hi := some d.toExpr
+        else if isNeI128Of x t then ht := some d.toExpr
+        else unless isModelFact t do
+          saved.restore; return none
+        drop := drop.push d.fvarId
+      -- the widths left by the dropped type premises, generalized together with the goal
+      let hc ← match hv, hi, ht with
+        | some a, _, some b => mkAppM ``ty_width_cases_scalar #[a, b]
+        | _, some a, some b => mkAppM ``ty_width_cases_int #[a, b]
+        | _, _, _ => mkAppM ``ty_width_cases #[x]
+      let (_, g) ← (← g.assert `hwc (← inferType hc) hc).intro1P
+      let g ← g.tryClearMany drop
+      let (fvs, g) ← g.revertAfter s
+      let (_, g) ← g.generalize #[{ expr := wE, xName? := `w, hName? := `hw }]
+      g.withContext do check (← g.getType)
+      let (ids, g) ← g.introNP fvs.size
+      let some hcv := ids.back? | throwError "tyWidthSplit: intro"
+      let mut out := []
+      for (sg, heq) in ← splitOr g hcv do
+        let g ← subst sg heq
+        -- the type is now only read by the width equation: drop both
+        let rest ← g.withContext do
+          let mut ids := #[]
+          for d in ← getLCtx do
+            if !d.isImplementationDetail && d.fvarId != s &&
+                (← instantiateMVars d.type).containsFVar s then ids := ids.push d.fvarId
+          pure ids
+        let g ← (← g.tryClearMany rest).tryClear s
+        if (← g.getDecl).lctx.contains s then throwError "tyWidthSplit: type not cleared"
+        out := out ++ [g]
+      return some out
+  catch _ =>
+    saved.restore
+    return none
+
+/-- The cases of a local `t : Ty` (`s`) with a hypothesis `h : t.isVec = false`: the eight scalar
+types (`Clif.Ty.scalar_cases`, substituted), no vector case. -/
+def scalarCases (g : MVarId) (s : FVarId) (h : Expr) : MetaM (List MVarId) := g.withContext do
+  let hc ← mkAppM ``Clif.Ty.scalar_cases #[mkFVar s, h]
+  let (hsc, g) ← (← g.assert `hsc (← inferType hc) hc).intro1P
+  (← splitOr g hsc).mapM fun (sg, heq) => subst sg heq
+
 /-- `opt_cases_ty`: `cases` every local variable of type `Clif.Ty`, `Clif.VShape` (the shape of a
-vector type, so that its width reduces to a numeral) or `Clif.IntCC`. A vector case `Ty.vec s` of
-a type with a hypothesis `t.isVec = false` is closed at once; one whose target reads `s` only
-through its width is split on the width (`vecWidthSplit`); otherwise `s` is split into the ten
-shapes. -/
+vector type, so that its width reduces to a numeral) or `Clif.IntCC`. A type that the target reads
+only through its width is split on the width (`tyWidthSplit`); a type with a hypothesis
+`t.isVec = false` is split into the scalar types only (`scalarCases`). Otherwise a vector case
+`Ty.vec s` whose target reads `s` only through its width is split on the width
+(`vecWidthSplit`), and `s` is split into the ten shapes in the remaining vector cases. -/
 elab "opt_cases_ty" : tactic => do
   let rec go (g : MVarId) (fuel : Nat) : MetaM (List MVarId) := g.withContext do
     if fuel = 0 then return [g]
@@ -226,9 +350,19 @@ elab "opt_cases_ty" : tactic => do
       if d.isImplementationDetail then continue
       let ty ← instantiateMVars d.type
       if ty.isConstOf `Clif.Ty || ty.isConstOf `Clif.VShape || ty.isConstOf `Clif.IntCC then
-        let gs ← g.cases d.fvarId
+        let mut gs := none
+        if ty.isConstOf `Clif.Ty then
+          if let some ws ← tyWidthSplit g d.fvarId then
+            gs := some ws
+          else
+            for h in ← getLCtx do
+              if !h.isImplementationDetail && isNotVecOf d.toExpr (← instantiateMVars h.type) then
+                gs := some (← scalarCases g d.fvarId h.toExpr)
+                break
+        if let some ws := gs then
+          return (← ws.mapM (go · (fuel - 1))).flatten
         let mut out := []
-        for sg in gs do
+        for sg in ← g.cases d.fvarId do
           if ← closeVecCase sg.mvarId then continue
           if ty.isConstOf `Clif.Ty && sg.ctorName == ``Clif.Ty.vec then
             if let some sf := sg.fields[0]? then
