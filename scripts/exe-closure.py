@@ -32,6 +32,30 @@ lsb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(lsb)
 
 DONE = re.compile(r"^\S+ done (\S+) rc=0 (\d+)s .*\bbuilt\b")
+IMPORT = re.compile(r"^(?:public\s+|meta\s+|private\s+)*import\s+(?:all\s+)?(\S+)")
+
+
+def header_imports(path, mods):
+    """The local imports of the Lean file `path`'s header (as Lake reads them): the import commands
+    before its first other command. `lsb.load_modules` takes every line that starts with `import`,
+    including the lines of generated Lean source in string literals."""
+    out, depth = [], 0
+    for line in path.read_text(errors="replace").splitlines():
+        s = line.strip()
+        if depth:
+            depth += s.count("/-") - s.count("-/")
+            continue
+        if not s or s.startswith("--") or s in ("prelude", "module"):
+            continue
+        if s.startswith("/-"):
+            depth = s.count("/-") - s.count("-/")
+            continue
+        m = IMPORT.match(s)
+        if not m:
+            break
+        if m.group(1) in mods:
+            out.append(m.group(1))
+    return out
 
 
 def closure(imports, roots, cut=frozenset()):
@@ -47,6 +71,35 @@ def closure(imports, roots, cut=frozenset()):
 
 def work(mods, secs):
     return sum(secs(m) for m in mods)
+
+
+def critical_path(imports, mods, secs):
+    """(seconds, modules) of the longest import chain inside `mods`, a module's seconds counted
+    once (the build's lower bound with unlimited runners)."""
+    best = {}
+    for m0 in mods:
+        todo = [m0]
+        while todo:
+            m = todo[-1]
+            if m in best:
+                todo.pop()
+                continue
+            pend = [d for d in imports[m] if d in mods and d not in best]
+            if pend:
+                todo.extend(pend)
+                continue
+            todo.pop()
+            prev = max((best[d] for d in imports[m] if d in mods), default=(0.0, None), key=lambda x: x[0])
+            best[m] = (prev[0] + secs(m), m)
+    if not best:
+        return 0.0, []
+    top = max(best, key=lambda m: best[m][0])
+    chain, m = [], top
+    while m is not None:
+        chain.append(m)
+        nxt = [d for d in imports[m] if d in mods]
+        m = max(nxt, key=lambda d: best[d][0]) if nxt else None
+    return best[top][0], chain
 
 
 def code_edges(imports, mods, code):
@@ -133,7 +186,8 @@ def main():
     ap.add_argument("--json", type=pathlib.Path)
     a = ap.parse_args()
 
-    _, _, imports = lsb.load_modules(a.src)
+    _, files, _ = lsb.load_modules(a.src)
+    imports = {m: header_imports(p, files) for m, p in files.items()}
     secs = load_secs(a.profile or [a.src / "scripts/lake-module-peaks.tsv"], a.sched_log, a.time_scale)
     code_dir = a.code_dir or pathlib.Path(tempfile.mkdtemp(prefix="exe-closure-"))
     code_dir.mkdir(parents=True, exist_ok=True)
@@ -155,15 +209,21 @@ def main():
         fl = floor(imports, [r], k)
         report["roots"][r] = {"code": len(k & c), "closure": len(c), "work_s": work(c, secs),
                               "cut_closure": len(cc), "cut_work_s": work(cc, secs),
-                              "noncode_work_s": work(cc - k, secs), "floor": len(fl), "floor_work_s": work(fl, secs)}
+                              "noncode_work_s": work(cc - k, secs), "floor": len(fl), "floor_work_s": work(fl, secs),
+                              "critical_path_s": critical_path(imports, cc, secs)[0]}
         x = report["roots"][r]
         print(f"{r}: code {x['code']}, closure {len(c)} mods {h(x['work_s'])}"
               + (f", after cuts {len(cc)} mods {h(x['cut_work_s'])}" if cut else "")
+              + f", critical path {x['critical_path_s'] / 60:.0f} min"
               + f", non-code {h(x['noncode_work_s'])}, floor {len(fl)} mods {h(x['floor_work_s'])}")
     c = closure(imports, a.roots, cut)
     fl = floor(imports, a.roots, union)
+    cp, chain = critical_path(imports, c, secs)
+    report["union"] = {"closure": len(c), "work_s": work(c, secs), "critical_path_s": cp,
+                       "critical_path": chain}
     print(f"union: code {len(union & c)}, closure {len(c)} mods {h(work(c, secs))}, "
           f"floor {len(fl)} mods {h(work(fl, secs))}")
+    print(f"union critical path {cp / 60:.0f} min: " + " > ".join(chain))
     rows = edge_gains(imports, a.roots, union, secs, cut)
     report["edges"] = [{"removed_s": g, "from": x, "to": y} for g, x, y in rows]
     print(f"\n{len(rows)} code edges; top {a.top} by work removed from the union closure:")
