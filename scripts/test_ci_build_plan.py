@@ -304,6 +304,89 @@ class ElaborationInputs(PlanRepo, unittest.TestCase):
         self.assertIsNone(planned)
 
 
+class Estimates(unittest.TestCase):
+    """The planner's cost model on small module graphs (no baseline: everything is planned)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def tree(self, modules, table):
+        """`modules`: {name: [imports]}; `table`: scripts/lake-module-peaks.tsv rows {name: secs}."""
+        (self.root / "lakefile.toml").write_text('name = "t"\n[[lean_lib]]\nname = "FV"\n')
+        for m, imps in modules.items():
+            p = self.root / (m.replace(".", "/") + ".lean")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("".join(f"import {i}\n" for i in imps) + "def x := 1\n")
+        (self.root / "scripts").mkdir(exist_ok=True)
+        (self.root / "scripts/lake-module-peaks.tsv").write_text(
+            "# h\n" + "".join(f"{m}\t1000\t{s}\n" for m, s in table.items()))
+
+    def plan(self, *a, targets=("FV",)):
+        out = self.root / "plan.json"
+        r = subprocess.run([sys.executable, str(HERE / "ci-build-plan.py"), "--root", str(self.root), "--out", str(out),
+                            *map(str, a), *targets], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(out.read_text())
+
+    def test_unrecorded_chain_takes_the_library_median(self):
+        # 30 trivial modules without a record in a chain: at a flat 60 s each they made a fake
+        # 30-minute critical path; at their library's median (2 s) the recorded 10-minute module
+        # sets it
+        chain = {f"FV.C{i}": ([f"FV.C{i - 1}"] if i else []) for i in range(30)}
+        small = {f"FV.S{i}": [] for i in range(4)}
+        self.tree({**chain, **small, "FV.Big": []}, {"FV.Big": 600, **{m: 2 for m in small}})
+        self.assertEqual(self.plan("--single-shard-max", 0)["critical_path_s"], 600)
+
+    def test_later_profile_overrides(self):
+        # the newest CI timings (a second --profile) replace the committed table's stale record
+        self.tree({"FV.Opt.Proof.RuleShifts1": [], "FV.A": []}, {"FV.Opt.Proof.RuleShifts1": 945, "FV.A": 10})
+        fresh = self.root / "fresh.tsv"
+        fresh.write_text("FV.Opt.Proof.RuleShifts1\t4000\t3251\n")
+        plan = self.plan("--profile", self.root / "scripts/lake-module-peaks.tsv", "--profile", fresh,
+                         "--time-scale", 2.0, "--prefix-scale", "FV.Opt.Proof.=1.5")
+        shard = [s for w in plan["waves"] for s in w if "FV.Opt.Proof.RuleShifts1" in s["modules"]]
+        self.assertEqual([s["estimate_s"] for s in shard], [round(3251 * 2.0 * 1.5)])
+
+    def test_small_plan_is_one_shard(self):
+        # at most --single-shard-max serial seconds: one shard in the first wave
+        self.tree({f"FV.M{i}": [] for i in range(12)}, {f"FV.M{i}": 200 for i in range(12)})
+        plan = self.plan("--waves", 4)
+        self.assertEqual([len(w) for w in plan["waves"]], [1, 0, 0, 0])
+        self.assertEqual(len(plan["waves"][0][0]["modules"]), 12)
+        self.assertGreater(len(self.plan("--waves", 4, "--single-shard-max", 2000)["waves"][0]), 1)
+
+    def test_targets_file(self):
+        self.tree({"FV.A": [], "FV.B": ["FV.A"], "FV.C": []}, {})
+        tf = self.root / "targets.txt"
+        tf.write_text("FV.B\n\n")
+        plan = self.plan("--targets-file", tf, targets=())
+        self.assertEqual(sorted(m for w in plan["waves"] for s in w for m in s["modules"]), ["FV.A", "FV.B"])
+        r = subprocess.run([sys.executable, str(HERE / "ci-build-plan.py"), "--root", str(self.root)],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no targets", r.stderr)
+
+
+class Profiles(unittest.TestCase):
+    def test_three_and_four_columns(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = pathlib.Path(t) / "p.tsv"
+            p.write_text("# h\nA\t4096\t10\nB\t4096\t20\t1024\n")
+            prof = cbp.lsb.load_profile([p])
+        G = cbp.GiB
+        self.assertEqual(prof, {"A": (4 * G, 10.0, None), "B": (4 * G, 20.0, G)})
+        cap = lambda r, model: cbp.lsb.est_cap(r, 1.2, 3 * G, 6 * G, 22 * G, model)
+        # rss: 4G x 1.2 + 0.5G -> 6G; anon (where recorded): 1G x 1.2 + 1G -> 3G
+        self.assertEqual(cap(prof["B"], "rss"), 6 * G)
+        self.assertEqual(cap(prof["B"], "anon"), 3 * G)
+        self.assertEqual(cap(prof["A"], "anon"), 6 * G)
+        self.assertEqual(cap(None, "anon"), 6 * G)
+
+
 class Workflow(unittest.TestCase):
     def test_plan_step_fails_with_the_planner(self):
         # the step pipes the planner into tee: without pipefail its refusal left the step green
