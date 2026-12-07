@@ -150,7 +150,7 @@ class WorkflowTests(unittest.TestCase):
                     limit = re.search(r"^        timeout-minutes: (\d+)$", step, re.M)
                     self.assertIsNotNone(limit, f"{path.name}: {step.splitlines()[0]}")
                     self.assertGreaterEqual(int(limit[1]) * 60, worst, f"{path.name}: {step.splitlines()[0]}")
-        self.assertEqual(steps, 5)
+        self.assertEqual(steps, 6)
 
 
 if __name__ == "__main__":
