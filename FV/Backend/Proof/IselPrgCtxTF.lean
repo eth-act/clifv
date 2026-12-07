@@ -76,7 +76,7 @@ theorem pinv_buildTF (hdom : dominatedB f = true) (hs : LowerScopeTF f)
     rw [hres] at ht
     obtain ⟨ty, hty, rfl⟩ := List.mem_map.mp ht
     have hnf := resTy_not_floatX hX hE (hctx.data j info c hi hc) hrt hty
-    revert hM hnf; cases ty <;> simp [mCTys, eCTys, CTy.ofClif, Clif.Ty.isFloat]
+    revert hM hnf; cases ty <;> simp [mCtxTy, mCTys, eCTys, CTy.ofClif, Clif.Ty.isFloat]
   -- termIntOf
   · intro B hB x hx t ht
     refine sp.eCTys_of_not_floatDef ht fun hfd => ?_
@@ -113,8 +113,11 @@ theorem pinv_buildTF (hdom : dominatedB f = true) (hs : LowerScopeTF f)
     · exact ⟨32, ht, .inr (.inr rfl)⟩
     · exfalso
       have hI := hF _ hc
-      cases ty <;> simp_all [Compile.instETF, Compile.instETA, Compile.fArithET, Compile.fCvtET,
-        Compile.fCmpET, Compile.instET, Compile.instE, Compile.tyE, CTy.ofClif, CTy.bits]
+      simp only [Compile.instETF, Compile.instETA, Compile.fArithET, Compile.fCvtET,
+        Compile.fCmpET, Compile.instET, Compile.instE, Bool.or_eq_true, Bool.and_eq_true,
+        Bool.or_false, Bool.false_eq_true, or_false] at hI
+      have hE : Compile.tyE ty = true := by simp_all
+      revert hlt hE; cases ty <;> simp [Compile.tyE, CTy.ofClif, CTy.bits]
   -- intOpsFOf
   · intro c hc x hx
     obtain ⟨j, info, hi, hcl⟩ := hinst c hc

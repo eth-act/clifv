@@ -89,7 +89,7 @@ theorem retRegsC_len : ∀ {cs : List RegClass} {nx nv : Nat} {ps : List Reg},
     · cases h
 
 /-- Without native Q memory, the call-argument locations are `sigArgLocs`'s. -/
-private theorem sigArgLocsWithQMem_false (s : Clif.Signature) :
+theorem sigArgLocsWithQMem_false (s : Clif.Signature) :
     sigArgLocsWithQMem false s = sigArgLocs s := rfl
 
 set_option maxHeartbeats 4000000 in

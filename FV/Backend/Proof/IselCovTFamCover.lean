@@ -416,6 +416,7 @@ theorem famCover_ofG {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Nat
     rotate_left
     · cases hdata
     rename_i hv
+    simp only [Bool.false_and, Bool.or_false] at hv
     simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw, Except.ok.injEq, reduceCtorEq] at hdata
     by_cases hF : ty.isFloat = true
     · have hc' := valIn_E (hint c (by cases ty <;> simp_all [intArgs, Clif.Ty.isFloat]))
@@ -447,6 +448,7 @@ theorem famCover_ofG {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Nat
     rotate_left
     · cases hdata
     rename_i hv
+    simp only [Bool.false_and, Bool.or_false] at hv
     simp only [pure, Except.pure, throw, throwThe, MonadExceptOf.throw, Except.ok.injEq, reduceCtorEq] at hdata
     by_cases hF : ty.isFloat = true
     · obtain ⟨hR1, hR2⟩ := resF1 hres (isArithFloat_of_valTyOk hF hv) (F := famTab[23]) (by simp only [List.subset_def]; intro t ht; simp_all [famTab, eCTys, fCTys, noRes]) (by simp only [List.subset_def]; intro t ht; simp_all [famTab, eCTys, fCTys, noRes])
@@ -560,7 +562,7 @@ theorem famCover_ofG {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Nat
       rw [hres] at ht
       simp only [List.map_map, List.mem_map, Function.comp_apply] at ht
       obtain ⟨p, hp, rfl⟩ := ht
-      simp only [sigIntB, Bool.and_eq_true, List.all_eq_true] at hint'
+      simp only [sigIntB, Bool.false_and, Bool.or_false, Bool.and_eq_true, List.all_eq_true] at hint'
       exact ofClif_int_mCTys (hint'.2 p hp) hm
     refine ⟨14, _, rfl, famOk_of hrv hlen (fun t ht => ?_) ?_ ?_⟩
     · have := hrE t ht
@@ -838,7 +840,7 @@ theorem callRes_intG {f : Clif.Function} {ctx : Ctx} {ranges : Array (Nat × Nat
     rw [hres] at ht
     simp only [List.map_map, List.mem_map, Function.comp_apply] at ht
     obtain ⟨p, hp, rfl⟩ := ht
-    simp only [sigIntB, Bool.and_eq_true, List.all_eq_true] at hint'
+    simp only [sigIntB, Bool.false_and, Bool.or_false, Bool.and_eq_true, List.all_eq_true] at hint'
     exact ofClif_int_mCTys (hint'.2 p hp) hm
   | _ => simp [Cov.CallInst] at hcall
 

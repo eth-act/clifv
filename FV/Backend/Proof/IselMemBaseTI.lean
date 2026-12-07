@@ -77,6 +77,7 @@ macro "mem_rootTI " hctx:ident hi:ident hic:ident : tactic => `(tactic| (
     | have := inv_symbolValue_root hdat
     | have := inv_stackAddr hdat
   isel_destruct; subst_vars
+  try simp only [intArgsCtx, Bool.false_eq_true, ↓reduceIte] at $(Lean.mkIdent `hops):ident
   try rw [intArgs_store_E $(Lean.mkIdent `hE)] at $(Lean.mkIdent `hops):ident
   try simp only [intArgs, List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp,
     forall_eq] at $(Lean.mkIdent `hops):ident
