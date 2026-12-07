@@ -21,6 +21,7 @@ pub mod leanlink;
 pub mod linkproof;
 pub mod pipeline;
 pub mod report;
+pub mod serve;
 pub mod wrapper;
 
 /// The only target: the Lean backend emits AArch64, musl gives static executables that run

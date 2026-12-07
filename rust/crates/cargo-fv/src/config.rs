@@ -102,6 +102,10 @@ pub struct Config {
     /// validator's re-check (`Opt.MidVal.checkCertC`) and its theorem composes with the validator
     /// (a theorem about the `.unopt.clif`), else the `.unopt.clif` exactly as without it.
     pub midval: bool,
+    /// `lean-backend --serve` workers (`FV_BACKEND_SERVE`, on unless `0`): each function's run
+    /// goes to a long-lived worker of this process instead of a process of its own (the same
+    /// run without the process start; [`crate::serve`]).
+    pub backend_serve: bool,
 }
 
 fn var(k: &str) -> Result<String, String> {
@@ -171,6 +175,7 @@ impl Config {
             ("FV_LEAN_LD".into(), if self.lean_ld { "1" } else { "0" }.into()),
             ("FV_FN_TIME_LIMIT".into(), self.fn_time_limit.to_string()),
             ("FV_MIDVAL".into(), if self.midval { "1" } else { "0" }.into()),
+            ("FV_BACKEND_SERVE".into(), if self.backend_serve { "1" } else { "0" }.into()),
             (
                 "FV_PKG_SKIP".into(),
                 self.pkg_skip.iter().map(|(d, p)| format!("{}\t{p}", d.display())).collect::<Vec<_>>().join("\n"),
@@ -203,6 +208,7 @@ impl Config {
                 lean_ld: var("FV_LEAN_LD")? == "1",
                 fn_time_limit: var("FV_FN_TIME_LIMIT")?.parse().map_err(|_| "FV_FN_TIME_LIMIT: not a number".to_string())?,
                 midval: var("FV_MIDVAL")? == "1",
+                backend_serve: var("FV_BACKEND_SERVE")? == "1",
                 pkg_skip: var("FV_PKG_SKIP")?
                     .lines()
                     .filter_map(|l| l.split_once('\t').map(|(d, p)| (PathBuf::from(d), p.to_string())))

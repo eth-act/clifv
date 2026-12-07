@@ -166,7 +166,8 @@ Environment variables:
 
 | variable | effect |
 |---|---|
-| `FV_JOBS` | `lean-backend` processes at a time in the whole build, across all crates cargo compiles in parallel (default: number of CPUs; file-lock slots in `target/fv/<mode>/tmp/slots/`) |
+| `FV_JOBS` | `lean-backend` runs at a time in the whole build, across all crates cargo compiles in parallel (default: number of CPUs; file-lock slots in `target/fv/<mode>/tmp/slots/`) |
+| `FV_BACKEND_SERVE` | `0`: one `lean-backend` process per function. Default: each `fv-rustc` process sends its functions to long-lived `lean-backend --serve` workers (at most `FV_JOBS`, stopped once the crate's functions are compiled), which run the same code as a process of their own without its start (the protocol: `FVTest/Backend/Main.lean`); same outputs, exit statuses and messages. A worker past `FV_FN_TIME_LIMIT` or that dies is replaced; a `lean-backend` without `--serve` gets processes |
 | `FV_LINK_CHECK_JOBS` | binary checks (`link-check`) of linked executables run at a time after the build (default 2); results print in executable order |
 | `FV_FN_TIME_LIMIT` | watchdog on one function's `lean-backend` run, in seconds (default 7200; `0` or `off`: none). A run over it is killed and the build **fails** with the function's name and how to skip it (`skip` below or `FV_SKIP`); never a fallback, so what is verified does not depend on the machine's load (#1074) |
 | `FV_SKIP_DEPS=a,b` | dependency packages (Cargo package names) that keep plain cg_clif |
@@ -296,7 +297,8 @@ or an executable's `*.rcgu.o` files at link time) then goes through this pipelin
    an undeclared name, a symbol that is no CLIF name) gets `X.clif.err`, and the function falls
    back with that reason. `clif-data-export` writes the object's data objects (`data.clif`, for
    `cargo fv link-proof`). Nothing is recovered from relocation order.
-3. **Compile**: `lean-backend f.clif f.o` per function (`FV_JOBS` in parallel). One function
+3. **Compile**: `lean-backend f.clif f.o` per function (`FV_JOBS` in parallel, in
+   `lean-backend --serve` workers unless `FV_BACKEND_SERVE=0`). One function
    per file means every call is a call of an extern. The theorem covers extern calls through
    its callee contract, and a function the backend rejects does not make its callers fall
    back: their calls reach cg_clif's code for it. Functions with a landing pad (`try_call`)

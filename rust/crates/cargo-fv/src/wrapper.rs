@@ -291,6 +291,9 @@ fn process_objects(cfg: &Config, m: &UnitMeta, objs: &[PathBuf], r: &mut UnitRep
         r.functions.extend(res.functions);
         changed.push(res.changed);
     }
+    // the unit's functions are compiled: its lean-backend workers end before rustc or the
+    // linker go on
+    crate::serve::shutdown();
     r.functions.sort_by(|a, b| a.instance.cmp(&b.instance).then(a.symbol.cmp(&b.symbol)));
     changed
 }

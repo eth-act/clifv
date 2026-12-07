@@ -179,6 +179,18 @@ validated at link level (…)`, or
 without --midval-opt`. Only in the default mode (dead cleanup; no `--opt`,
 `--settings` or `--pipeline-t`). The effects of a compilation are deferred (`Act`) so that the one
 not kept leaves no trace.
+
+`lean-backend --serve` (`cargo fv`, #1290): a worker that runs many compilations in one process,
+saving the process start (the module initialisers, about 19 ms of CPU per run). It first writes
+the line `\x1eFV-SERVE-READY` on stdout. Each request on
+stdin is a header line `FV-SERVE <nonce> <nenv> <nargs>`, then `nenv` lines `K=V` (overrides of
+the environment variables this file reads: `FV_RA_OUT`, `FV_RA_DIAG`, `FV_PIPELINE_T`) and
+`nargs` lines, the arguments of one `lean-backend` run. The worker runs `mainWith` on them, the
+code of a fresh process (no state outlives a request: the compilation's mutable state is created
+per run, and the environment is read through `Opts.getEnv`), writes the run's output to its own
+stdout and stderr as the process would (an uncaught exception as the runtime prints it, exit
+status 1), and ends the request with the line `\x1eFV-SERVE-END <nonce>` on stdout and
+`\x1eFV-SERVE-END <nonce> <exit status>` on stderr. End of input ends the worker (exit 0).
 -/
 
 open Backend
@@ -227,6 +239,19 @@ structure Opts where
   option. Only in the default mode (dead cleanup; no `--opt`, `--settings` or
   `--pipeline-t`). -/
   midvalOpt : Option String := none
+  /-- The overrides of the environment variables read through `Opts.getEnv` (`--serve`: the
+  request's `K=V` lines); empty in a fresh process. -/
+  env : List (String × String) := []
+
+/-- The environment variables a `--serve` request may override: those `Opts.getEnv` reads. -/
+def servedEnv : List String := ["FV_RA_OUT", "FV_RA_DIAG", "FV_PIPELINE_T"]
+
+/-- The value of the environment variable `k` for this run: the request's override (`--serve`),
+else the process environment. -/
+def Opts.getEnv (o : Opts) (k : String) : IO (Option String) :=
+  match List.lookup k o.env with
+  | some v => pure (some v)
+  | none => IO.getEnv k
 
 /-- A deferred effect of a compilation (`runCore`): `run` replays the effects of the compilation
 it keeps, in order, and drops those of a compilation of `g` it does not keep (`--midval-opt`). -/
@@ -334,7 +359,7 @@ theorems name). The `regalloc2` case is `allocateRegalloc2` with the allocation 
 (`allocResult vcp (readyAnswer vcp ra)`) kept; `lean-regalloc` is given `(shapeOf vcp).code`
 (`CraneliftInput.shape`: regalloc2's input as Cranelift builds it, #551), its answer read back
 and rebuilt against `vcp`. -/
-def allocRecording (a : Allocator) (vcs : Array VCode)
+def allocRecording (getEnv : String → IO (Option String)) (a : Allocator) (vcs : Array VCode)
     (shapeOf : VCode → CraneliftInput.Shape := fun vcp => .same vcp "") :
     IO (Array (Except String AFunc) × Array AllocRecord) := do
   match a with
@@ -358,7 +383,7 @@ def allocRecording (a : Allocator) (vcs : Array VCode)
     let mut out : Array (Except String AFunc) := #[]
     let mut recs : Array AllocRecord := #[]
     let mut ans : Array String := #[]
-    let diagOn := (← IO.getEnv "FV_RA_DIAG").isSome
+    let diagOn := (← getEnv "FV_RA_DIAG").isSome
     let mut diag : Array String := #[]
     let mut j := 0
     for p in prepared do
@@ -383,10 +408,10 @@ def allocRecording (a : Allocator) (vcs : Array VCode)
         j := j + 1
     -- `cargo fv --keep-temps`: regalloc2's answers, for `cargo fv link-proof` and `lean-link`
     -- (which rebuild the allocations from them, as for the Lean allocator's)
-    if let some p ← IO.getEnv "FV_RA_OUT" then
+    if let some p ← getEnv "FV_RA_OUT" then
       IO.FS.writeFile p ("{\"functions\":[" ++ ",".intercalate ans.toList ++ "]}\n")
     -- debugging aid (#551): per function, the code regalloc2 was given and the path taken
-    if let some p ← IO.getEnv "FV_RA_DIAG" then
+    if let some p ← getEnv "FV_RA_DIAG" then
       let h ← IO.FS.Handle.mk p .append
       for l in diag do h.putStrLn l
     pure (out, recs)
@@ -395,12 +420,12 @@ def allocRecording (a : Allocator) (vcs : Array VCode)
 `allocateLeanAnswers`, writing the answers to `$FV_RA_OUT` when set) records its allocation as
 the `regalloc2` case does (`allocResult vcp (readyAnswer vcp ra)` with `ra = leanAlloc vcp`);
 other names run `allocRecording a`. -/
-def allocRecordingNamed (n : String) (a : Allocator) (vcs : Array VCode)
-    (shapeOf : VCode → CraneliftInput.Shape := fun vcp => .same vcp "") :
+def allocRecordingNamed (getEnv : String → IO (Option String)) (n : String) (a : Allocator)
+    (vcs : Array VCode) (shapeOf : VCode → CraneliftInput.Shape := fun vcp => .same vcp "") :
     IO (Array (Except String AFunc) × Array AllocRecord) := do
-  if n != "lean" then return ← allocRecording a vcs shapeOf
+  if n != "lean" then return ← allocRecording getEnv a vcs shapeOf
   let (afs, ans) := allocateLeanAnswers vcs
-  if let some p ← IO.getEnv "FV_RA_OUT" then
+  if let some p ← getEnv "FV_RA_OUT" then
     IO.FS.writeFile p ("{\"functions\":[" ++ ",".intercalate ans.toList ++ "]}\n")
   let recs := (vcs.zip afs).map fun (vc, af) => match prepareChecked vc, af with
     | .ok vcp, .ok af =>
@@ -479,7 +504,7 @@ def runCore (input output : String) (o : Opts) (src : String)
   let wfile (p : System.FilePath) (c : String) : IO Unit := acts.modify (·.push (.file p c))
   let fin (rc : UInt32) : UInt32 × Option String :=
     (rc, mid.map fun _ => s!"lean-backend exits with {rc} on the optimised function")
-  let pipelineT := o.pipelineT || (← IO.getEnv "FV_PIPELINE_T") == some "1"
+  let pipelineT := o.pipelineT || (← o.getEnv "FV_PIPELINE_T") == some "1"
   let o := if pipelineT then { o with deadCleanup := false } else o
   if o.settingsReceipt.isSome != o.settings.isSome then
     say "lean-backend: --settings and --settings-receipt must be supplied together"
@@ -662,7 +687,7 @@ def runCore (input output : String) (o : Opts) (src : String)
     let byName (n : String) : Option Clif.Function :=
       (pf.funcs.find? (·.name == n)).bind (·.func.toOption)
     let shapeOf := fun (vcp : VCode) => CraneliftInput.shape (byName vcp.name) o.deadCleanup vcp
-    let (afs, recs) ← allocRecordingNamed ra alloc vcs shapeOf
+    let (afs, recs) ← allocRecordingNamed o.getEnv ra alloc vcs shapeOf
     records.set ((vcs.map (·.name)).zip recs)
     pure afs
   -- the proved settings mode: `preserve_frame_pointers` as compiler input (`Backend.frameless`),
@@ -1323,7 +1348,7 @@ def run (input output : String) (o : Opts) : IO UInt32 := do
     replay acts
     note n s!"{s}; compiled from the .unopt.clif as without --midval-opt"
     return rc
-  let pipelineT := o.pipelineT || (← IO.getEnv "FV_PIPELINE_T") == some "1"
+  let pipelineT := o.pipelineT || (← o.getEnv "FV_PIPELINE_T") == some "1"
   if o.opt.isSome || o.settings.isSome || pipelineT || !o.deadCleanup then
     return ← plain none "not attempted (only in the default mode: dead cleanup, no --opt, --settings or --pipeline-t)"
   match midvalDecide src (← IO.FS.readFile optPath) with
@@ -1341,7 +1366,9 @@ def run (input output : String) (o : Opts) : IO UInt32 := do
     | _, some why => plain (some n) s!"validated, not composed ({why})"
     | rc, none => plain (some n) s!"validated, not composed (lean-backend exits with {rc} on the optimised function)"
 
-def main (args : List String) : IO UInt32 := do
+/-- One `lean-backend` run on the arguments `args`, with the environment overrides `env`
+(`Opts.env`): `main` of a fresh process, and each request of `--serve`. -/
+def mainWith (env : List (String × String)) (args : List String) : IO UInt32 := do
   let rec opts (o : Opts) : List String → Option Opts
     | [] => some o
     | "--traps" :: t :: rest => opts { o with traps := some t } rest
@@ -1362,7 +1389,61 @@ def main (args : List String) : IO UInt32 := do
     | .error e => do IO.eprintln s!"lean-backend: {e}"; return 2
   match args with
   | i :: out :: rest =>
-    match opts { opt := optCfg } rest with
+    match opts { opt := optCfg, env } rest with
     | some o => run i out o
     | none => do IO.eprintln usage; return 2
   | _ => do IO.eprintln usage; return 2
+
+/-- The marker that ends the output of the `--serve` request `nonce` (`\x1e`: no line of the
+backend's output starts with it, and the nonce is the request's own). -/
+def serveEnd (nonce : String) : String := s!"\x1eFV-SERVE-END {nonce}"
+
+/-- `lean-backend --serve`: run the requests on stdin one after the other (the protocol in the
+module docstring); end of input ends it with exit status 0. A malformed request is an error
+(exit status 1, the worker's own: `cargo fv` reports it as the run's failure). -/
+partial def serve : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let stdout ← IO.getStdout
+  let stderr ← IO.getStderr
+  let line : IO String := do
+    let l ← stdin.getLine
+    if l.isEmpty then throw (IO.userError "lean-backend --serve: end of input inside a request")
+    pure (l.dropEndWhile '\n').copy
+  let rec loop : IO UInt32 := do
+    let hdr ← stdin.getLine
+    if hdr.isEmpty then return 0
+    let (nonce, nenv, nargs) ← match (hdr.dropEndWhile '\n').copy.splitOn " " with
+      | ["FV-SERVE", n, e, a] =>
+        match e.toNat?, a.toNat? with
+        | some e, some a => pure (n, e, a)
+        | _, _ => throw (IO.userError s!"lean-backend --serve: bad request header {hdr.quote}")
+      | _ => throw (IO.userError s!"lean-backend --serve: bad request header {hdr.quote}")
+    let mut env : List (String × String) := []
+    for _ in [0:nenv] do
+      let l ← line
+      match l.splitOn "=" with
+      | k :: v :: rest =>
+        unless servedEnv.contains k do
+          throw (IO.userError s!"lean-backend --serve: {k} is not a variable a request may set")
+        env := env ++ [(k, "=".intercalate (v :: rest))]
+      | _ => throw (IO.userError s!"lean-backend --serve: bad environment line {l.quote}")
+    let mut args : Array String := #[]
+    for _ in [0:nargs] do
+      args := args.push (← line)
+    -- as the runtime ends a process whose `main` throws (`lean_io_result_show_error`)
+    let rc ← try mainWith env args.toList catch e => do
+      stderr.putStrLn s!"uncaught exception: {e}"
+      pure 1
+    stdout.flush
+    stdout.putStrLn (serveEnd nonce)
+    stdout.flush
+    stderr.flush
+    stderr.putStrLn s!"{serveEnd nonce} {rc}"
+    stderr.flush
+    loop
+  stdout.putStrLn "\x1eFV-SERVE-READY"
+  stdout.flush
+  loop
+
+def main (args : List String) : IO UInt32 :=
+  if args == ["--serve"] then serve else mainWith [] args

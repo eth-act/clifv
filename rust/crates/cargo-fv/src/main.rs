@@ -88,6 +88,9 @@ off: none). A function over it fails the build with its name (never a fallback: 
 must not depend on the machine's load); skip it with [package.metadata.fv] skip = [\"…\"] or
 FV_SKIP, or report it.
 
+FV_BACKEND_SERVE=0: one lean-backend process per function instead of the default long-lived
+`lean-backend --serve` workers (FV_JOBS of them; the same runs without the process start).
+
 `cargo fv link-proof` (after a build with --keep-temps): the input of the crate-level linking
 theorem for one executable's Lean-compiled functions, checked by `lake exe link-check`
 (docs/contracts/e2e.md, \"Crate-level instance\"; `cargo fv link-proof --help`).";
@@ -457,6 +460,7 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
         fn_time_limit: cargo_fv::config::parse_fn_time_limit(std::env::var("FV_FN_TIME_LIMIT").ok().as_deref())
             .unwrap_or_else(|e| die(&e)),
         midval,
+        backend_serve: std::env::var("FV_BACKEND_SERVE").map_or(true, |v| v.trim() != "0"),
     };
     let wrapper = std::env::current_exe()
         .ok()
