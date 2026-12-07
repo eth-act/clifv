@@ -8,8 +8,11 @@
 # usage: .github/scripts/full-gate-shard.sh PLAN.json WAVE SHARD OUT
 # Expects the Lake cache variables (LAKE_ARTIFACT_CACHE, LAKE_RESTORE_ARTIFACTS, LAKE_CACHE_DIR)
 # and FV_MEMCAP_OFF=1 (no cgroup scopes on runners; swap stays usable); the imports from earlier
-# waves and the baseline build must already be unstaged into LAKE_CACHE_DIR.
-set -euo pipefail
+# waves and the baseline build must already be unstaged into LAKE_CACHE_DIR. FV_UNSTAGED_LIST
+# (fv-lean's `unstaged-list`: what was unstaged) lets the stage hold only the outputs built here,
+# each archive packed alone; without it, or when a trace does not resolve, the stage holds the
+# whole closure, whose restored archives `lake build -o` packs again (2.5-8.6 min per shard in
+# run 47800061499).
 plan=$1 wave=$2 shard=$3 out=$4
 mkdir -p "$out"
 python3 - "$plan" "$wave" "$shard" > "$out/modules.txt" <<'EOF'
@@ -31,11 +34,32 @@ python3 scripts/lake-serial-build.py --only "$out/modules.txt" --out "$out/sched
   --mem-model "${FV_CI_MEM_MODEL:-rss}" \
   --retry-failed --drift-time-scale 0 \
   "${mods[@]}" || rc=$?
-# with failed modules, `lake build --no-build` exits non-zero but still lists the outputs of every
+# with failed modules, `lake build --no-build` exits non-zero but still restores and checks every
 # module that is up to date
-if ! lake build --no-build "${mods[@]}" -o "$out/outputs.jsonl" > "$out/no-build.log" 2>&1; then
+if ! lake build --no-build "${mods[@]}" > "$out/no-build.log" 2>&1; then
   (( rc )) || { tail -n 40 "$out/no-build.log"; exit 1; }
 fi
+list=${FV_UNSTAGED_LIST:-}
+staged_new=0
+if [[ -s $list ]]; then
+  # the modules built here (what the trace files show and nothing unstaged holds), each packed
+  # alone; later jobs restore everything else from the baseline and the stages this job had
+  mapfile -t built < <(python3 scripts/lake-trace-outputs.py --unpacked .lake/build "$list")
+  facets=()
+  for m in "${built[@]}"; do facets+=("+$m:ltar"); done
+  if (( ${#facets[@]} == 0 )) || lake build "${facets[@]}" > "$out/pack.log" 2>&1; then
+    if python3 scripts/lake-trace-outputs.py --new .lake/build "$list" > "$out/outputs.jsonl"; then
+      staged_new=1
+    fi
+  else
+    tail -n 20 "$out/pack.log"
+  fi
+fi
+if (( ! staged_new )); then
+  echo "staging the closure (lake build -o)"
+  lake build --no-build "${mods[@]}" -o "$out/outputs.jsonl" >> "$out/no-build.log" 2>&1 || true
+fi
 lake cache stage "$out/outputs.jsonl" "$out/stage"
+echo "staged $(( $(wc -l < "$out/outputs.jsonl") - 1 )) outputs ($( (( staged_new )) && echo 'built here' || echo 'closure'))"
 du -sh "$out/stage"
 exit "$rc"
