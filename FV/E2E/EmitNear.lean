@@ -28,10 +28,11 @@ condition `spillSizeOkB` gives that bound to a prepared VCode with a pool load
 The proof is a segmentation of the line list (`Good`): single lines with no near label, and
 self-contained near blocks (`NearBlk`: at most 8 lines, no `b`, none relaxable, every near
 label defined inside). `MInst.lines` produces such lists (`lines_ok`); `fallthrough` (`ftList`)
-keeps them (`good_ft`: it only drops `b` lines — which target blocks, `Line.bOk` — and rewrites
-a conditional branch followed by `b e; l:` to a relaxable branch to the block `e`); relaxation
-keeps them (`good_relax`); and in a `Good` list a near line's label is at most 8 lines, so
-32 bytes, away (`good_nearOk`, with `labelOffsets_go_label`).
+keeps them (`good_ft`: it only drops `b` lines to blocks — `Line.bOk` admits those and the fixed
+`b .skip` inside `vecCSel`'s lines, which `machBuf` never registers (`Line.ubr?`) and so keeps —
+and rewrites a conditional branch followed by `b e; l:` to a relaxable branch to the block `e`);
+relaxation keeps them (`good_relax`); and in a `Good` list a near line's label is at most 8
+lines, so 32 bytes, away (`good_nearOk`, with `labelOffsets_go_label`).
 -/
 
 namespace Backend
@@ -55,7 +56,7 @@ def Line.isBLine : Line → Bool
   | _ => false
 
 /-- A line's branch shape: a `b` targets a block, or is the fixed `b .+8` (`.skip`) inside one
-instruction's lines (`vecCSel`'s diamond; `MachBuffer` never registers it, `Line.ubr?`); a
+instruction's lines (`vecCSel`'s diamond; Lean's `machBuf` never registers it, `Line.ubr?`); a
 conditional branch carries no trap code and no `al`/`nv` condition (so retargeting it to a block
 makes it relaxable). -/
 def Line.bOk : Line → Bool
