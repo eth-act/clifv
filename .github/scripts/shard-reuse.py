@@ -252,8 +252,8 @@ def fetch(art, name, ids, work, peer, awaited, unstaged, stats):
                 f = json.loads(out[h])[1]
                 os.link(d / f, sel / "s" / f)
             (sel / "s/outputs.jsonl").write_text("\n".join(keep) + "\n")
-            subprocess.run([sys.executable, str(ROOT / "scripts/lake-unstage.py"), "--list", unstaged,
-                            str(sel)], cwd=ROOT, check=True, capture_output=True)
+            subprocess.run([sys.executable, str(ROOT / "scripts/lake-unstage.py"), "--root", str(ROOT),
+                            "--list", unstaged, str(sel)], cwd=ROOT, check=True, capture_output=True)
             shutil.rmtree(sel)
     finally:
         # also after a failure: the scheduler then finds the module out of date and builds it
