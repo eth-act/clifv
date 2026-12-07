@@ -46,14 +46,17 @@ theorem returnPinsB_sound {g : Clif.Function} (checked : L.returnPinsB g = true)
     simp only [returnPinSiteB,dest,List.all_eq_true] at selected
     have selected := selected h member
     have reachable := indToB_of target.1
-    have got : (match gotOf (L.A g).vcp t with | some n => h.name != n | none => false) = false := by
+    -- The matcher of `returnPinSiteB` lives in `CompiledProgramReturnPinsDefs`: split on
+    -- `gotOf` rather than restating the `match` (a restated one is a different matcher).
+    simp only [reachable,Bool.not_true,Bool.false_or,arity,ne_eq,not_true_eq_false,
+      decide_false,Bool.or_false] at selected
+    have selected : ReturnPinCheck.check (info.defs.take h.sig.returns.length) h (L.A h).vc =
+        true := by
       cases found : gotOf (L.A g).vcp t with
-      | none => rfl
+      | none => simpa [found] using selected
       | some name =>
         have same := target.2 name (gotOf_sound found)
-        simp [same]
-    simp only [reachable,Bool.not_true,Bool.false_or,got,arity,ne_eq,not_true_eq_false,
-      decide_false,Bool.or_false] at selected
+        simpa [found, same] using selected
     rw [defs,callDefs_take] at selected
     have matched := CallReturnPins.take_defs.mp (returnPinCheck_sound selected)
     simpa only [returnPinCheck_pins,checkedResultPins,checkedReturnPins] using matched
