@@ -775,7 +775,7 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stdout)
             self.assertIn(f"binary check: {e} of {e} executable(s) verified", r.stdout)
             self.assertIn(f"{verified} of {verified + 9} functions compiled", r.stdout)
-            self.assertIn("SAME: 16 test outcomes", r.stdout)
+            self.assertIn("SAME: 8 test outcomes", r.stdout)  # the second shard has no tests
             # one shard alone: short of the pins
             r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args[:3])
             self.assertEqual(r.returncode, 1)
