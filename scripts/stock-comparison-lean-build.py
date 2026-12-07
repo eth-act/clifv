@@ -165,9 +165,9 @@ def usable(repo, run, api):
         return f"no unexpired {ARTIFACT}"
     if MISSING in names:
         return "a partial build"
-    # The assemble job uploads `lake-full` before the list of missing modules and fails after
-    # both: without the list (the job is still running, or it lost its runner between the two
-    # uploads) a partial build looks complete. Only the job's success says it is.
+    # Job publish uploads `lake-full` after the assemble job, also after a failed one (a partial
+    # build; assemble uploads its list of missing modules unless it lost its runner first). Only
+    # the assemble job's success says the build is complete.
     assembled = assemble_result(repo, run["id"], api)
     if assembled != "success":
         return f"its assemble job is {assembled or 'not finished'}"

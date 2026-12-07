@@ -31,13 +31,15 @@ lengths differ least are kept. Each is simulated with the recorded per-module pe
 (the --profile TSVs, later ones overriding earlier ones; a module without a record costs its row
 in scripts/lake-module-peaks.tsv, else the median recorded seconds of its library) and the
 scheduler limits CI uses (lake-serial-build.py --budget/--heavy/--max-jobs/--mem-model), and the
-fastest is written. A plan of at most --single-shard-max serial runner seconds is one shard in the
-first wave.
+fastest is written. A plan of at most --single-shard-max serial runner seconds is one shard in
+one wave.
 
 Output (--out): JSON {"base", "all", "planned", "estimate_s", "waves": [[{"modules": [...],
-"estimate_s"}, ...], ...]} with exactly --waves entries (later ones may be empty). With
---github-output, also appends `waveN=[0,1,...]` (shard indices for a job matrix), `planned=N` and
-`estimate=H.Hh` to $GITHUB_OUTPUT.
+"estimate_s"}, ...], ...]} with exactly --waves entries (later ones may be empty; with
+--align-last, earlier ones: the last planned wave is always wave --waves, so a job that needs the
+waves before it starts while the last planned wave builds). With --github-output, also appends
+`waveN=[0,1,...]` (shard indices for a job matrix), `planned=N` and `estimate=H.Hh` to
+$GITHUB_OUTPUT.
 """
 import argparse, bisect, collections, heapq, importlib.util, itertools, json, math, os, pathlib, statistics, subprocess, sys, tomllib
 
@@ -178,6 +180,8 @@ def main():
                          "their importers even if their sources did not change")
     ap.add_argument("--shards", type=int, default=16, help="max shards per wave")
     ap.add_argument("--waves", type=int, default=3, help="number of wave jobs in the workflow")
+    ap.add_argument("--align-last", action="store_true",
+                    help="leave the first waves empty, not the last: the last planned wave is wave --waves")
     ap.add_argument("--wave-overhead", type=float, default=150,
                     help="seconds a wave costs besides building (runner start, restore, upload)")
     ap.add_argument("--max-cut-candidates", type=int, default=300,
@@ -440,12 +444,13 @@ def main():
             if len(waves) <= a.waves and (best is None or total < best[0]):
                 best = (total, waves, cuts)
     total, waves, cuts = best if best else (0.0, [], [])
+    pad = [[] for _ in range(a.waves - len(waves))]
+    planned_waves = [[{"modules": sorted(ms), "estimate_s": round(t)} for ms, t in w] for w in waves]
     plan = {
         "base": a.base, "all": changed is None, "planned": len(planned),
         "estimate_s": round(total), "critical_path_s": round(cp),
         "serial_s": round(sum(secs.values())),
-        "waves": [[{"modules": sorted(ms), "estimate_s": round(t)} for ms, t in w] for w in waves]
-                 + [[] for _ in range(a.waves - len(waves))],
+        "waves": pad + planned_waves if a.align_last else planned_waves + pad,
     }
     pathlib.Path(a.out).write_text(json.dumps(plan, indent=1) + "\n")
     print(f"{len(planned)} of {len(want)} modules planned "

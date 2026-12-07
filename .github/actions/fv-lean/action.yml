@@ -15,6 +15,9 @@ inputs:
   stages:
     description: Artifact name pattern of this run's staged Lake outputs to unstage ('' = none)
     default: ''
+  unstaged-list:
+    description: File to append the names of the unstaged artifact files to ('' = none; job assemble)
+    default: ''
 runs:
   using: composite
   steps:
@@ -110,10 +113,11 @@ runs:
       shell: bash
       env:
         STAGES: ${{ runner.temp }}/lake-stages
+        LIST: ${{ inputs.unstaged-list }}
       run: |
         mkdir -p "$LAKE_CACHE_DIR" "$STAGES"
         # where shards staged differing copies of a module (Lean's output is not always
         # reproducible), keep the copy the most downstream work was built against
-        python3 scripts/lake-unstage.py "$STAGES"
+        python3 scripts/lake-unstage.py ${LIST:+--list "$LIST"} "$STAGES"
         echo "cache $(du -sh "$LAKE_CACHE_DIR" | cut -f1)"
         rm -rf "$STAGES"
