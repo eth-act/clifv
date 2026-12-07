@@ -1,4 +1,4 @@
-import FV.Link.Ld.Spec
+import FV.Link.Ld.SpecDefs
 
 /-! # `dataPlanB` in linear time (#1109)
 

@@ -1,3 +1,4 @@
+import FV.Link.Ld.SpecTotalDefs
 import FV.Link.Ld.LinkTotal
 import FV.Link.Ld.Spec
 
@@ -83,13 +84,6 @@ theorem symHint_complete {syms : Array OutSym} {k : Nat} {s : OutSym} (hs : syms
   have hk : k < syms.size := (Array.getElem?_eq_some_iff.1 hs).1
   exact (hint_foldl syms _ {} (fun _ _ h => by simp at h)).2.2 k (List.mem_range.2 hk) s hs
 
-/-- A link-map entry is one of the plan's symbols, found with the hint `idx` (`symHint`, built
-once per plan). -/
-def inSymsWith (idx : Std.HashMap (String × Nat) Nat) (pl : Plan) (p : String × Nat) : Bool :=
-  match idx[(symName p.1, p.2)]?.bind (pl.syms[·]?) with
-  | some s => s.name == symName p.1 && s.value == p.2
-  | none => false
-
 /-- **A link-map entry is one of the plan's symbols** (`symsPlanB`'s check of one entry). -/
 def inSymsB (pl : Plan) (p : String × Nat) : Bool := inSymsWith (symHint pl.syms) pl p
 
@@ -105,10 +99,6 @@ theorem inSymsB_of_hint {pl : Plan} {p : String × Nat} (h : (symName p.1, p.2) 
   simp only [hk, Option.bind_some, hs]
   simp only [Prod.mk.injEq] at he
   simp [he.1, he.2]
-
-/-- The value of the first symbol of each name. -/
-def firstVals (syms : Array OutSym) : Std.HashMap String Nat :=
-  syms.foldl (fun m s => m.insertIfNew s.name s.value) {}
 
 theorem firstVals_go : ∀ (l : List OutSym) (m : Std.HashMap String Nat) (P : OutSym → Prop),
     (∀ n v, m[n]? = some v → ∃ s : OutSym, P s ∧ s.name = n ∧ s.value = v) →
@@ -147,30 +137,6 @@ theorem firstVals_sound {syms : Array OutSym} {n : String} {v : Nat} (h : (first
 
 /-! ## The link spec at the plan's symbols -/
 
-/-- `pinAddr` with the tables `h` (`symHint`) and `fv` (`firstVals`). -/
-def pinAddrWith (h : Std.HashMap (String × Nat) Nat) (fv : Std.HashMap String Nat) (n : String) (a : Nat) :
-    Option Nat :=
-  if h.contains (symName n, a) then some a else fv[symName n]?
-
-/-- **An address from the plan's symbols** for the link-map name `n` with hint `a`: `a` when the
-plan has a symbol `symName n` of value `a`, else the first symbol named `symName n`'s value. -/
-def pinAddr (syms : Array OutSym) (n : String) (a : Nat) : Option Nat :=
-  pinAddrWith (symHint syms) (firstVals syms) n a
-
-/-- The outside part's addresses from the plan's symbols (a name without one is left out; the
-tables built once). -/
-def pinOutside (syms : Array OutSym) (l : List (String × Nat)) : List (String × Nat) :=
-  let h := symHint syms
-  let fv := firstVals syms
-  l.filterMap fun p => (pinAddrWith h fv p.1 p.2).map (p.1, ·)
-
-/-- **The link spec at `lean-ld`'s plan's symbols** `syms`: the region's base the first
-function's address there (`S.R` as the hint; `S.R` without one), the outside part's addresses
-from them. -/
-def _root_.Link.LinkSpec.atSyms (S : LinkSpec) (syms : Array OutSym) : LinkSpec :=
-  { S with R := ((S.funcs.head?.map (·.func.name)).bind fun n => pinAddr syms n S.R).getD S.R,
-           outside := pinOutside syms S.outside }
-
 theorem pinAddr_inSyms {pl : Plan} {n : String} {a v : Nat} (h : pinAddr pl.syms n a = some v) :
     inSymsB pl (n, v) = true := by
   unfold pinAddr pinAddrWith at h
@@ -195,20 +161,6 @@ theorem outside_inSyms {pl : Plan} (l : List (String × Nat)) : ∀ p ∈ pinOut
   exact pinAddr_inSyms (a := q.2) hv
 
 /-! ## The spec's conditions on the placement -/
-
-/-- **The link spec's conditions on `lean-ld`'s placement** (the plan of `layPre`'s entry,
-pieces and symbols, as `layout` builds it): the region in the `R E` segment's file bytes, the
-program part's link-map entries among the plan's symbols, the TLS offsets, the CLIF data objects
-in the placed input sections. -/
-def specPreB (P : LinkSpec) (o : Opts) (st : St) (g : GcOut) : Bool :=
-  let L := layPre o st g
-  match L.entry o st g, L.pieces o st g with
-  | .ok e, .ok ps =>
-    let pl := L.plan o e ps (L.syms o st g).1
-    let idx := symHint pl.syms
-    pl.regionInB P.R P.size && P.progAddrs.all (inSymsWith idx pl) && tlsBoundB P pl &&
-      dataPlanB P.input0 P.data pl (offsetOf pl.phdrs P.R) P.size
-  | _, _ => false
 
 /-- **`Plan.specOkB` of `layout`'s plan** from `specPreB`, when the outside part's entries are
 the plan's symbols (`outside_inSyms`). -/
