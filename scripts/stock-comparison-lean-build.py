@@ -87,7 +87,7 @@ class Tree:
         self.plan = load("ci_build_plan", "ci-build-plan.py")
         lsb = self.plan.lsb
         self.libs, self.mods, self.imports = lsb.load_modules(self.root)
-        self.secs = {m: s for m, (_, s) in lsb.load_profile([self.root / "scripts/lake-module-peaks.tsv"]).items()}
+        self.secs = {m: r[1] for m, r in lsb.load_profile([self.root / "scripts/lake-module-peaks.tsv"]).items()}
         missing = [r for r in exe_roots(self.root) if r not in self.mods]
         if missing:
             raise ValueError(f"no source for the executable root module(s) {' '.join(missing)}")
