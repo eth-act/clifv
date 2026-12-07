@@ -1,5 +1,5 @@
 import FV.E2E.SemanticPipelineCheckWith
-import FV.E2E.SemanticPipelineCheckT
+import FV.E2E.SemanticPipelineCheckTDefs
 
 /-! # The integer and typed Stock per-function checks from one evaluation (#1062)
 

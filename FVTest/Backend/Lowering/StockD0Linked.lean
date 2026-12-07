@@ -4,6 +4,7 @@ import FV.Link.Placed
 import FV.Link.Ld.Spec
 import FV.E2E.SrcScopeDefs
 import FVTest.E2E.LinkProof
+import FV.E2E.DeadCleanupBinCheck
 
 /-! A mixed linked program in the actual first production domain: a Stock
 one-block identity and a legacy caller. The ordinary Rust identity regression

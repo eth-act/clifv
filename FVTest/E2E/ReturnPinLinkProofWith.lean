@@ -1,6 +1,4 @@
 import FVTest.E2E.LinkProof
-import FV.E2E.ReturnPinChecksWith
-import FV.E2E.ReturnPinGeneratedStack
 
 /-! Proof emitter for ABI-aware callback outputs. The previous emitter
 remains available. Ordinary and both stack variants keep the original run statements. -/

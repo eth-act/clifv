@@ -1,4 +1,3 @@
-import FV.E2E.LinkIdxT
 import FV.E2E.ReturnPinCheckIdx
 
 /-! # The GOT symbols of a function's call sites, indexed once per function (#1090)
