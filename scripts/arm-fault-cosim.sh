@@ -12,5 +12,10 @@ if [[ -z "${ARM_COSIM_LLD:-}" ]]; then
 fi
 : "${ARM_COSIM_QEMU:=qemu-aarch64-static}"
 export ARM_COSIM_CLANG ARM_COSIM_LLD ARM_COSIM_QEMU
-lake build arm-fault-cosim
+# FV_PREBUILT_BIN=1 (CI full gate): the executable comes prebuilt in .lake/build/bin
+if [[ ${FV_PREBUILT_BIN:-} == 1 ]]; then
+  [[ -x .lake/build/bin/arm-fault-cosim ]] || { echo "missing prebuilt arm-fault-cosim" >&2; exit 2; }
+else
+  lake build arm-fault-cosim
+fi
 exec .lake/build/bin/arm-fault-cosim "$@"

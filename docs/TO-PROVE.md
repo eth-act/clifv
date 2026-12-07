@@ -1083,8 +1083,13 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
   about it (a stronger check cannot be total on the weaker scope). L1g (#228) did so once: `Link.compileExe`
   checks `InScopeIn`, and `Link.compileExe_total{,_input,_reach}` take `InScopeIn` in place of
   `InScopeP` (names kept; acceptance sets equal on the corpus and the crates, §1.1).
-- **The full gate list:** `lake build FV FVTest` and every `lean_exe` of `lakefile.toml` (modules through
-  `scripts/lake-serial-build.py`); `lake build` in `crate-proofs/`;
+- **The full gate list:** the gate Lean targets and every `lean_exe` of `lakefile.toml` (modules through
+  `scripts/lake-serial-build.py`). Per push the gate builds the gate roots of `scripts/gate-roots.py`
+  (FVTest, Corpus, every `lean_exe` root and every module the scripts, crate-proofs, float-spec and
+  the elaboration-time readers import) and their imports (`.github/scripts/lean-targets.sh gate`); the
+  nightly and weekly runs build every module (`lake build FV FVTest Corpus`; locally `GATE_ALL=1`). A
+  module outside the gate roots' import closure is evidence: a failure in it turns the nightly
+  report on #261 RED. `lake build` in `crate-proofs/`;
   `scripts/axiom-audit.py`: `#print axioms` of the E2E theorems, the files in `scripts/audit/` (all of
   them: docs/research/axiom-audit.md; a theorem that joins the E2E list gets a line there; a non-vacuity
   witness that uses `native_decide` is marked `-- witness: native_decide` on its own `#print axioms`
@@ -1095,7 +1100,9 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
   `scripts/lean-backend-encode-check.sh` (0 differ); `lean-e2e-check` (≥ 1149 accepted, 0 rejected);
   `scripts/arm-fault-cosim.sh` (memory-fault co-simulation against qemu: faulting vectors, 0 failures);
   `scripts/float-spec.sh` (FV/Float against FloatLib, the same definitions under both toolchains);
-  `examples/compare.sh … --lean-link --verified` on `examples/fv-demo`, the survey and `examples/deps`,
+  `examples/compare.sh … --lean-link --verified` on `examples/fv-demo`, the survey and `examples/deps`
+  (in CI one job per cargo test target of `examples/deps`, `--cargo-target-args`, merged into one
+  verdict by `gate-line-check.py cargo-fv deps --merge`),
   and plain `examples/compare.sh` on `examples/bigframe-unwind`; `scripts/regen-crate-proofs.sh` with no
   difference from the committed `crate-proofs/` (the freshness check, #994: the generated crate proofs are
   the ones this tree generates; the script's output does not depend on the checkout or on `$HOME`, #984).
@@ -1159,8 +1166,9 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     binaries) and is red at the build; on exit, including SIGTERM, a run stops the memcap scopes it
     started, and those scopes never hold the heavy lock (`flock -o`).
   - *Full gate in CI (`.github/workflows/full-gate.yml`; post-merge only, never a required check):*
-    every push to `main` (one run at a time, the newest pending push waits), weekly from scratch, and
-    on demand (`workflow_dispatch`, input `fresh`). `scripts/ci-build-plan.py` plans the modules whose
+    every push to `main` (one run at a time, the newest pending push waits; the gate targets only),
+    nightly on a baseline and weekly from scratch (every module), and on demand
+    (`workflow_dispatch`, inputs `fresh` and `all-modules`). `scripts/ci-build-plan.py` plans the modules whose
     sources differ from the newest `lake-full` build (artifact of an earlier run on `main` or on the
     same branch) and their importers. A branch stacked on another PR's head names that PR's run
     instead (input `base-run`, a run id), so the modules that run built are not built again; the
@@ -1176,7 +1184,7 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     `READERS` in that script is the list; `scripts/test_elab_inputs.py` (Quick checks) fails when a
     module that may read a file while it elaborates has no row (a heuristic over the source text:
     the weekly from-scratch run stays the check for an input nobody listed). The plan is
-    split into up to 3 waves of parallel shards (`.github/workflows/full-gate-shard.yml`,
+    split into up to 4 waves of parallel shards (`.github/workflows/full-gate-shard.yml`,
     `.github/scripts/full-gate-shard.sh`: `lake-serial-build.py --only … --retry-failed`, outputs passed
     on as `lake cache stage` directories, 25–65 MB per shard). Lean's output is not always
     reproducible, so shards that each built a shared import can stage differing copies:
@@ -1184,8 +1192,11 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     `--only` schedules whatever later jobs find out of date. A shard stages the modules that built
     even when others failed, and later waves run anyway. When a shard failed, or the assembled
     build does, the assemble job publishes a partial `lake-full` (every module that is up to date)
-    with the list of the rest (`lake-full-missing`), then fails, so the gates skip; the next run
-    plans the missing modules and their importers again (`ci-build-plan.py --missing`). A push
+    with the list of the rest (`lake-full-missing`), then fails, so the report is RED (the gate jobs
+    that start from the waves skip when a wave failed); the next run plans the missing modules and
+    their importers again (`ci-build-plan.py --missing`). A push run's `lake-full` also carries the
+    evidence outputs that are still up to date and lists the rest (`lake-full-evidence-missing`),
+    which the next run that builds every module plans. A push
     whose run lost a shard before its build step (a lost runner, a setup failure) gets one retry
     run (`workflow_dispatch`) unless a newer push already waits. The swap file goes on the disk with
     more room and leaves 25 GB free on `/` (8 shards died of a full disk, 2026-10-31 to 11-04).
@@ -1194,16 +1205,18 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     `timeout-minutes: 35`, so a mirror outage fails the step within 35 minutes, not at the
     job limit (#726: a hung `apt-get update` and HTTP 503s turned main's record red twice on 2026-11-19).
     Contributors fill their `FV_LAKE_CACHE` from these builds with `scripts/fetch-lake-cache.sh`.
-    Then one job assembles every target
-    and executable, and the gate jobs run every line of `scripts/main-gate.sh` (#998; since
+    Then the job `exes` links the gate executables from the waves' outputs (`lake-gate-bin`), one job
+    assembles every target and executable (`lake-full`, required for GREEN), and the gate jobs run
+    every line of `scripts/main-gate.sh` (#998; since
     2026-11-11 a run on a PR's branch is the merge train's gate): `scripts/axiom-audit.py`,
     crate-proofs, `lean-e2e-check`,
     `lean-backend-filetests.sh`, `lean-backend-encode-check.sh`, `arm-fault-cosim.sh`,
     `clif-filetests.sh` against
     `scripts/clif-filetests-baseline.txt` (a PR that changes CLIF semantics updates it),
-    `opt-difftest.sh`, and the four `examples/compare.sh` lines above (cg_clif built in CI; the five
-    executables cargo fv runs, `lean-backend lean-link clif-decode link-check lean-ld`, restored from
-    the assembled build and required: until #1001 the last two were not, so every link was rust-lld's
+    `opt-difftest.sh`, and the four `examples/compare.sh` lines above (`examples/deps` as one job per
+    cargo test target and a verdict job; cg_clif built in CI; the five
+    executables cargo fv runs, `lean-backend lean-link clif-decode link-check lean-ld`, from
+    `lake-gate-bin` and required: until #1001 the last two were not, so every link was rust-lld's
     and every executable "not checked", in green jobs). The job summary prints the pinned and the
     measured counts, the known-unverified list with its issue links and cargo fv's reasons, and the
     Lean-compiled functions that are not verified; link-check's report of every unverified executable
@@ -1220,7 +1233,8 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     3.0×) slower than in `lake-module-peaks.tsv`; `StockCmpWithFlags` (23.6 GB peak) pages to swap
     and takes 57–97 min. Repository variables move the build to a larger runner:
     `FULL_GATE_RUNNER` (JSON `runs-on`), `FULL_GATE_SHARDS`, `FULL_GATE_BUDGET`, `FULL_GATE_HEAVY`,
-    `FULL_GATE_MAX_JOBS`, `FULL_GATE_RAM`, `FULL_GATE_TIME_SCALE`.
+    `FULL_GATE_MAX_JOBS`, `FULL_GATE_RAM`, `FULL_GATE_TIME_SCALE`, `FULL_GATE_MEM_MODEL` (`rss`, the
+    default, or `anon`: module caps from the recorded anonymous memory).
 - When a WP lands, mark it here (`**done** (commit)`) and update §2.
 
 ## 8. Issues and claiming

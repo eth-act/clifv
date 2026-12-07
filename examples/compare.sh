@@ -11,11 +11,19 @@
 # BASELINE=cg_clif: exit 0 iff both runs report the same outcomes and both pass or both fail
 # (cargo fv must not change cg_clif's outcomes).
 #
-#   examples/compare.sh DIR [FV_ARGS…]     e.g. examples/compare.sh examples/survey --release
+#   examples/compare.sh DIR [--cargo-target-args 'ARGS'] [FV_ARGS…]
+#     e.g. examples/compare.sh examples/survey --release
+# --cargo-target-args: cargo target selection passed to both `cargo test` and `cargo fv test`
+# (e.g. '--lib' or '--test crates'; the CI full gate runs examples/deps one test target per job).
 # `cargo fv` must be on PATH (rust/target/release, see docs/USAGE.md).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 dir=$(cd "$1" && pwd); shift
+targets=()
+if [[ "${1:-}" == --cargo-target-args ]]; then
+  [[ $# -ge 2 ]] || { echo "--cargo-target-args needs a value" >&2; exit 2; }
+  read -r -a targets <<< "$2"; shift 2
+fi
 tc=${TOOLCHAIN:-nightly-2026-09-26}
 baseline=${BASELINE:-llvm}
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/fv-compare.XXXXXX")
@@ -42,9 +50,9 @@ esac
 (cd "$dir" && CARGO_TARGET_DIR="$dir/target/$tdir" RUSTFLAGS="$flags" RUSTDOCFLAGS="${panic[*]}" \
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUNNER=qemu-aarch64-static \
-  cargo +"$tc" test "${release[@]}" --workspace --no-fail-fast --target aarch64-unknown-linux-musl) >"$tmp/ref.log" 2>&1
+  cargo +"$tc" test "${release[@]}" --workspace "${targets[@]}" --no-fail-fast --target aarch64-unknown-linux-musl) >"$tmp/ref.log" 2>&1
 ref=$?
-(cd "$dir" && cargo fv test --workspace --no-fail-fast "$@") >"$tmp/fv.log" 2>&1
+(cd "$dir" && cargo fv test --workspace "${targets[@]}" --no-fail-fast "$@") >"$tmp/fv.log" 2>&1
 fv=$?
 outcomes "$tmp/ref.log" >"$tmp/ref.txt"
 outcomes "$tmp/fv.log" >"$tmp/fv.txt"

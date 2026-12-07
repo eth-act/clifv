@@ -27,7 +27,22 @@ fi
 lake cache stage "$out/inputs.jsonl" "$stage"
 echo "Stock inputs: $(du -sh "$stage" | cut -f1)"
 if [[ -s "$out/plan-missing.txt" ]]; then
-  python3 scripts/ci-build-plan.py --base HEAD --missing "$out/plan-missing.txt" \
+  # the newest runner timings of a Full gate run on main (its report's `lake-module-peaks`)
+  # override the committed table's rows; without a token or an artifact, the committed table only
+  profile=()
+  if [[ -n ${GH_TOKEN:-} ]]; then
+    peaks_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=lake-module-peaks&per_page=100" \
+      --jq '[.artifacts[] | select(.expired | not)
+             | select(.workflow_run.repository_id != null and .workflow_run.head_repository_id == .workflow_run.repository_id)
+             | select(.workflow_run.head_branch == "main")]
+            | sort_by(.created_at) | last | .workflow_run.id // ""' 2>/dev/null) || peaks_run=
+    if [[ -n $peaks_run ]] && gh run download "$peaks_run" --repo "$GITHUB_REPOSITORY" -n lake-module-peaks \
+        -D "$out/peaks-latest" 2>/dev/null && [[ -s "$out/peaks-latest/lake-module-peaks.tsv" ]]; then
+      echo "runner timings: lake-module-peaks of run $peaks_run"
+      profile=(--profile scripts/lake-module-peaks.tsv --profile "$out/peaks-latest/lake-module-peaks.tsv")
+    fi
+  fi
+  python3 scripts/ci-build-plan.py --base HEAD --missing "$out/plan-missing.txt" "${profile[@]}" \
     --shards 4 --waves 3 --time-scale 2 --prefix-scale FV.Opt.Proof.=1.5 --ram 15G \
     --out "$out/ci-plan.json" "${roots[@]}"
   if [[ $(jq '.planned' "$out/ci-plan.json") == 0 ]]; then

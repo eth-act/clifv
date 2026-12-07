@@ -21,8 +21,13 @@ else
   FILES=(third_party/wasmtime/cranelift/filetests/filetests/runtests/*.clif FVTest/Clif/fixtures/*.clif)
 fi
 
+# FV_PREBUILT_BIN=1 (CI full gate): the executable comes prebuilt in .lake/build/bin
+if [[ ${FV_PREBUILT_BIN:-} == 1 ]]; then
+  [[ -x .lake/build/bin/clif-filetest ]] || { echo "missing prebuilt clif-filetest" >&2; exit 2; }
+else
+  lake build clif-filetest >/dev/null
+fi
 cargo build --quiet --release --manifest-path rust/Cargo.toml -p clif-oracle
-lake build clif-filetest >/dev/null
 ORACLE=rust/target/release/clif-oracle
 FILETEST=.lake/build/bin/clif-filetest
 

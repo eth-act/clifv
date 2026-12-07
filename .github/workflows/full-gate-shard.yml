@@ -51,6 +51,7 @@ jobs:
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY }}
           FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL }}
         run: .github/scripts/full-gate-shard.sh ci-plan.json "$WAVE" "$SHARD" "$RUNNER_TEMP/shard"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         # also after failed modules: the script stages the ones that built

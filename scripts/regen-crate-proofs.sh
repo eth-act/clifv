@@ -27,6 +27,12 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export PATH=$ROOT/rust/target/release:$PATH
+# FV_PREBUILT_BIN=1 (CI full gate): the executables come prebuilt in .lake/build/bin
+if [[ ${FV_PREBUILT_BIN:-} == 1 ]]; then
+  for t in lean-backend clif-decode link-check dead-cleanup-generate; do
+    [[ -x $ROOT/.lake/build/bin/$t ]] || { echo "missing prebuilt $t" >&2; exit 2; }
+  done
+fi
 OUT=../../crate-proofs/Crates
 TC=${FV_TOOLCHAIN:-nightly-2026-09-26}
 sysroot=$(rustc +"$TC" --print sysroot)

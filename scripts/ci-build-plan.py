@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Split a Lake build into waves of parallel CI shards (.github/workflows/full-gate.yml).
 
-usage: scripts/ci-build-plan.py [options] TARGET...
+usage: scripts/ci-build-plan.py [options] [TARGET...] [--targets-file PATH]
 
-TARGET as in scripts/lake-serial-build.py (a library name, a module, or a prefix ending in `.`).
+TARGET as in scripts/lake-serial-build.py (a library name, a module, or a prefix ending in `.`);
+--targets-file adds one per line (the workflow's .github/scripts/lean-targets.sh output).
 With --base SHA (the commit whose complete build the CI cache holds), only modules whose source
 differs from SHA, and their importers, are planned: Lake restores every other module from the
 cache. Without --base, or when lakefile.toml / lean-toolchain / lake-manifest.json differ, all of
@@ -22,16 +23,23 @@ within the planned set) falls. A shard of a wave builds some of the wave's sinks
 module of the wave imports) with their imports from the same wave, so shards of one wave never
 wait for each other (an import shared by several shards is built in each; where Lean's output
 differs between those builds, scripts/lake-unstage.py picks one). Earlier waves' modules
-come from the earlier waves' cache artifacts. Several splits are simulated with the recorded
-per-module peaks and seconds (scripts/lake-module-peaks.tsv) and the scheduler limits CI uses
-(lake-serial-build.py --budget/--heavy/--max-jobs), and the fastest is written.
+come from the earlier waves' cache artifacts. The wave cut candidates are every combination of up
+to --waves - 1 cut points, taken from fractions of the critical path and from the times just after
+the 10 most expensive shared imports (hubs) finish (so a hub is built once in an earlier wave, not
+in every shard of a later one); above --max-cut-candidates, those whose waves' critical-path
+lengths differ least are kept. Each is simulated with the recorded per-module peaks and seconds
+(the --profile TSVs, later ones overriding earlier ones; a module without a record costs its row
+in scripts/lake-module-peaks.tsv, else the median recorded seconds of its library) and the
+scheduler limits CI uses (lake-serial-build.py --budget/--heavy/--max-jobs/--mem-model), and the
+fastest is written. A plan of at most --single-shard-max serial runner seconds is one shard in the
+first wave.
 
 Output (--out): JSON {"base", "all", "planned", "estimate_s", "waves": [[{"modules": [...],
 "estimate_s"}, ...], ...]} with exactly --waves entries (later ones may be empty). With
 --github-output, also appends `waveN=[0,1,...]` (shard indices for a job matrix), `planned=N` and
 `estimate=H.Hh` to $GITHUB_OUTPUT.
 """
-import argparse, collections, heapq, importlib.util, json, os, pathlib, subprocess, sys, tomllib
+import argparse, bisect, collections, heapq, importlib.util, itertools, json, math, os, pathlib, statistics, subprocess, sys, tomllib
 
 GiB = 1024 ** 3
 HERE = pathlib.Path(__file__).resolve().parent
@@ -156,7 +164,9 @@ def changed_modules(root, base, libs, mods, explicit=False):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("targets", nargs="+")
+    ap.add_argument("targets", nargs="*")
+    ap.add_argument("--targets-file", metavar="PATH",
+                    help="more targets, one per line (blank lines ignored), after the positional ones")
     ap.add_argument("--root", default=".")
     ap.add_argument("--base", help="commit whose build the cache holds (default: none, plan all)")
     ap.add_argument("--explicit-base", action="store_true",
@@ -168,15 +178,25 @@ def main():
                          "their importers even if their sources did not change")
     ap.add_argument("--shards", type=int, default=16, help="max shards per wave")
     ap.add_argument("--waves", type=int, default=3, help="number of wave jobs in the workflow")
-    ap.add_argument("--wave-overhead", type=float, default=420,
+    ap.add_argument("--wave-overhead", type=float, default=150,
                     help="seconds a wave costs besides building (runner start, restore, upload)")
+    ap.add_argument("--max-cut-candidates", type=int, default=300,
+                    help="simulate at most this many wave cut candidates, those whose waves' "
+                         "critical-path lengths differ least (0: all)")
+    ap.add_argument("--single-shard-max", type=float, default=2700,
+                    help="a plan of at most this many serial runner seconds is one shard in one wave")
     ap.add_argument("--budget", default="15G")
     ap.add_argument("--heavy", default="12G")
     ap.add_argument("--max-jobs", type=int, default=3)
     ap.add_argument("--margin", type=float, default=1.0)
     ap.add_argument("--min-cap", default="3G")
     ap.add_argument("--default-cap", default="6G")
-    ap.add_argument("--default-secs", type=float, default=60)
+    ap.add_argument("--default-secs", type=float, default=60,
+                    help="seconds of a module without a record in the profiles or in "
+                         "scripts/lake-module-peaks.tsv, when its library has no record either "
+                         "(otherwise: the median recorded seconds of its library)")
+    ap.add_argument("--mem-model", choices=("rss", "anon"), default="rss",
+                    help="caps as lake-serial-build.py --mem-model computes them")
     ap.add_argument("--time-scale", type=float, default=1.0,
                     help="runner seconds per recorded second (recorded on the agents' machine)")
     ap.add_argument("--prefix-scale", action="append", default=[], metavar="PREFIX=F",
@@ -197,6 +217,18 @@ def main():
     root = pathlib.Path(a.root).resolve()
     libs, mods, imports = lsb.load_modules(root)
     prof = lsb.load_profile(a.profile or [root / "scripts/lake-module-peaks.tsv"])
+    # a module without a record in the profiles: its row in the committed table, else the
+    # median recorded seconds of its library (a flat default made chains of trivial unrecorded
+    # modules the critical path)
+    table = lsb.load_profile([root / "scripts/lake-module-peaks.tsv"])
+    lib_secs = collections.defaultdict(list)
+    for m, r in prof.items():
+        lib_secs[m.split(".", 1)[0]].append(r[1])
+    lib_median = {l: statistics.median(v) for l, v in lib_secs.items()}
+    if a.targets_file:
+        a.targets += [t for t in (l.strip() for l in pathlib.Path(a.targets_file).read_text().splitlines()) if t]
+    if not a.targets:
+        sys.exit("no targets (positional or --targets-file)")
     budget, heavy = lsb.size(a.budget), lsb.size(a.heavy)
     min_cap, default_cap = lsb.size(a.min_cap), lsb.size(a.default_cap)
 
@@ -239,23 +271,21 @@ def main():
                 stack.extend(rdeps[m])
 
     ram = lsb.size(a.ram)
-    peak = {m: prof[m][0] if m in prof else 0 for m in planned}
+    rec = {m: prof.get(m) or table.get(m) for m in planned}
+    peak = {m: rec[m][0] if rec[m] else 0 for m in planned}
     prefix_scale = sorted(((p, float(x)) for p, x in (s.split("=", 1) for s in a.prefix_scale)),
                           key=lambda px: -len(px[0]))
 
     def scale(m):
         return a.time_scale * next((f for p, f in prefix_scale if m.startswith(p)), 1.0)
 
-    secs = {m: scale(m) * (prof[m][1] if m in prof else a.default_secs)
+    def rec_secs(m):
+        return rec[m][1] if rec[m] else lib_median.get(m.split(".", 1)[0], a.default_secs)
+
+    secs = {m: scale(m) * rec_secs(m)
                * (1 + a.swap_penalty * max(0, peak[m] - ram) / GiB if ram else 1) for m in planned}
-
-    def cap(m):
-        if m not in prof:
-            return default_cap
-        c = prof[m][0] * a.margin + GiB // 2
-        return max(min_cap, int(-(-c // GiB)) * GiB)
-
-    caps = {m: cap(m) for m in planned}
+    caps = {m: lsb.est_cap(rec[m], a.margin, min_cap, default_cap, mem_model=a.mem_model)
+            for m in planned}
     deps = {m: [d for d in imports[m] if d in planned] for m in planned}
     rdeps = {m: [] for m in planned}
     for m in planned:
@@ -281,8 +311,9 @@ def main():
     pos = {m: i for i, m in enumerate(order)}
 
     def work(ms):
-        # a module with more than half the budget runs alone, lighter ones about two at a time
-        return sum(secs[x] / (1 if caps[x] > budget / 2 else 2) for x in ms)
+        # a module whose cap fits a runner's budget split over its job slots runs beside
+        # --max-jobs others; a heavier one counts as running alone
+        return sum(secs[x] / (1 if caps[x] > budget / a.max_jobs else a.max_jobs) for x in ms)
 
     def is_heavy(m):
         return peak[m] > heavy or caps[m] > budget
@@ -321,58 +352,89 @@ def main():
                         heapq.heappush(ready, (-tail[r], r))
         return t
 
+    by_est = sorted(planned, key=lambda m: (est[m], m))
+    est_sorted = [est[m] for m in by_est]
+    wave_memo = {}
+
+    def wave(lo, hi):
+        """The shards of the wave holding by_est[lo:hi] (the modules with c0 <= est < c1),
+        as [(modules, simulated seconds)]; memoized, since cut candidates share waves."""
+        if (lo, hi) in wave_memo:
+            return wave_memo[lo, hi]
+        wm = set(by_est[lo:hi])
+        sinks = [m for m in wm if not any(r in wm for r in rdeps[m])]
+        clos, path = {}, {}
+        for s in sinks:
+            c, st = set(), [s]
+            while st:
+                x = st.pop()
+                if x not in c:
+                    c.add(x)
+                    st.extend(d for d in deps[x] if d in wm)
+            clos[s] = c
+            longest = {}
+            for x in sorted(c, key=pos.get):
+                longest[x] = secs[x] + max((longest[d] for d in deps[x] if d in c), default=0)
+            path[s] = longest[s]
+        sinks.sort(key=lambda s: (-sum(secs[x] for x in clos[s]), s))
+        # greedy, biggest sinks first: join the shard whose estimate (longest import path,
+        # or work spread over the slots a runner's memory allows) grows least, as long as
+        # that does not raise the wave's longest shard; otherwise open a new shard
+        shards = []  # [modules, work, longest path]
+        for s in sinks:
+            best = None
+            for i, (ms, w, lp) in enumerate(shards):
+                nw = w + work(clos[s] - ms)
+                cost = max(nw, lp, path[s])
+                if best is None or cost < best[0]:
+                    best = (cost, i, nw)
+            longest = max((max(w, lp) for _, w, lp in shards), default=0.0)
+            if best is None or (best[0] > longest and len(shards) < a.shards):
+                shards.append([set(clos[s]), work(clos[s]), path[s]])
+            else:
+                ms, _, lp = shards[best[1]]
+                ms |= clos[s]
+                shards[best[1]] = [ms, best[2], max(lp, path[s])]
+        res = wave_memo[lo, hi] = [(ms, simulate(ms)) for ms, _, _ in shards]
+        return res
+
+    def bounds(cuts):
+        """The index ranges of by_est that the waves of `cuts` hold (empty waves left out)."""
+        idx = [bisect.bisect_left(est_sorted, c) for c in cuts] + [len(by_est)]
+        return tuple((lo, hi) for lo, hi in zip(idx, idx[1:]) if lo < hi)
+
     def split(cuts):
-        waves = []
-        for i, c0 in enumerate(cuts):
-            c1 = cuts[i + 1] if i + 1 < len(cuts) else float("inf")
-            wm = {m for m in planned if c0 <= est[m] < c1}
-            if not wm:
-                continue
-            sinks = [m for m in wm if not any(r in wm for r in rdeps[m])]
-            clos, path = {}, {}
-            for s in sinks:
-                c, st = set(), [s]
-                while st:
-                    x = st.pop()
-                    if x not in c:
-                        c.add(x)
-                        st.extend(d for d in deps[x] if d in wm)
-                clos[s] = c
-                longest = {}
-                for x in sorted(c, key=pos.get):
-                    longest[x] = secs[x] + max((longest[d] for d in deps[x] if d in c), default=0)
-                path[s] = longest[s]
-            sinks.sort(key=lambda s: (-sum(secs[x] for x in clos[s]), s))
-            # greedy, biggest sinks first: join the shard whose estimate (longest import path,
-            # or work spread over the slots a runner's memory allows) grows least, as long as
-            # that does not raise the wave's longest shard; otherwise open a new shard
-            shards = []  # [modules, work, longest path]
-            for s in sinks:
-                best = None
-                for i, (ms, w, lp) in enumerate(shards):
-                    nw = w + work(clos[s] - ms)
-                    cost = max(nw, lp, path[s])
-                    if best is None or cost < best[0]:
-                        best = (cost, i, nw)
-                longest = max((max(w, lp) for _, w, lp in shards), default=0.0)
-                if best is None or (best[0] > longest and len(shards) < a.shards):
-                    shards.append([set(clos[s]), work(clos[s]), path[s]])
-                else:
-                    ms, _, lp = shards[best[1]]
-                    ms |= clos[s]
-                    shards[best[1]] = [ms, best[2], max(lp, path[s])]
-            waves.append([(ms, simulate(ms)) for ms, _, _ in shards])
+        waves = [wave(lo, hi) for lo, hi in bounds(cuts)]
         total = sum(max(t for _, t in w) + a.wave_overhead for w in waves)
         return total, waves
 
     best = None
-    if planned:
-        cands = [[0.0]]
-        fr = [0.15, 0.25, 0.35, 0.45, 0.55]
-        if a.waves >= 2:
-            cands += [[0.0, f * cp] for f in fr]
-        if a.waves >= 3:
-            cands += [[0.0, f * cp, g * cp] for f in fr for g in fr + [0.65, 0.75] if g > f]
+    serial = sum(secs.values())
+    if planned and serial <= a.single_shard_max:
+        # a small change: one runner builds it all, without a second wave's start-up
+        t = simulate(planned)
+        best = (t + a.wave_overhead, [[(set(planned), t)]], [0.0])
+    elif planned:
+        # cut points: fractions of the critical path, and just after each of the most expensive
+        # shared imports (hubs) finishes, so that it lands in the earlier wave and its importers
+        # in later ones instead of being built in every shard that needs it
+        nimp = collections.Counter(d for m in planned for d in deps[m])
+        hubs = sorted((m for m in planned if secs[m] >= 120 and nimp[m] >= 3),
+                      key=lambda m: (-secs[m] * nimp[m], m))[:10]
+        grid = [0.15, 0.25, 0.35, 0.45, 0.55, 0.65, 0.75]
+        pts = sorted({round(f * cp) for f in grid}
+                     | {math.floor(est[h] + secs[h]) for h in hubs if 0 < est[h] + secs[h] < cp})
+        cands = {bounds([0.0]): [0.0]}  # by the waves they make: candidates making equal waves are one
+        for k in range(1, a.waves):
+            for c in itertools.combinations(pts, k):
+                cands.setdefault(bounds([0.0, *c]), [0.0, *c])
+        cands = list(cands.values())
+        print(f"{len(cands)} wave cut candidates ({len(hubs)} hubs)", file=sys.stderr)
+        if a.max_cut_candidates and len(cands) > a.max_cut_candidates:
+            def imbalance(cuts):
+                lens = [y - x for x, y in zip(cuts, cuts[1:] + [cp])]
+                return max(lens) - min(lens)
+            cands = sorted(cands, key=lambda c: (imbalance(c), c))[:a.max_cut_candidates]
         for cuts in cands:
             total, waves = split(cuts)
             if len(waves) <= a.waves and (best is None or total < best[0]):

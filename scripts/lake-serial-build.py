@@ -17,10 +17,13 @@ of one `lake build <M>` process per module). At the end, one check over every mo
 nothing is out of date (anything Lake still reports is built, at most 3 rounds).
 
 Each module that needs building gets its own `scripts/memcap.sh` scope with cap = recorded peak ×
---margin + 0.5G (clamped to [--min-cap, --max-cap]; --default-cap for modules without a record).
-Recorded peaks come from the --profile TSVs (`module<TAB>peak_mb<TAB>seconds`; later files
-override earlier ones); every module actually built here is appended to --record with its scope's
-cgroup memory.peak (all of lean's memory, as the cap counts it; GNU time's maxrss if no cgroup).
+--margin + 0.5G (clamped to [--min-cap, --max-cap]; --default-cap for modules without a record;
+with --mem-model anon, a module with a recorded anonymous peak gets anon × --margin + 1G instead).
+Recorded peaks come from the --profile TSVs (`module<TAB>peak_mb<TAB>seconds[<TAB>anon_mb]`; later
+files override earlier ones); every module actually built here is appended to --record with its
+scope's cgroup memory.peak (all of lean's memory, as the cap counts it; GNU time's maxrss if no
+cgroup) and, as the 4th column, the highest RssAnon of its process tree (sampled every second;
+private memory: the RSS counts the imported .olean files, mmapped pages shared between builds).
 
 Cross-worktree dedup (with FV_LAKE_CACHE or LAKE_CACHE_DIR; off with --no-dedup): before
 building a module the scheduler takes an flock in <cache>/.fv-inflight/, keyed by a hash of the
@@ -57,9 +60,10 @@ one does not fit the budget, it reserves it and only modules that cannot delay i
 A heavy or retried module keeps its turn once it starts waiting for budget: it holds that
 reservation, and only modules that cannot delay it are backfilled.
 
-Logs: OUT/sched.log (one line per start/finish/check) and OUT/<module>.log / .time / .mem.
+Logs: OUT/sched.log (one line per start/finish/check; a finish line carries `anon=` when the
+sampler saw the module) and OUT/<module>.log / .time / .mem.
 """
-import argparse, fcntl, hashlib, importlib.util, os, pathlib, re, signal, subprocess, sys, time, tomllib
+import argparse, collections, fcntl, hashlib, importlib.util, os, pathlib, re, signal, subprocess, sys, threading, time, tomllib
 
 GiB = 1024 ** 3
 CGROUP_USER = pathlib.Path(f"/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/"
@@ -184,19 +188,38 @@ def load_modules(root):
             mods[".".join(p.relative_to(base).with_suffix("").parts)] = p
         if (base / f"{name}.lean").exists():
             mods[name] = base / f"{name}.lean"
-    imports = {}
-    pat = re.compile(r"^(?:public\s+|meta\s+|private\s+)*import\s+(\S+)")
-    for m, p in mods.items():
-        deps = []
-        for line in p.read_text(errors="replace").splitlines():
-            mm = pat.match(line)
-            if mm and mm.group(1) in mods:
-                deps.append(mm.group(1))
-        imports[m] = deps
+    imports = {m: header_imports(p, mods) for m, p in mods.items()}
     return libs, mods, imports
 
 
+IMPORT = re.compile(r"^(?:public\s+|meta\s+|private\s+)*import\s+(\S+)")
+
+
+def header_imports(path, mods):
+    """The local imports of the Lean file `path`'s header, as Lake reads them: the import commands
+    before its first other command (not `import` lines of Lean source inside string literals)."""
+    out, depth = [], 0
+    for line in path.read_text(errors="replace").splitlines():
+        s = line.strip()
+        if depth:
+            depth += s.count("/-") - s.count("-/")
+            continue
+        if not s or s.startswith("--") or s in ("prelude", "module"):
+            continue
+        if s.startswith("/-"):
+            depth = s.count("/-") - s.count("-/")
+            continue
+        m = IMPORT.match(s)
+        if not m:
+            break
+        if m.group(1) in mods:
+            out.append(m.group(1))
+    return out
+
+
 def load_profile(paths):
+    """{module: (peak bytes, seconds, anon bytes or None)} from TSVs of 3 or 4 columns
+    (`module  peak_mb  seconds  [anon_mb]`); later files override earlier ones."""
     prof = {}
     for p in paths:
         p = pathlib.Path(p)
@@ -205,8 +228,58 @@ def load_profile(paths):
         for line in p.read_text().splitlines():
             f = line.split("\t")
             if len(f) >= 3 and not line.startswith("#"):
-                prof[f[0]] = (int(f[1]) * 1024 ** 2, float(f[2]))
+                anon = int(f[3]) * 1024 ** 2 if len(f) > 3 and f[3].strip() else None
+                prof[f[0]] = (int(f[1]) * 1024 ** 2, float(f[2]), anon)
     return prof
+
+
+def est_cap(rec, margin, min_cap, default_cap, max_cap=None, mem_model="rss"):
+    """Memory cap of a module with profile record `rec` ((peak, seconds, anon) or None): the
+    recorded peak × margin + 0.5G, or with mem_model "anon" and a recorded anon peak,
+    anon × margin + 1G; rounded up to whole GiB, clamped to [min_cap, max_cap]."""
+    if rec is None:
+        return default_cap
+    if mem_model == "anon" and rec[2] is not None:
+        c = rec[2] * margin + GiB
+    else:
+        c = rec[0] * margin + GiB // 2
+    c = int(-(-c // GiB)) * GiB
+    return max(min_cap, c if max_cap is None else min(max_cap, c))
+
+
+def proc_children():
+    """{ppid: [pid]} of every process (from /proc/*/stat)."""
+    children = collections.defaultdict(list)
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return children
+    for d in entries:
+        if d.name.isdigit():
+            try:
+                with open(f"/proc/{d.name}/stat") as f:
+                    ppid = int(f.read().rsplit(")", 1)[1].split()[1])
+            except (OSError, IndexError, ValueError):
+                continue
+            children[ppid].append(int(d.name))
+    return children
+
+
+def tree_anon(pid, children):
+    """Sum of RssAnon (bytes) over pid and its descendants."""
+    total, todo = 0, [pid]
+    while todo:
+        x = todo.pop()
+        try:
+            with open(f"/proc/{x}/status") as f:
+                for line in f:
+                    if line.startswith("RssAnon:"):
+                        total += int(line.split()[1]) * 1024
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+        todo.extend(children.get(x, ()))
+    return total
 
 
 def source_keys(root, mods, imports, want):
@@ -279,6 +352,9 @@ def main():
     ap.add_argument("--profile", action="append",
                     help="peak TSVs (default scripts/lake-module-peaks.tsv, .lake/lake-module-peaks.tsv)")
     ap.add_argument("--record", default=".lake/lake-module-peaks.tsv")
+    ap.add_argument("--mem-model", choices=("rss", "anon"), default="rss",
+                    help="cap from the recorded peak RSS (rss) or, where recorded, from the peak "
+                         "anonymous memory: anon × --margin + 1G (anon)")
     ap.add_argument("--drift-time-scale", type=float, default=1.0,
                     help="at the end, list built modules whose time or memory drifted from "
                          "scripts/lake-module-peaks.tsv (scripts/peaks-update.py), with measured "
@@ -340,14 +416,7 @@ def main():
             sys.exit(f"--only lists modules outside the targets: {sorted(only - want)[:5]}")
         assumed = want - only
 
-    def est_cap(m):
-        if m not in prof:
-            return default_cap
-        c = prof[m][0] * a.margin + GiB // 2
-        c = int(-(-c // GiB)) * GiB  # round up to whole GiB
-        return max(min_cap, min(max_cap, c))
-
-    cap = {m: est_cap(m) for m in want}
+    cap = {m: est_cap(prof.get(m), a.margin, min_cap, default_cap, max_cap, a.mem_model) for m in want}
     secs = {m: prof.get(m, (0, 60.0))[1] for m in want}
     rdeps = {m: [] for m in want}
     for m in want:
@@ -414,6 +483,26 @@ def main():
     probed = set()         # deferred heavy modules already checked with `lake build --no-build`
     ood = set()            # modules a batch check reported out of date (their imports were done)
     polled = {}            # m -> highest memory.peak seen while running
+    sampled = {}           # m -> pid of its running build (the anon sampler's view of `running`)
+    anon_peak = {}         # m -> highest RssAnon of its build's process tree
+    sample_lock = threading.Lock()
+    stop_sampler = threading.Event()
+
+    def sample_anon():
+        """Once a second: the summed RssAnon of every running build's process tree."""
+        while not stop_sampler.wait(1):
+            with sample_lock:
+                roots = dict(sampled)
+            if not roots:
+                continue
+            children = proc_children()
+            for m, pid in roots.items():
+                n = tree_anon(pid, children)
+                with sample_lock:
+                    if sampled.get(m) == pid:
+                        anon_peak[m] = max(anon_peak.get(m, 0), n)
+
+    threading.Thread(target=sample_anon, daemon=True).start()
     t_start = time.time()
     built = 0
     seq = 0
@@ -640,6 +729,9 @@ def main():
         p = subprocess.Popen([*timing, memcap, "lake", "build", m], cwd=root, env=env, stdout=f,
                              stderr=subprocess.STDOUT, start_new_session=True)
         running[m] = (p, time.time(), c, unit)
+        with sample_lock:
+            sampled[m] = p.pid
+            anon_peak.pop(m, None)
         polled.pop(m, None)
         say(f"start {m} cap={gib(c)} running={len(running)} "
             f"avail={gib(mem_available())}")
@@ -704,6 +796,9 @@ def main():
                 if rc is None:
                     continue
                 del running[m]
+                with sample_lock:
+                    sampled.pop(m, None)
+                    anon = anon_peak.pop(m, 0)
                 solo_set.discard(m)
                 release(m)
                 dt = time.time() - t0
@@ -734,7 +829,8 @@ def main():
                     status[m] = "ok"
                     if did_build:
                         built += 1
-                        rec.write(f"{m}\t{(peak or rss) // 2 ** 20}\t{dt:.0f}\n"); rec.flush()
+                        rec.write(f"{m}\t{(peak or rss) // 2 ** 20}\t{dt:.0f}"
+                                  + (f"\t{anon // 2 ** 20}" if anon else "") + "\n"); rec.flush()
                 elif (bad_files := perm_denied.findall(text)) and m not in perm_fixed:
                     # a module Lake rebuilt over a read-only cache link: unlink, retry once
                     perm_fixed.add(m)
@@ -756,7 +852,8 @@ def main():
                          f"retry {gib(c)}{why}" if m not in retry_cap else
                          f"retry {gib(retry_cap[m])}")
                 say(f"done {m} rc={rc} {dt:.0f}s maxrss={rss / GiB:.1f}G cgpeak={peak / GiB:.1f}G "
-                    f"{'built' if did_build else 'up-to-date'} -> {after}")
+                    + (f"anon={anon / GiB:.1f}G " if anon else "")
+                    + f"{'built' if did_build else 'up-to-date'} -> {after}")
             changed = True
             while changed:
                 changed = False
@@ -898,6 +995,7 @@ def main():
             last_wait = key
             time.sleep(1)
     finally:
+        stop_sampler.set()
         if running:
             say(f"stopping {len(running)} running builds: {' '.join(sorted(running))}")
             for sig in (signal.SIGTERM, signal.SIGKILL):
@@ -931,7 +1029,7 @@ def main():
         pu = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(pu)
         _, rows = pu.read_table(root / "scripts/lake-module-peaks.tsv")
-        meas = {m: (mb, x / a.drift_time_scale) for m, (mb, x) in pu.read_sched(out).items()}
+        meas = {m: (mb, x / a.drift_time_scale, an) for m, (mb, x, an) in pu.read_sched(out).items()}
         for k, m, rec, mv in pu.drift(rows, meas):
             if k != "new":
                 say(pu.fmt(k, m, rec, mv))

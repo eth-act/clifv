@@ -1,4 +1,4 @@
-import importlib.util, os, pathlib, re, subprocess, sys, tempfile, unittest
+import importlib.util, json, os, pathlib, re, subprocess, sys, tempfile, unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("gate_line_check", HERE / "gate-line-check.py")
@@ -737,6 +737,71 @@ class CommandLine(unittest.TestCase):
             self.assertIn(f"pinned {e} (exact", r.stdout)
             r = self.run_script("cargo-fv", "no-such-example", "--lean-link", log, fvlog)
             self.assertIn("FAIL: no pinned counts for no-such-example", r.stdout)
+
+    def test_merge_shards(self):
+        # the deps line in shards (one per cargo test target). Every shard compiles the shared
+        # crates (dependencies, the library) again and may link the same executable: the merged
+        # counts are those of the distinct rustc units and executable paths, which equal the
+        # unsharded run's pins; the sum of the shards' lines would exceed them
+        e, lean, verified = gc.read_expected((HERE / "gate-expected-counts.txt").read_text(), "deps")[0]
+        self.assertEqual((e, lean), (4, verified))  # the checked-in pins this test is built on
+        shared = {"serde-0123": (verified - 300 + 9, verified - 300), "deps_demo-aaaa": (100, 100)}
+        own = [{"crates-bbbb": (100, 100)}, {"deps_demo-cccc": (100, 100)}]
+        # (package, stem, hash) of the executables each shard links; crates-…a1 is linked by both
+        linked = [[("deps-demo", "crates", "a1"), ("deps-demo", "deps_demo", "b2")],
+                  [("deps-demo", "deps_demo", "c3"), ("deps-demo", "deps_demo", "d4"), ("deps-demo", "crates", "a1")]]
+
+        def report(units):
+            us = [{"unit": u, "counts": {"functions": f, "verified": v, "unverified": 0}} for u, (f, v) in units.items()]
+            return json.dumps({"totals": {"functions": sum(f for f, _ in units.values()),
+                                          "verified": sum(v for _, v in units.values()), "unverified": 0},
+                               "units": us})
+
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            args = []
+            for i in range(2):
+                units = {**shared, **own[i]}
+                f, v = sum(x for x, _ in units.values()), sum(y for _, y in units.values())
+                log, fvlog, rep = t / f"deps{i}.log", t / f"fv{i}.log", t / f"report{i}.json"
+                log.write_text("".join(covered(p, s, 0, h=h * 8) for p, s, h in linked[i])
+                               + "".join(exe(p, s, h=h * 8) for p, s, h in linked[i]) + count(len(linked[i]), len(linked[i]))
+                               + f"cargo fv: {v} of {f} functions compiled by the Lean backend ({v} verified): x\n"
+                               + f"SAME: {8 if i == 0 else 0} test outcomes identical (logs: /t)\n")
+                fvlog.write_text(LEAN_LD)
+                rep.write_text(report(units))
+                args += [log, fvlog, rep]
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn(f"binary check: {e} of {e} executable(s) verified", r.stdout)
+            self.assertIn(f"{verified} of {verified + 9} functions compiled", r.stdout)
+            self.assertIn("SAME: 8 test outcomes", r.stdout)  # the second shard has no tests
+            # one shard alone: short of the pins
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args[:3])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn(f"pinned {e} (exact", r.stdout)
+            # a shared unit compiled differently in the two shards
+            good = args[5].read_text()
+            args[5].write_text(report({**shared, "serde-0123": (verified - 300 + 9, verified - 301), **own[1]}))
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("unit serde-0123 has other counts", r.stdout)
+            self.assertIn("totals", r.stdout)  # nor do that report's totals match its functions line
+            args[5].write_text(good)
+            # a shared executable whose lines differ between the shards
+            text = args[3].read_text()
+            args[3].write_text(text.replace(exe("deps-demo", "crates", h="a1" * 8), exe("deps-demo", "crates", "not verified: x", h="a1" * 8)))
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("executable deps-demo/crates has other lines", r.stdout)
+            # a shard whose comparison has no SAME line
+            args[3].write_text(text.replace("SAME: 0", "DIFFERENT: 8"))
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("FAIL: shard 2: 0 SAME lines", r.stdout)
+            # triples only
+            self.assertEqual(self.run_script("cargo-fv", "deps", "--merge", *args[:2]).returncode, 2)
+            self.assertEqual(self.run_script("cargo-fv", "deps", "--merge", *args[:5]).returncode, 2)
 
     def test_arm_fault_cosim(self):
         with tempfile.TemporaryDirectory() as t:
