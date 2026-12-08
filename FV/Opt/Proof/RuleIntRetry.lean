@@ -35,49 +35,84 @@ def intSplitCandidates : TacticM (List Expr) := withMainContext do
     unless has do out := out ++ [x]
   return out
 
-/-- `tac` on the main goal after at most `depth` nested `isInt` splits; fails if no choice of
-splits lets `tac` succeed on every case. -/
-partial def intAttempt (tac : Syntax) (depth : Nat) : TacticM Unit := do
+/-- Split the local `x : Clif.Ty` on `isInt` and run `intAttempt tac depth` on both cases. -/
+def intSplit (attempt : Syntax → Nat → Bool → TacticM (Option Name)) (tac : Syntax) (x : Expr)
+    (depth : Nat) : TacticM Unit := do
+  let xs ← withMainContext <| Term.exprToSyntax x
+  evalTactic (← `(tactic| rcases Classical.em (Clif.Ty.isInt $xs = true) with hint | hint))
+  let mut out := []
+  for g in ← getGoals do
+    setGoals [g]
+    discard <| attempt tac depth false
+    out := out ++ (← getGoals)
+  setGoals out
+
+/-- `tac` on the main goal after at most `depth` nested `isInt` splits (with `skipTop`, not
+unsplit: that attempt is known to fail); fails if no choice of splits lets `tac` succeed on every
+case. The result is the user name of the local split first (`none`: no split). -/
+partial def intAttempt (tac : Syntax) (depth : Nat) (skipTop : Bool) : TacticM (Option Name) := do
+  let mut err := m!"opt_int_retry: unsplit attempt skipped"
+  unless skipTop do
+    let s ← saveState
+    try
+      withoutRecover (evalTactic tac)
+      return none
+    catch e =>
+      s.restore
+      if depth = 0 then throw e
+      err := e.toMessageData
+  if depth = 0 then throwError err
+  for x in ← intSplitCandidates do
+    let s' ← saveState
+    try
+      let n ← withMainContext <| x.fvarId!.getUserName
+      intSplit intAttempt tac x (depth - 1)
+      return some n
+    catch _ =>
+      s'.restore
+  throwError err
+
+/-- One `isInt` split of the candidate local named `n`, then `tac` on both cases; `false` (state
+unchanged) if there is no such local or `tac` fails on a case. -/
+def intSplitAt (tac : Syntax) (n : Name) : TacticM Bool := do
+  let s ← saveState
+  try
+    let some x ← withMainContext <|
+        (← intSplitCandidates).findM? fun x => return (← x.fvarId!.getUserName) == n
+      | return false
+    intSplit intAttempt tac x 0
+    return true
+  catch _ =>
+    s.restore
+    return false
+
+/-- `intAttempt` with the fewest splits (up to `fuel`); first, the split `hint` that an earlier
+goal of the same `opt_int_retry` needed (the goals of one rule share their locals). The result is
+the user name of the local split first. -/
+def intRetry (tac : Syntax) (fuel : Nat) (hint : Option Name) : TacticM (Option Name) := do
+  if let some n := hint then
+    if ← intSplitAt tac n then return hint
   let s ← saveState
   try
     withoutRecover (evalTactic tac)
+    return none
   catch e =>
     s.restore
-    if depth = 0 then throw e
-    for x in ← intSplitCandidates do
-      let s' ← saveState
+    for d in List.range' 1 fuel do
       try
-        let xs ← withMainContext <| Term.exprToSyntax x
-        evalTactic (← `(tactic| rcases Classical.em (Clif.Ty.isInt $xs = true) with hint | hint))
-        let mut out := []
-        for g in ← getGoals do
-          setGoals [g]
-          intAttempt tac (depth - 1)
-          out := out ++ (← getGoals)
-        setGoals out
-        return
+        return ← intAttempt tac d true
       catch _ =>
-        s'.restore
+        s.restore
     throw e
-
-/-- `intAttempt` with the fewest splits (up to `fuel`). -/
-def intRetry (tac : Syntax) (fuel : Nat) : TacticM Unit := do
-  let s ← saveState
-  for d in List.range fuel do
-    try
-      intAttempt tac d
-      return
-    catch _ =>
-      s.restore
-  intAttempt tac fuel
 
 /-- `opt_int_retry tac`: `tac` on every goal, splitting type variables on `isInt` only as far as
 `tac` needs. -/
 elab "opt_int_retry " t:tactic : tactic => do
   let mut out := []
+  let mut hint := none
   for g in ← getGoals do
     setGoals [g]
-    intRetry t 2
+    hint ← intRetry t 2 hint
     out := out ++ (← getGoals)
   setGoals out
 
