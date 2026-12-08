@@ -13,6 +13,7 @@
 # each archive packed alone; without it, or when a trace does not resolve, the stage holds the
 # whole closure, whose restored archives `lake build -o` packs again (2.5-8.6 min per shard in
 # run 47800061499).
+set -euo pipefail
 plan=$1 wave=$2 shard=$3 out=$4
 mkdir -p "$out"
 python3 - "$plan" "$wave" "$shard" > "$out/modules.txt" <<'EOF'
@@ -34,8 +35,9 @@ peer_args=() reuse_pid=
 if [[ ${FV_SHARD_REUSE:-} == 1 && -n ${ACTIONS_RUNTIME_TOKEN:-} && -n ${FV_UNSTAGED_LIST:-} ]] \
     && python3 .github/scripts/shard-reuse.py plan "$plan" "$wave" "$shard" "$out/peer"; then
   mkdir -p "$out/sched"
-  python3 .github/scripts/shard-reuse.py run "$out/peer" --wave "$wave" --shard "$shard" \
-    --list "$FV_UNSTAGED_LIST" > "$out/sched/reuse.log" 2>&1 &
+  # `off` once the agent exits for any reason (also SIGKILL), so the scheduler stops waiting for it
+  { python3 .github/scripts/shard-reuse.py run "$out/peer" --wave "$wave" --shard "$shard" \
+      --list "$FV_UNSTAGED_LIST" > "$out/sched/reuse.log" 2>&1 || true; touch "$out/peer/off"; } &
   reuse_pid=$!
   peer_args=(--peer-dir "$out/peer")
 fi

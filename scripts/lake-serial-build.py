@@ -945,12 +945,12 @@ def main():
                     started = peer / "started" / m
                     if (peer / "ready" / m).exists():
                         arrived.append(m)
-                    elif (peer / "claim" / m).exists():
-                        held.add(m)  # the agent is unstaging the other shard's copy now
                     elif m in peer_go:
                         continue
                     elif off:
-                        peer_go.add(m)
+                        peer_go.add(m)  # the agent stopped or died: no copy is coming
+                    elif (peer / "claim" / m).exists():
+                        held.add(m)  # the agent is unstaging the other shard's copy now
                     elif started.exists():
                         t = started.stat().st_mtime
                         if now < t + a.peer_wait_base + a.peer_wait_scale * secs[m]:
