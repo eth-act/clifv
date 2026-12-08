@@ -224,13 +224,13 @@ jobs:
           # eth-act (free plan) runs at most 20 jobs at once across all its repositories
           SHARDS: ${{ vars.FULL_GATE_SHARDS || '10' }}
           # runner seconds per second recorded in scripts/lake-module-peaks.tsv (GitHub-hosted,
-          # 3 lean processes per runner, measured on run 39074925471, 2026-10-18: 1.97, FV.Opt.Proof.*
+          # measured with 3 lean processes per runner on run 39074925471, 2026-10-18: 1.97, FV.Opt.Proof.*
           # 2.95, hence --prefix-scale 1.5) and the shard scheduler's limits
           TIME_SCALE: ${{ vars.FULL_GATE_TIME_SCALE || '2.0' }}
           RAM: ${{ vars.FULL_GATE_RAM || '15G' }}
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET || '15G' }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY || '12G' }}
-          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '3' }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
           FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
         run: |
           # without pipefail tee's status hides the planner's refusal (and any other failure of it)
@@ -291,7 +291,7 @@ jobs:
           RAM: ${{ vars.FULL_GATE_RAM || '15G' }}
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET || '15G' }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY || '12G' }}
-          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '3' }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
           FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
         run: |
           set -o pipefail
@@ -617,8 +617,8 @@ jobs:
         env:
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY }}
-          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS }}
-          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
           BASE_ARTIFACT: ${{ needs.plan.outputs.exes-base-artifact }}
         run: |
           set -o pipefail
@@ -632,7 +632,7 @@ jobs:
           # the closure's out-of-date modules, with a shard's limits (.github/scripts/full-gate-shard.sh)
           python3 scripts/lake-serial-build.py --out "$out/sched" --record "$out/peaks.tsv" \
             --budget "${FV_CI_BUDGET:-15G}" --heavy "${FV_CI_HEAVY:-12G}" --heavy-avail 0 \
-            --pause-avail 1G --max-jobs "${FV_CI_MAX_JOBS:-3}" --margin 1.0 --max-cap 48G \
+            --pause-avail 1G --max-jobs "${FV_CI_MAX_JOBS:-4}" --margin 1.0 --max-cap 48G \
             --mem-model "${FV_CI_MEM_MODEL:-rss}" --retry-failed --drift-time-scale 0 \
             "${roots[@]}"
           echo "modules: $(( $(date +%s) - start )) s"
