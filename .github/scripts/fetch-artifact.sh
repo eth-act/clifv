@@ -34,7 +34,7 @@ part() {
   local s=$1 e=$2 file=$3 url k
   for k in 1 2 3 4 5; do
     url=$(signed_url) && [[ -n $url ]] && curl -fsS --retry 2 -r "$s-$e" -o "$file" "$url" && return 0
-    sleep $(( k * 3 ))
+    sleep $(( k * ${FETCH_RETRY_SLEEP:-3} ))
   done
   return 1
 }
