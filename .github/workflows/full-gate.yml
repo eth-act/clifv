@@ -10,15 +10,20 @@ name: Full gate
 # runs (and a dispatch with `all-modules`) build every module. A module outside the gate roots'
 # import closure is evidence: a failure in it turns the nightly report on #261 RED.
 #
-# The Lean build is split by scripts/ci-build-plan.py into up to four waves of parallel shards;
-# Lake outputs move between jobs as `lake cache stage` directories (artifacts). Beside the waves,
-# job `exes` builds the import closure of the gate executables' roots on one runner, from the
-# newest `lake-exes` (its own outputs in an earlier run), and links them (`lake-gate-bin`) for the
-# run-time and cargo fv lines; the audits and crate-proofs restore the waves' stages. The
-# assembled build of a main commit (`lake-full`) is the baseline of later runs: only modules whose
-# sources differ from the baseline commit, and their importers, are rebuilt; GREEN needs it
-# complete. The modules that read other files while they elaborate are elaborated again on every
-# run (scripts/elab-inputs.py, #1012).
+# The Lean build is split by scripts/ci-build-plan.py into up to four waves of parallel shards,
+# the last planned one always in job wave4 (--align-last); Lake outputs move between jobs as
+# `lake cache stage` directories (artifacts); with repository variable FULL_GATE_SHARD_REUSE=true
+# (or the dispatch input shard-reuse), a module several shards of a wave need is built by one of
+# them and sent to the others while the wave builds (.github/scripts/shard-reuse.py). Beside the
+# waves, job `exes` builds the import closure of the gate executables' roots on one runner, from
+# the newest `lake-exes` (its own outputs in an earlier run), and links them (`lake-gate-bin`) for
+# the run-time and cargo fv lines; the audits and crate-proofs restore the waves' stages. Job
+# assemble restores the baseline and the earlier waves' outputs while wave4 builds, then decides
+# with a Lake build of every target that the build is complete (GREEN needs it); job publish
+# stages that build (`lake-full`) beside the report. The `lake-full` of a main commit is the
+# baseline of later runs: only modules whose sources differ from the baseline commit, and their
+# importers, are rebuilt. The modules that read other files while they elaborate are elaborated
+# again on every run (scripts/elab-inputs.py, #1012).
 on:
   push:
     branches: [main]
@@ -45,6 +50,10 @@ on:
         default: false
       all-modules:
         description: Build every module (FV FVTest Corpus, as the nightly run), not only the gate targets
+        type: boolean
+        default: false
+      shard-reuse:
+        description: Cross-shard reuse in the waves (as repository variable FULL_GATE_SHARD_REUSE=true)
         type: boolean
         default: false
 
@@ -222,7 +231,7 @@ jobs:
           python3 scripts/ci-build-plan.py ${BASE:+--base "$BASE"} ${MISSING:+--missing "$MISSING"} \
             ${EXPLICIT:+--explicit-base} \
             ${PEAKS:+--profile scripts/lake-module-peaks.tsv --profile "$PEAKS"} \
-            --shards "$SHARDS" --waves 4 \
+            --shards "$SHARDS" --waves 4 --align-last \
             --time-scale "$TIME_SCALE" --prefix-scale FV.Opt.Proof.=1.5 --ram "$RAM" \
             --budget "$FV_CI_BUDGET" --heavy "$FV_CI_HEAVY" --max-jobs "$FV_CI_MAX_JOBS" \
             --mem-model "${FV_CI_MEM_MODEL:-rss}" \
@@ -313,6 +322,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: ''
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   wave2:
     name: Build wave 2
@@ -333,6 +343,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w1-*
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   wave3:
     name: Build wave 3
@@ -351,6 +362,7 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w[12]-*
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   wave4:
     name: Build wave 4
@@ -369,20 +381,27 @@ jobs:
       shard: ${{ matrix.shard }}
       base-run: ${{ needs.plan.outputs.base-run }}
       stages: stage-w[123]-*
+      shard-reuse: ${{ vars.FULL_GATE_SHARD_REUSE == 'true' || inputs.shard-reuse == true }}
 
   assemble:
     name: Assemble build and executables
-    needs: [plan, wave1, wave2, wave3, wave4]
-    # also after failed shards: what did build is published (a partial lake-full), so the next run
-    # rebuilds only the missing modules and their importers; the job then fails and the report is RED
+    # Needs the waves before the last one only: the plan puts its last wave in wave4
+    # (ci-build-plan.py --align-last), and this job restores the baseline and the earlier waves'
+    # outputs into its build directory while wave4 builds, then waits for wave4's shards, adds
+    # their outputs and decides `complete` with a Lake build of every target (seconds when the
+    # restored outputs cover it). Also after failed shards: what did build goes into lake-full (a
+    # partial one), so the next run rebuilds only the missing modules and their importers; the job
+    # then fails and the report is RED. Job publish stages lake-full, beside the report.
+    needs: [plan, wave1, wave2, wave3]
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ${{ fromJSON(vars.FULL_GATE_RUNNER || '"ubuntu-24.04"') }}
-    timeout-minutes: 300
+    timeout-minutes: 360
     permissions:
       actions: read
       contents: read
     outputs:
       complete: ${{ steps.build.outputs.complete }}
+      staged: ${{ steps.build.outputs.staged }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -391,12 +410,42 @@ jobs:
         with:
           swap-gb: '24'
           base-run-id: ${{ needs.plan.outputs.base-run }}
-          stages: stage-w*
+          stages: stage-w[123]-*
+          unstaged-list: ${{ runner.temp }}/unstaged.jsonl
+      - name: Restore the outputs that are up to date
+        run: |
+          mapfile -t exes < <(python3 -c 'import tomllib; print("\n".join(e["name"] for e in tomllib.load(open("lakefile.toml", "rb"))["lean_exe"]))')
+          start=$(date +%s)
+          # Lake unpacks every module whose input hash the restored outputs hold and builds
+          # nothing: most of the restore, done while wave4 builds. Build then replays these in
+          # seconds. No -o: it would pack every unpacked module's archive again (5-6x the time);
+          # the mappings come from the trace files (scripts/lake-trace-outputs.py).
+          lake build --no-build FV FVTest Corpus "${exes[@]}" > prewarm.log 2>&1 || true
+          echo "restored $(grep -c '^✔ .* Unpacked ' prewarm.log) modules, $(grep -c '^✖ ' prewarm.log) out of date: $(( $(date +%s) - start )) s"
+      - name: Wait for wave 4
+        id: wave4
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHARDS: ${{ needs.plan.outputs.wave4 }}
+        run: echo "result=$(.github/scripts/wait-wave.sh 4 "$(jq length <<< "$SHARDS")")" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: needs.plan.outputs.wave4 != '[]'
+        with:
+          pattern: stage-w4-*
+          path: ${{ runner.temp }}/lake-stages-w4
+      - name: Unstage wave 4
+        if: needs.plan.outputs.wave4 != '[]'
+        env:
+          STAGES: ${{ runner.temp }}/lake-stages-w4
+        run: |
+          mkdir -p "$STAGES"
+          python3 scripts/lake-unstage.py --list "$RUNNER_TEMP/unstaged.jsonl" "$STAGES"
+          rm -rf "$STAGES"
       - name: Build every Lean target and executable
         id: build
         env:
           MODE: ${{ needs.plan.outputs.targets-mode }}
-          WAVES_OK: ${{ contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), needs.wave4.result) }}
+          WAVES_OK: ${{ contains(fromJSON('["success","skipped"]'), needs.wave1.result) && contains(fromJSON('["success","skipped"]'), needs.wave2.result) && contains(fromJSON('["success","skipped"]'), needs.wave3.result) && contains(fromJSON('["success","skipped"]'), steps.wave4.outputs.result) }}
         run: |
           mapfile -t exes < <(python3 -c 'import tomllib; print("\n".join(e["name"] for e in tomllib.load(open("lakefile.toml", "rb"))["lean_exe"]))')
           mapfile -t targets < <(.github/scripts/lean-targets.sh "$MODE")
@@ -406,14 +455,14 @@ jobs:
           if [[ $WAVES_OK == true ]]; then
             # anything a shard did not cover (none, if the plan is right) builds here; only this
             # build of the targets decides `complete`
-            if lake build "${targets[@]}" "${exes[@]}" -o full-outputs.jsonl > build.log 2>&1; then complete=1; fi
+            if lake build "${targets[@]}" "${exes[@]}" > build.log 2>&1; then complete=1; fi
             tail -n 40 build.log
           fi
           echo "lake build: $(( $(date +%s) - start )) s"
           if (( ! complete )); then
             # a shard failed (its modules are not rebuilt here, on one runner) or the build did:
             # publish the modules that are up to date and list the ones that are not
-            lake build --no-build "${targets[@]}" -o full-outputs.jsonl > no-build.log 2>&1 || true
+            lake build --no-build "${targets[@]}" > no-build.log 2>&1 || true
             mkdir -p "$RUNNER_TEMP/lake-full-missing"
             sed -n 's/^✖ \[[0-9]*\/[0-9]*\] Building \([^ ]*\).*/\1/p' no-build.log | sort -u \
               > "$RUNNER_TEMP/lake-full-missing/missing.txt"
@@ -422,11 +471,11 @@ jobs:
           fi
           echo "complete=$complete" >> "$GITHUB_OUTPUT"
           if [[ $MODE == gate ]]; then
-            # carry the evidence outputs that are still up to date (from the baseline) into
-            # lake-full, and list the evidence modules that are not: the next run that builds
-            # every module plans them (job plan, lake-full-evidence-missing)
-            lake build --no-build FV FVTest Corpus "${exes[@]}" -o all-outputs.jsonl > evidence-no-build.log 2>&1 || true
-            if [[ -s all-outputs.jsonl ]]; then mv all-outputs.jsonl full-outputs.jsonl; fi
+            # restore the evidence outputs that are still up to date (from the baseline; the
+            # restore step above unpacked them) so lake-full carries them, and list the evidence
+            # modules that are not: the next run that builds every module plans them (job plan,
+            # lake-full-evidence-missing)
+            lake build --no-build FV FVTest Corpus "${exes[@]}" > evidence-no-build.log 2>&1 || true
             set -o pipefail
             python3 scripts/gate-roots.py --closure | sort -u > gate-closure.txt
             mkdir -p "$RUNNER_TEMP/lake-full-evidence-missing"
@@ -436,16 +485,30 @@ jobs:
             echo "evidence modules out of date (not built in gate mode): $n" | tee -a "$GITHUB_STEP_SUMMARY"
             if (( n )); then echo "evidence-missing=1" >> "$GITHUB_OUTPUT"; fi
           fi
-          lake cache stage full-outputs.jsonl "$RUNNER_TEMP/lake-full"
-          echo "lake-full: $(du -sh "$RUNNER_TEMP/lake-full" | cut -f1), $(find "$RUNNER_TEMP/lake-full" -type f | wc -l) files"
-          df -h /
+          # For job publish: the mappings of every output that is up to date here (lake-full, the
+          # next runs' baseline: what `lake build --no-build FV FVTest Corpus <exes> -o` lists)
+          # and the artifacts they name that no downloaded staging directory holds (object files
+          # and executables made here).
+          out=$RUNNER_TEMP/lake-full-outputs
+          mkdir -p "$out"
+          touch "$RUNNER_TEMP/unstaged.jsonl"
+          if ! python3 scripts/lake-trace-outputs.py .lake/build "$RUNNER_TEMP/unstaged.jsonl" > "$out/full-outputs.jsonl"; then
+            # modules built here (none, if the plan is right) have no archive yet: Lake packs
+            # them, and every module it unpacked, for -o
+            lake build --no-build FV FVTest Corpus "${exes[@]}" -o "$out/full-outputs.jsonl" > outputs.log 2>&1 || true
+          fi
+          if [[ -s $out/full-outputs.jsonl ]]; then
+            python3 scripts/lake-stage.py "$out/full-outputs.jsonl" "$out/extra" \
+              --from "$LAKE_CACHE_DIR/artifacts" --skip "$RUNNER_TEMP/unstaged.jsonl"
+            echo "staged=1" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.build.outputs.staged == '1'
         with:
-          name: lake-full
-          path: ${{ runner.temp }}/lake-full
+          name: lake-full-outputs
+          path: ${{ runner.temp }}/lake-full-outputs
           compression-level: 0
-          # main builds are later runs' baselines
-          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
+          retention-days: 1
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.build.outputs.complete != '1'
         with:
@@ -463,6 +526,57 @@ jobs:
         run: |
           echo "::error::the build is incomplete; lake-full holds the modules that built (see the step summary)"
           exit 1
+
+  publish:
+    name: Publish lake-full
+    needs: [plan, assemble]
+    # The next runs' baseline: the outputs assemble's build used (its mappings), staged from the
+    # downloaded baseline, the waves' stages and assemble's extra artifacts by
+    # scripts/lake-stage.py, with no Lake build (`lake cache stage` of those mappings on assemble's
+    # runner gives the same directory). The report does not wait for this.
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.assemble.outputs.staged == '1' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/lake-stage.py
+            .github/scripts/fetch-artifact.sh
+          sparse-checkout-cone-mode: false
+      - name: Download baseline build
+        if: needs.plan.outputs.base-run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ needs.plan.outputs.base-run }}
+        run: .github/scripts/fetch-artifact.sh lake-full "$RUN" "$RUNNER_TEMP/in/base"
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: stage-w*
+          path: ${{ runner.temp }}/in
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: lake-full-outputs
+          path: ${{ runner.temp }}/outputs
+      - name: Stage lake-full
+        run: |
+          start=$(date +%s)
+          out=$RUNNER_TEMP/outputs
+          python3 scripts/lake-stage.py "$out/full-outputs.jsonl" "$RUNNER_TEMP/lake-full" \
+            --from "$RUNNER_TEMP/in" --from "$out/extra"
+          echo "lake-full: $(du -sh "$RUNNER_TEMP/lake-full" | cut -f1), $(find "$RUNNER_TEMP/lake-full" -type f | wc -l) files, $(( $(date +%s) - start )) s"
+          df -h /
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: lake-full
+          path: ${{ runner.temp }}/lake-full
+          compression-level: 0
+          # main builds are later runs' baselines
+          retention-days: ${{ github.ref == 'refs/heads/main' && 14 || 3 }}
 
   exes:
     # The gate executables, built on one runner from the import closure of their roots alone

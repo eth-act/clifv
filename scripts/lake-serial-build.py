@@ -32,6 +32,18 @@ imports (equal keys imply equal Lake input traces). If another scheduler holds i
 (without using the budget) until that build ends, then `lake build <M>` restores it from the cache
 (or builds it, if the other build failed).
 
+Cross-shard reuse (--peer-dir DIR, the full gate's shards with .github/scripts/shard-reuse.py):
+DIR/shared.tsv lists the modules other shards of the wave also need. Once its imports are done,
+such a module is restored when the reuse agent has unstaged another shard's copy (DIR/ready/<M>;
+a batch check restores it); it waits (without using the budget) while another shard builds it
+(DIR/started/<M>, written when its start announcement was seen), at most --peer-wait-base +
+--peer-wait-scale x its recorded seconds from then; otherwise it starts here: at once in the
+lowest-numbered shard that needs it (the second column), elsewhere after --peer-grace seconds
+(so shards that reach it together build it once). A shared module started here is claimed
+(DIR/claim/<M>, so the agent no longer unstages another copy) and announced (DIR/start/<M>);
+every module built here is listed as DIR/built/<M>. DIR/wave.txt (every module of the wave)
+extends the critical-path ranking over the other shards' modules. DIR/off ends all waiting.
+
 Launch rules (checked every second):
   * light modules (recorded peak <= --heavy, cap <= --budget): run concurrently while the sum of
     caps <= --budget and at most --max-jobs run;
@@ -376,6 +388,15 @@ def main():
                     help="ignore the clifv slice's memory limit and the machine-wide heavy queue")
     ap.add_argument("--slice-margin", default="4G",
                     help="headroom kept below the clifv slice's MemoryHigh/MemoryMax")
+    ap.add_argument("--peer-dir", metavar="DIR",
+                    help="cross-shard reuse directory (see above; .github/scripts/shard-reuse.py)")
+    ap.add_argument("--peer-wait-base", type=float, default=90,
+                    help="seconds a module waits for the shard that announced it, plus ...")
+    ap.add_argument("--peer-wait-scale", type=float, default=2.0,
+                    help="... this factor x its recorded seconds")
+    ap.add_argument("--peer-grace", type=float, default=20,
+                    help="seconds a shared module waits for another shard's start announcement "
+                         "before it starts here (not in the lowest-numbered shard that needs it)")
     a = ap.parse_args()
     for sig in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, lambda s, _f: sys.exit(128 + s))  # run the clean-up in main()'s finally
@@ -459,6 +480,41 @@ def main():
     print(f"{len(want)} modules ({nheavy} heavy, {sum(1 for m in want if m not in prof)} "
           f"without a record); critical path {max(crit.values(), default=0) / 3600:.2f} h, "
           f"serial {sum(secs.values()) / 3600:.2f} h (recorded)")
+    peer = pathlib.Path(a.peer_dir) if a.peer_dir else None
+    shared = {}            # m -> whether this shard may start it without the grace wait
+    if peer:
+        sh = peer / "shared.tsv"
+        for line in (sh.read_text().splitlines() if sh.exists() else ()):
+            m, first, _ = line.split("\t")
+            if m in want and m not in assumed:
+                shared[m] = first == "1"
+        wv = peer / "wave.txt"
+        wave_mods = set(wv.read_text().split()) & mods.keys() if wv.exists() else set()
+        if wave_mods - want:
+            # rank by the longest recorded path to any sink of the wave, not only of this shard
+            nodes = want | wave_mods
+            wsecs = {m: prof.get(m, (0, 60.0))[1] for m in nodes}
+            wr = {m: [] for m in nodes}
+            for m in nodes:
+                for d in imports[m]:
+                    if d in nodes:
+                        wr[d].append(m)
+            wcrit = {}
+            for m in nodes:
+                todo = [] if m in wcrit else [m]
+                while todo:
+                    x = todo[-1]
+                    pend = [r for r in wr[x] if r not in wcrit]
+                    if pend:
+                        todo.extend(pend)
+                        continue
+                    todo.pop()
+                    wcrit[x] = wsecs[x] + max((wcrit[r] for r in wr[x]), default=0)
+            for m in want:
+                crit[m] = wcrit[m]
+        for d in ("built", "claim", "ready", "start", "started"):
+            (peer / d).mkdir(parents=True, exist_ok=True)
+        print(f"cross-shard reuse: {len(shared)} modules shared with other shards of the wave")
     if a.dry_run:
         for m in sorted(want, key=lambda m: -cap[m])[:20]:
             print(f"  {gib(cap[m]):>4} {secs[m]:7.0f}s {m}")
@@ -485,6 +541,9 @@ def main():
     polled = {}            # m -> highest memory.peak seen while running
     sampled = {}           # m -> pid of its running build (the anon sampler's view of `running`)
     anon_peak = {}         # m -> highest RssAnon of its build's process tree
+    peer_since = {}        # m -> when a shared module was first ready here
+    peer_go = set()        # shared modules to start here (no other shard's copy to wait for)
+    peer_restored = peer_built = 0
     sample_lock = threading.Lock()
     stop_sampler = threading.Event()
 
@@ -831,6 +890,8 @@ def main():
                         built += 1
                         rec.write(f"{m}\t{(peak or rss) // 2 ** 20}\t{dt:.0f}"
                                   + (f"\t{anon // 2 ** 20}" if anon else "") + "\n"); rec.flush()
+                        if peer:
+                            (peer / "built" / m).touch()
                 elif (bad_files := perm_denied.findall(text)) and m not in perm_fixed:
                     # a module Lake rebuilt over a read-only cache link: unlink, retry once
                     perm_fixed.add(m)
@@ -868,6 +929,63 @@ def main():
                 if unchecked:
                     settle(unchecked, "ready")
                     continue
+            if shared:
+                # modules other shards of the wave also need: restore one that the reuse agent
+                # has unstaged; wait while another shard builds it (it announced the start), at
+                # most until --peer-wait-base + --peer-wait-scale x its recorded seconds after
+                # the announcement; otherwise start it here (announced at start), at once if this
+                # is the lowest-numbered shard that needs it, else after --peer-grace seconds
+                now = time.time()
+                off = (peer / "off").exists()
+                arrived, held = [], set()
+                for m in ready:
+                    if m not in shared:
+                        continue
+                    since = peer_since.setdefault(m, now)
+                    started = peer / "started" / m
+                    if (peer / "ready" / m).exists():
+                        arrived.append(m)
+                    elif m in peer_go:
+                        continue
+                    elif off:
+                        peer_go.add(m)  # the agent stopped or died: no copy is coming
+                    elif (peer / "claim" / m).exists():
+                        held.add(m)  # the agent is unstaging the other shard's copy now
+                    elif started.exists():
+                        t = started.stat().st_mtime
+                        if now < t + a.peer_wait_base + a.peer_wait_scale * secs[m]:
+                            held.add(m)
+                        else:
+                            peer_go.add(m)
+                            peer_built += 1
+                            say(f"reuse: shard {started.read_text().strip()} has not sent {m} "
+                                f"{now - t:.0f}s after its start: building it here")
+                    elif shared[m] or now - since >= a.peer_grace:
+                        peer_go.add(m)
+                    else:
+                        held.add(m)
+                if arrived:
+                    bad = batch_check(set(arrived))
+                    for m in arrived:
+                        del shared[m]
+                        if bad is not None and m not in bad:
+                            status[m] = "ok"
+                            peer_restored += 1
+                            say(f"reuse: restored {m} from another shard after {now - peer_since[m]:.0f}s")
+                        else:
+                            ood.add(m)
+                            peer_go.add(m)
+                            say(f"reuse: the other shard's {m} is not up to date here: building it")
+                    continue
+                if held:
+                    ready = [m for m in ready if m not in held]
+                    if not running and not ready:
+                        key = f"reuse: waiting for {len(held)} modules other shards build"
+                        if key != last_wait:
+                            say(key + ": " + " ".join(sorted(held)[:5]))
+                        last_wait = key
+                        time.sleep(1)
+                        continue
             if not running and not ready:
                 if not (batch and verify_rounds < 3 and want - assumed):
                     break
@@ -974,6 +1092,13 @@ def main():
                             continue
                         if now + secs[m] > shadow:
                             reserve = (shadow, spare - c)
+                    if m in shared:
+                        try:
+                            os.close(os.open(peer / "claim" / m, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+                        except FileExistsError:
+                            continue  # the agent is unstaging another shard's copy
+                        (peer / "start" / m).touch()
+                        del shared[m]
                     if not claim(m):
                         continue
                     if ticket and ticket[1] == m:
@@ -1033,6 +1158,9 @@ def main():
         for k, m, rec, mv in pu.drift(rows, meas):
             if k != "new":
                 say(pu.fmt(k, m, rec, mv))
+    if peer:
+        say(f"cross-shard reuse: {peer_restored} modules restored from other shards, "
+            f"{peer_built} built here after waiting for them")
     say(f"END {ok}/{len(want)} ok, {built} built, wall {dt / 60:.1f} min")
     return 0 if ok == len(want) else 1
 

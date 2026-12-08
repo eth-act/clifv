@@ -359,6 +359,22 @@ class Estimates(unittest.TestCase):
         self.assertEqual(len(plan["waves"][0][0]["modules"]), 12)
         self.assertGreater(len(self.plan("--waves", 4, "--single-shard-max", 2000)["waves"][0]), 1)
 
+    def test_align_last(self):
+        # the full gate's assemble job needs waves 1-3 and waits for wave 4 itself: with
+        # --align-last the planned waves are the last ones, in the same order
+        self.tree({f"FV.M{i}": [] for i in range(12)}, {f"FV.M{i}": 200 for i in range(12)})
+        plan = self.plan("--waves", 4, "--align-last")
+        self.assertEqual([len(w) for w in plan["waves"]], [0, 0, 0, 1])
+
+    def test_align_last_keeps_wave_order(self):
+        self.tree({"FV.H": [], **{f"FV.I{i}": ["FV.H"] for i in range(6)}},
+                  {"FV.H": 900, **{f"FV.I{i}": 600 for i in range(6)}})
+        first = self.plan("--waves", 4, "--single-shard-max", 0, "--shards", 3)["waves"]
+        last = self.plan("--waves", 4, "--single-shard-max", 0, "--shards", 3, "--align-last")["waves"]
+        self.assertGreater(sum(map(bool, first)), 1)
+        self.assertEqual([w for w in last if w], [w for w in first if w])
+        self.assertTrue(last[-1])
+
     def test_targets_file(self):
         self.tree({"FV.A": [], "FV.B": ["FV.A"], "FV.C": []}, {})
         tf = self.root / "targets.txt"

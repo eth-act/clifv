@@ -1191,8 +1191,8 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     `scripts/lake-unstage.py` keeps the copy the most downstream work was built against, and
     `--only` schedules whatever later jobs find out of date. A shard stages the modules that built
     even when others failed, and later waves run anyway. When a shard failed, or the assembled
-    build does, the assemble job publishes a partial `lake-full` (every module that is up to date)
-    with the list of the rest (`lake-full-missing`), then fails, so the report is RED (the gate jobs
+    build does, a partial `lake-full` (every module that is up to date) is published with the list
+    of the rest (`lake-full-missing`) and the assemble job fails, so the report is RED (the gate jobs
     that start from the waves skip when a wave failed); the next run plans the missing modules and
     their importers again (`ci-build-plan.py --missing`). A push run's `lake-full` also carries the
     evidence outputs that are still up to date and lists the rest (`lake-full-evidence-missing`),
@@ -1207,8 +1207,12 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     Contributors fill their `FV_LAKE_CACHE` from these builds with `scripts/fetch-lake-cache.sh`.
     Beside the waves, the job `exes` builds the import closure of the gate executables' roots on one
     runner, from the newest `lake-exes` (its own outputs in an earlier run) or else the baseline
-    `lake-full`, and links the gate executables (`lake-gate-bin`); after the waves one job
-    assembles every target and executable (`lake-full`, required for GREEN), and the gate jobs run
+    `lake-full`, and links the gate executables (`lake-gate-bin`); one job (assemble) restores
+    the baseline and the earlier waves' outputs while the last wave builds (the plan always puts
+    its last wave in job `wave4`), then builds every target and executable with Lake, which
+    decides that the build is complete (required for GREEN); job publish then stages its outputs
+    as `lake-full` (`scripts/lake-stage.py`, from the downloaded artifacts, without the report
+    waiting), and the gate jobs run
     every line of `scripts/main-gate.sh` (#998; since
     2026-11-11 a run on a PR's branch is the merge train's gate): `scripts/axiom-audit.py`,
     crate-proofs, `lean-e2e-check`,

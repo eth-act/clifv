@@ -2,7 +2,7 @@
 """Unstage `lake cache stage` directories into the Lake cache; where they hold differing copies of
 a module, keep the copy that the most downstream work was built against.
 
-usage: scripts/lake-unstage.py [--root DIR] STAGES
+usage: scripts/lake-unstage.py [--root DIR] [--list FILE] STAGES
 
 Runs `lake cache unstage` on every directory below STAGES that holds an outputs.jsonl, in path
 order (Lake's cache keeps the first output it gets for an input hash). The full gate
@@ -15,7 +15,10 @@ a copy that is not kept is out of date in every later job and is built again the
 input hash the copy kept is the one whose stages hold the most recorded seconds
 (scripts/lake-module-peaks.tsv; 60 s without a record) of importers of the module that no stage
 with another copy holds; ties keep the first copy. Modules are known by the last component of
-their name (the .ltar header), so a shared last component can only overcount.
+their name (the .ltar header), so a shared last component can only overcount. --list appends the
+mappings it unstaged to FILE (the schema line, then one `[input hash, output]` line each, the one
+Lake's cache kept first), for the full gate's assemble job (scripts/lake-trace-outputs.py,
+scripts/lake-stage.py --skip).
 """
 import argparse, collections, importlib.util, json, os, pathlib, shutil, subprocess, sys, tempfile
 
@@ -104,6 +107,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("stages")
     ap.add_argument("--root", default=str(ROOT), help="workspace whose modules and peaks to use")
+    ap.add_argument("--list", metavar="FILE", help="append the staged artifact file names to FILE")
     a = ap.parse_args()
     root = pathlib.Path(a.root).resolve()
     stages = read_stages(a.stages)
@@ -124,6 +128,10 @@ def main():
             dirs.insert(0, pathlib.Path(tmp))
         for d in dirs:
             subprocess.run(["lake", "cache", "unstage", str(d)], cwd=root, check=True)
+    if a.list and stages:
+        pairs = [(h, o) for h, o, _, _ in kept] + [(h, o) for _, _, e in stages for h, o in e.items()]
+        with open(a.list, "a") as f:
+            f.write("\n".join([stages[0][1], *(json.dumps(p, separators=(",", ":")) for p in pairs)]) + "\n")
     print(f"unstaged {len(stages)} staging directories")
     return 0
 
