@@ -5,6 +5,7 @@ import FV.Backend.Proof.KillGenDefs
 import FV.Backend.Proof.TermSetRootsDefs
 import FV.Backend.Proof.TermSetData
 import FV.Backend.Proof.IselShpBaseFactsDefs
+import FV.Backend.Proof.KernelTab
 
 /-!
 # Killed vregs of the ISLE lowering: the certificates over the rule tables
@@ -42,40 +43,81 @@ def ruleOkB (L : List TermId) (rl : Rule) : Bool :=
 def tabOkB (L : List TermId) : Bool :=
   L.all fun t => killOracles.contains t || (program.rulesOf t).all (ruleOkB L)
 
+/-! The certificates evaluate `ruleOkB` with bit masks (`KernelTab.lean`): membership in the term
+set and the variants with killed defs among the terms of `program`. -/
+
+/-- Is the term a variant with killed defs? -/
+def killVOf (term : Term) : Bool :=
+  match term.kind with
+  | .enumVariant k => isKVariant k
+  | _ => false
+
+/-- The variants with killed defs among the terms of `program`, as a bit mask. -/
+def killVMask : Nat := idxMask killVOf program.terms.toList
+
+theorem killCallB_eq (ty : TypeId) (t : TermId) :
+    killCallB ty t = !(ty == tyMInst && killVMask.testBit t) := by
+  unfold killCallB killVMask Program.term?
+  rw [testBit_idxMask, ← Array.getElem?_toList]
+  cases program.terms.toList[t]? with
+  | none => simp
+  | some term =>
+    simp only [Option.map_some, Option.getD_some, killVOf]
+    split <;> simp_all
+
+/-- `ruleOkB` on the masks (`m`: the term set). -/
+def ruleOkM (m : Nat) (rl : Rule) : Bool :=
+  (ruleTerms rl).all (fun u => m.testBit u) &&
+    (ruleTys rl).all fun q => !(q.1 == tyMInst && killVMask.testBit q.2)
+
+theorem ruleOkB_eq (L : List TermId) : ruleOkB L = ruleOkM (natMask L) := by
+  funext rl
+  simp only [ruleOkB, ruleOkM, testBit_natMask, killCallB_eq]
+
+/-- `killTabS` and `killTabB` as bit masks. -/
+def killMaskS : Nat := natMask killTabS
+def killMaskB : Nat := natMask killTabB
+
 theorem tabOkB_S : tabOkB killTabS = true := by
-  simp only [tabOkB, killTabS, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
+  unfold tabOkB
+  rw [ruleOkB_eq, show natMask killTabS = killMaskS from rfl]
+  simp only [killTabS, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem tabOkB_B : tabOkB killTabB = true := by
-  simp only [tabOkB, killTabB, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
+  unfold tabOkB
+  rw [ruleOkB_eq, show natMask killTabB = killMaskB from rfl]
+  simp only [killTabB, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem rootS_ok : (program.rulesOf TId.lower).all
     (fun rl => killExcl.contains rl.id || ruleOkB killTabS rl) = true := by
-  rw [show program.rulesOf TId.lower = R.«lower» from rfl, R.«lower»]
+  rw [ruleOkB_eq, show natMask killTabS = killMaskS from rfl,
+    show program.rulesOf TId.lower = R.«lower» from rfl, R.«lower»]
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem rootB_ok : (program.rulesOf TId.lower_branch).all (ruleOkB killTabB) = true := by
-  rw [show program.rulesOf TId.lower_branch = R.«lower_branch» from rfl, R.«lower_branch»]
+  rw [ruleOkB_eq, show natMask killTabB = killMaskB from rfl,
+    show program.rulesOf TId.lower_branch = R.«lower_branch» from rfl, R.«lower_branch»]
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem oracles_ok : killOracles.all (fun t => killTabS.contains t && killTabB.contains t) = true := by
   simp only [killOracles, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem noX_ok : (killTabS ++ killTabB).all (fun t => t != TId.«MInst.AtomicRMWLoop» &&
     t != TId.«MInst.AtomicCASLoop» && t != TId.«MInst.JTSequence» && t != TId.invalid_reg) = true := by
   simp only [List.all_append, killTabS, killTabB, List.all_cons, List.all_nil,
     Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 /-- The term-level form of the variant condition. -/
 def varOkB (t : TermId) : Bool :=
@@ -90,7 +132,7 @@ theorem variants_ok : (killTabS ++ killTabB).all varOkB = true := by
   simp only [List.all_append, killTabS, killTabB, List.all_cons, List.all_nil,
     Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 /-- `nop`'s right-hand side calls no `partial` term. -/
 theorem totalE_nop : Cov.totalE program rule_lower_78.rhs = true := by decide +kernel
