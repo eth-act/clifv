@@ -119,7 +119,8 @@ jobs:
           # one cargo fv deps job per test target (lib, bins, tests); the verdict job merges them.
           # `cargo test --test T` also builds the package's binaries: the test jobs check only their
           # test executables (`--exe-kind test`), and one more job of the first test's command
-          # (`--no-run --exe-kind bin`) checks the binaries, so no job checks two executables
+          # (`--no-run --exe-kind bin`) checks the binaries, so no job checks two executables. The
+          # `--test` jobs first (the largest executables), for when runners are scarce
           set -o pipefail
           targets=$(cd examples/deps && cargo metadata --no-deps --format-version 1 | jq -c '
             [.packages[] | . as $p | any($p.targets[]; .kind[0] == "bin") as $bins
@@ -129,7 +130,7 @@ jobs:
                    fv: (if $bins and .kind[0] == "test" then "--exe-kind test" else "" end)}] as $t
              | $t + (if $bins then [$t[] | select(.name | startswith("test-"))][:1]
                        | map({name: "bins-\($p.name)", args: "\(.args) --no-run", fv: "--exe-kind bin"}) else [] end)]
-            | flatten | unique_by(.args)')
+            | flatten | unique_by(.args) | sort_by(.args | startswith("--test") | not)')
           [[ $targets != '[]' ]] || { echo "::error::examples/deps has no test target"; exit 1; }
           echo "deps targets: $targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -1158,10 +1159,16 @@ jobs:
           path: .lake/build/bin
       - name: Tools
         timeout-minutes: 35
+        # the pinned nightly next to the apt packages; rustc-dev only builds cg_clif, which
+        # scripts/build-cg-clif.sh installs itself when the cache below misses
         run: |
-          .github/scripts/apt-install.sh qemu-user-static llvm-18
           rustup toolchain install nightly-2026-09-26 --profile minimal \
-            --component rustc-dev --target aarch64-unknown-linux-musl
+            --target aarch64-unknown-linux-musl > "$RUNNER_TEMP/rustup.log" 2>&1 &
+          nightly=$!
+          .github/scripts/apt-install.sh qemu-user-static llvm-18
+          rc=0; wait "$nightly" || rc=$?
+          cat "$RUNNER_TEMP/rustup.log"
+          (( rc == 0 ))
           rustup target add aarch64-unknown-linux-musl
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1174,7 +1181,10 @@ jobs:
           key: full-gate-rust-cargo-fv-${{ hashFiles('rust/rust-toolchain.toml', 'rust/**/Cargo.lock', 'scripts/build-cg-clif.sh', 'scripts/patches/cg-clif-extnames.patch') }}
       - name: Build cg_clif and cargo fv
         run: |
-          scripts/build-cg-clif.sh
+          # the cache key covers what the cg_clif build depends on (the script with the pinned
+          # nightly, the patch), so a restored build is this commit's; the script would rebuild it
+          # anyway (20 s: its patch step touches the sources)
+          if [[ ! -f target/cg_clif/unwind/librustc_codegen_cranelift.so ]]; then scripts/build-cg-clif.sh; fi
           (cd rust && cargo build --release -p cargo-fv -p clif-data-export -p lean-regalloc)
           chmod +x .lake/build/bin/*
           for t in lean-backend lean-link clif-decode link-check lean-ld; do test -x ".lake/build/bin/$t"; done
