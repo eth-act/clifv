@@ -6,6 +6,7 @@ import FV.Backend.Proof.KillGenDefs
 import FV.Backend.Proof.TermSetRootsDefs
 import FV.Backend.Proof.TermSetData
 import FV.Backend.Proof.IselContractDefs
+import FV.Backend.Proof.KernelTab
 
 /-!
 # The ISLE call inversion per run: the certificates over the rule tables
@@ -42,23 +43,59 @@ def callSiteB (ty : TypeId) (t : TermId) : Bool :=
 def callRuleOkB (rl : Rule) : Bool :=
   (ruleTerms rl).all (callTab.contains ·) && (ruleTys rl).all fun q => callSiteB q.1 q.2
 
+/-! The certificates evaluate `callRuleOkB` with bit masks (`KernelTab.lean`): `callTab` membership
+and the call variant terms of `program.terms`. -/
+
+/-- Is the term a `Call`/`CallInd` variant? -/
+def callVOf (term : Term) : Bool :=
+  match term.kind with
+  | .enumVariant k => isCallV k
+  | _ => false
+
+/-- `callTab` as a bit mask. -/
+def callMask : Nat := natMask callTab
+
+/-- The call variant terms of `program` as a bit mask. -/
+def callVMask : Nat := idxMask callVOf program.terms.toList
+
+theorem callSiteB_eq (ty : TypeId) (t : TermId) :
+    callSiteB ty t = !(ty == tyMInst && callVMask.testBit t) := by
+  unfold callSiteB callVMask Program.term?
+  rw [testBit_idxMask, ← Array.getElem?_toList]
+  cases program.terms.toList[t]? with
+  | none => simp
+  | some term =>
+    simp only [Option.map_some, Option.getD_some, callVOf]
+    split <;> simp_all
+
+/-- `callRuleOkB` on the masks. -/
+def callRuleOkM (rl : Rule) : Bool :=
+  (ruleTerms rl).all (fun u => callMask.testBit u) &&
+    (ruleTys rl).all fun q => !(q.1 == tyMInst && callVMask.testBit q.2)
+
+theorem callRuleOkB_eq : callRuleOkB = callRuleOkM := by
+  funext rl
+  simp only [callRuleOkB, callRuleOkM, callMask, testBit_natMask, callSiteB_eq]
+
 theorem callTab_closedB : callTab.all (fun t => (program.rulesOf t).all callRuleOkB) = true := by
+  rw [callRuleOkB_eq]
   simp only [callTab, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem callRootS_ok :
     (program.rulesOf TId.lower).all (fun rl => callExcl.contains rl.id || callRuleOkB rl) = true := by
-  rw [show program.rulesOf TId.lower = R.«lower» from rfl, R.«lower»]
+  rw [callRuleOkB_eq, show program.rulesOf TId.lower = R.«lower» from rfl, R.«lower»]
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem callRootB_ok :
     (program.rulesOf TId.lower_branch).all (fun rl => !closureRoot rl || callRuleOkB rl) = true := by
-  rw [show program.rulesOf TId.lower_branch = R.«lower_branch» from rfl, R.«lower_branch»]
+  rw [callRuleOkB_eq, show program.rulesOf TId.lower_branch = R.«lower_branch» from rfl,
+    R.«lower_branch»]
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 end E2E.LinkCheck

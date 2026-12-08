@@ -1,5 +1,6 @@
 import FV.Backend.Proof.DefGenDom
 import FV.Backend.Proof.TermSetData
+import FV.Backend.Proof.KernelTab
 
 /-!
 # Definedness of the ISLE runs: the certificates over the rule tables
@@ -30,10 +31,30 @@ def termOkB (t : TermId) : Bool :=
         aRule program (term.args.map (tyA true)) (tyA (zp.contains t) term.ret) rl
     | none => true
 
+/-! The certificates evaluate `defTab` membership with a bit mask (`KernelTab.lean`). -/
+
+/-- `defTab` as a bit mask. -/
+def defMask : Nat := natMask defTab
+
+/-- `termOkB` on the mask. -/
+def termOkM (t : TermId) : Bool :=
+  oracles.contains t || (wrapper program t).isSome ||
+    match program.term? t with
+    | some term => (program.rulesOf t).all fun rl =>
+        (ruleTerms rl).all (fun u => defMask.testBit u) &&
+        aRule program (term.args.map (tyA false)) (tyA false term.ret) rl &&
+        aRule program (term.args.map (tyA true)) (tyA (zp.contains t) term.ret) rl
+    | none => true
+
+theorem termOkB_eq : termOkB = termOkM := by
+  funext t
+  simp only [termOkB, termOkM, defMask, testBit_natMask]
+
 theorem defTab_termOk : defTab.all termOkB = true := by
+  rw [termOkB_eq]
   simp only [defTab, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 theorem oracles_ok : oracles.all (defTab.contains ·) = true := by
   simp only [oracles, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
@@ -45,18 +66,20 @@ set_option maxHeartbeats 40000000 in
 theorem rootLower_ok : (program.rulesOf TId.lower).all (fun rl => defExcl.contains rl.id ||
     ((ruleTerms rl).all (defTab.contains ·) &&
       aRule program [.cl true false] (.cl false false) rl)) = true := by
+  simp only [← testBit_natMask defTab, show natMask defTab = defMask from rfl]
   rw [show program.rulesOf TId.lower = R.«lower» from rfl, R.«lower»]
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 set_option maxHeartbeats 40000000 in
 theorem rootBranch_ok : (program.rulesOf TId.lower_branch).all (fun rl =>
     (ruleTerms rl).all (defTab.contains ·) &&
       aRule program [.cl true false, .cl false false] (.cl false false) rl) = true := by
+  simp only [← testBit_natMask defTab, show natMask defTab = defMask from rfl]
   rw [show program.rulesOf TId.lower_branch = R.«lower_branch» from rfl, R.«lower_branch»]
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 end Backend.Proof.DefGen

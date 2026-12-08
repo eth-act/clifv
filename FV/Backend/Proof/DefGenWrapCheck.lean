@@ -1,4 +1,5 @@
 import FV.Backend.Proof.DefGenDom
+import FV.Backend.Proof.KernelTab
 
 /-!
 # Definedness of the ISLE runs: the constructor-tree terms are internal
@@ -33,6 +34,6 @@ theorem wrapper_internal_ok :
     cbv
   simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
   repeat' apply And.intro
-  all_goals decide +kernel
+  decide_groups 10
 
 end Backend.Proof.DefGen

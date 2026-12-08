@@ -16,12 +16,33 @@ namespace Opt.Proof
 open Isle Isle.Opt Clif
 attribute [local implicit_reducible] Ty.width
 
--- Keep all three types symbolic while evaluating the original guards. In
--- particular the constant presentation excludes i128 only for the two amounts. The made
--- constant's type is split on `isInt` on demand (`RuleIntRetry.lean`): at a float type
--- `iconst_u` has no rule.
+-- The right-hand side `iconst_u kty shift_amt`, splitting the made constant's type on `isInt` on
+-- demand (`RuleIntRetry.lean`): at a float type `iconst_u` has no rule.
 set_option hygiene false in
-macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
+macro "shifts_const_rhs_w" : tactic => `(tactic|
+  opt_int_retry rule_rhs_w [tyBits_fixed, Interp.matchAll.eq_1, Interp.matchAll.eq_2,
+    tyInt_ofClif_notInt])
+
+-- The composition lemmas, in either orientation.
+macro "shifts_const_close" : tactic => `(tactic| first
+  | (symm; apply shifts_const_ishl; assumption)
+  | (apply shifts_const_ishl; assumption)
+  | (symm; apply shifts_const_ushr; assumption)
+  | (apply shifts_const_ushr; assumption)
+  | (symm; apply shifts_const_sshr; assumption)
+  | (apply shifts_const_sshr; assumption)
+  | (symm; apply shifts_const_ishl_zero; assumption)
+  | (apply shifts_const_ishl_zero; assumption)
+  | (symm; apply shifts_const_ushr_zero; assumption)
+  | (apply shifts_const_ushr_zero; assumption))
+
+-- Keep all three types symbolic while evaluating the original guards. In
+-- particular the constant presentation excludes i128 only for the two amounts. `rhs` evaluates
+-- the right-hand side (the rules below the width make a constant, the others zero). The
+-- composition lemmas are tried at reducible transparency first: a lemma of the wrong
+-- orientation or shift otherwise fails only after unfolding the shifts (about 15 s per goal).
+set_option hygiene false in
+macro "shifts_const_prefix " r:ident rhs:tactic : tactic => `(tactic| (
   rule_intro $r
   rule_lhs_g hG
   all_goals try opt_den_subst
@@ -40,9 +61,7 @@ macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
   all_goals subst_vars
   all_goals opt_split_i128
   all_goals try contradiction
-  all_goals first
-  | rule_scalar_zero_rhs
-  | opt_int_retry rule_rhs_w [tyBits_fixed, Interp.matchAll.eq_1, Interp.matchAll.eq_2, tyInt_ofClif_notInt]
+  all_goals $rhs:tactic
   all_goals opt_some_subst
   all_goals try opt_den_subst
   all_goals (apply GraphOk.make_val hG (by opt_P); opt_node_x)
@@ -52,34 +71,24 @@ macro "shifts_const_prefix " r:ident : tactic => `(tactic| (
   all_goals try simp (disch := assumption) only [ofInt_asI64_low, Sem.binary,
     Sem.uextend, Sem.sextend, BitVec.setWidth_zero,
     BitVec.ofInt_ofNat, shifts_const_mask, shifts_const_sum]
-  all_goals first
-    | (symm; apply shifts_const_ishl; assumption)
-    | (apply shifts_const_ishl; assumption)
-    | (symm; apply shifts_const_ushr; assumption)
-    | (apply shifts_const_ushr; assumption)
-    | (symm; apply shifts_const_sshr; assumption)
-    | (apply shifts_const_sshr; assumption)
-    | (symm; apply shifts_const_ishl_zero; assumption)
-    | (apply shifts_const_ishl_zero; assumption)
-    | (symm; apply shifts_const_ushr_zero; assumption)
-    | (apply shifts_const_ushr_zero; assumption)))
+  all_goals first | with_reducible shifts_const_close | shifts_const_close))
 
 /-- `shifts.isle:161`: repeated logical right shifts below the width. -/
 theorem ok_rule_shifts_161 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_161 := by
-  shifts_const_prefix rule_shifts_161
+  shifts_const_prefix rule_shifts_161 (first | shifts_const_rhs_w | rule_scalar_zero_rhs)
 
 set_option maxHeartbeats 12000000 in
 /-- `shifts.isle:170`: repeated arithmetic right shifts below the width. -/
 theorem ok_rule_shifts_170 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_170 := by
-  shifts_const_prefix rule_shifts_170
+  shifts_const_prefix rule_shifts_170 (first | shifts_const_rhs_w | rule_scalar_zero_rhs)
 
 /-- `shifts.isle:184`: repeated left shifts reaching the width are zero. -/
 theorem ok_rule_shifts_184 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_184 := by
-  shifts_const_prefix rule_shifts_184
+  shifts_const_prefix rule_shifts_184 (first | rule_scalar_zero_rhs | shifts_const_rhs_w)
 
 /-- `shifts.isle:193`: repeated logical right shifts reaching the width are zero. -/
 theorem ok_rule_shifts_193 {p : Isle.Program} (hd : Data p) : RuleOk p rule_shifts_193 := by
-  shifts_const_prefix rule_shifts_193
+  shifts_const_prefix rule_shifts_193 (first | rule_scalar_zero_rhs | shifts_const_rhs_w)
 
 -- Joint-premise witnesses retain the actual unsigned immediate cast, both
 -- presented amount constants, masked wrapping addition, guard and conclusion.
