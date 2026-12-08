@@ -192,7 +192,7 @@ def main():
     ap.add_argument("--max-cut-candidates", type=int, default=300,
                     help="simulate at most this many wave cut candidates, those whose waves' "
                          "critical-path lengths differ least (0: all)")
-    ap.add_argument("--estimate-slack", type=float, default=0.03,
+    ap.add_argument("--estimate-slack", type=float, default=0.01,
                     help="take the plan that builds least among those whose estimate is at most "
                          "this fraction above the fastest's")
     ap.add_argument("--single-shard-max", type=float, default=2700,
