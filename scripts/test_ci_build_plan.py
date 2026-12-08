@@ -386,6 +386,44 @@ class Estimates(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no targets", r.stderr)
 
+    def test_shared_imports_built_in_fewer_shards(self):
+        # two diamonds, each a 600 s import under four 300 s sinks, in one wave of two shards:
+        # the balanced packing mixed a sink of the second into the first shard, so both shards
+        # built FV.H2; packing by closure overlap builds each import once, the wave as long
+        self.tree({"FV.H1": [], "FV.H2": [], **{f"FV.A{i}": ["FV.H1"] for i in range(4)},
+                   **{f"FV.B{i}": ["FV.H2"] for i in range(4)}},
+                  {"FV.H1": 600, "FV.H2": 600, **{f"FV.{g}{i}": 300 for g in "AB" for i in range(4)}})
+        plan = self.plan("--waves", 1, "--shards", 2, "--single-shard-max", 0)
+        self.assertEqual(sorted(sorted(s["modules"]) for s in plan["waves"][0]),
+                         [["FV.A0", "FV.A1", "FV.A2", "FV.A3", "FV.H1"],
+                          ["FV.B0", "FV.B1", "FV.B2", "FV.B3", "FV.H2"]])
+        self.assertEqual(max(s["estimate_s"] for s in plan["waves"][0]), 1200)
+
+    def test_packing_keeps_the_limits(self):
+        # one 600 s import under twelve 600 s sinks: the balanced packing used three shards
+        # (the import built three times); two shards are as fast, one would take 3000 s
+        self.tree({"FV.H": [], **{f"FV.S{i:02}": ["FV.H"] for i in range(12)}},
+                  {"FV.H": 600, **{f"FV.S{i:02}": 600 for i in range(12)}})
+        for shards, want in (4, 2), (1, 1):
+            plan = self.plan("--waves", 1, "--shards", shards, "--single-shard-max", 0)
+            wave = plan["waves"][0]
+            self.assertEqual(len(wave), want)
+            self.assertEqual({m for s in wave for m in s["modules"]},
+                             {"FV.H", *(f"FV.S{i:02}" for i in range(12))})
+            self.assertEqual(max(s["estimate_s"] for s in wave), 1800 if shards > 1 else 3000)
+
+    def test_estimate_slack(self):
+        # one shard builds both imports once but takes 2400 s (plan 2550 s); two shards take
+        # 2100 s (plan 2250 s) and build FV.H1 twice: the leaner plan only within the slack
+        both = ["FV.H0", "FV.H1"]
+        imps = [both, both, ["FV.H1"], ["FV.H1"], ["FV.H1"], ["FV.H1"], both, both]
+        secs = [600, 900, 900, 600, 100, 600, 100, 300]
+        self.tree({"FV.H0": [], "FV.H1": [], **{f"FV.S{i}": m for i, m in enumerate(imps)}},
+                  {"FV.H0": 900, "FV.H1": 900, **{f"FV.S{i}": s for i, s in enumerate(secs)}})
+        for slack, est, shards in (0.1, 2250, 2), (0.15, 2550, 1):
+            plan = self.plan("--waves", 1, "--shards", 4, "--single-shard-max", 0, "--estimate-slack", slack)
+            self.assertEqual((plan["estimate_s"], len(plan["waves"][0])), (est, shards))
+
 
 class Profiles(unittest.TestCase):
     def test_three_and_four_columns(self):

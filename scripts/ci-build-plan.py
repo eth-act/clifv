@@ -27,12 +27,17 @@ come from the earlier waves' cache artifacts. The wave cut candidates are every 
 to --waves - 1 cut points, taken from fractions of the critical path and from the times just after
 the 10 most expensive shared imports (hubs) finish (so a hub is built once in an earlier wave, not
 in every shard of a later one); above --max-cut-candidates, those whose waves' critical-path
-lengths differ least are kept. Each is simulated with the recorded per-module peaks and seconds
+lengths differ least are kept. The sinks of each wave are packed into shards in several ways:
+balanced (the wave as short as the packing's estimate allows), and by closure overlap (each sink
+joins the shard that has to build least of its imports on top, within that length or somewhat
+more; then sinks move to shards that need less of their imports built again), so that fewer shards
+build a shared import. Each packing is simulated with the recorded per-module peaks and seconds
 (the --profile TSVs, later ones overriding earlier ones; a module without a record costs its row
 in scripts/lake-module-peaks.tsv, else the median recorded seconds of its library) and the
-scheduler limits CI uses (lake-serial-build.py --budget/--heavy/--max-jobs/--mem-model), and the
-fastest is written. A plan of at most --single-shard-max serial runner seconds is one shard in
-one wave.
+scheduler limits CI uses (lake-serial-build.py --budget/--heavy/--max-jobs/--mem-model); of the
+plans (cuts and a packing per wave) at most --estimate-slack slower than the fastest, the one
+that builds the least module runner time in all is written. A plan of at most
+--single-shard-max serial runner seconds is one shard in one wave.
 
 Output (--out): JSON {"base", "all", "planned", "estimate_s", "waves": [[{"modules": [...],
 "estimate_s"}, ...], ...]} with exactly --waves entries (later ones may be empty; with
@@ -187,6 +192,9 @@ def main():
     ap.add_argument("--max-cut-candidates", type=int, default=300,
                     help="simulate at most this many wave cut candidates, those whose waves' "
                          "critical-path lengths differ least (0: all)")
+    ap.add_argument("--estimate-slack", type=float, default=0.01,
+                    help="take the plan that builds least among those whose estimate is at most "
+                         "this fraction above the fastest's")
     ap.add_argument("--single-shard-max", type=float, default=2700,
                     help="a plan of at most this many serial runner seconds is one shard in one wave")
     ap.add_argument("--budget", default="15G")
@@ -314,13 +322,15 @@ def main():
     cp = max((est[m] + secs[m] for m in planned), default=0.0)
     pos = {m: i for i, m in enumerate(order)}
 
-    def work(ms):
-        # a module whose cap fits a runner's budget split over its job slots runs beside
-        # --max-jobs others; a heavier one counts as running alone
-        return sum(secs[x] / (1 if caps[x] > budget / a.max_jobs else a.max_jobs) for x in ms)
+    # a module whose cap fits a runner's budget split over its job slots runs beside
+    # --max-jobs others; a heavier one counts as running alone
+    weight = {m: secs[m] / (1 if caps[m] > budget / a.max_jobs else a.max_jobs) for m in planned}
 
-    def is_heavy(m):
-        return peak[m] > heavy or caps[m] > budget
+    def work(ms):
+        return sum(map(weight.__getitem__, ms))
+
+    heavies = {m for m in planned if peak[m] > heavy or caps[m] > budget}
+    is_heavy = heavies.__contains__
 
     def simulate(todo):
         """Wall seconds of lake-serial-build.py on `todo` (imports outside it are built)."""
@@ -361,8 +371,9 @@ def main():
     wave_memo = {}
 
     def wave(lo, hi):
-        """The shards of the wave holding by_est[lo:hi] (the modules with c0 <= est < c1),
-        as [(modules, simulated seconds)]; memoized, since cut candidates share waves."""
+        """Packings of the wave holding by_est[lo:hi] (the modules with c0 <= est < c1) into
+        shards, as [(shards [(modules, simulated seconds)], longest shard, built seconds)];
+        memoized, since cut candidates share waves."""
         if (lo, hi) in wave_memo:
             return wave_memo[lo, hi]
         wm = set(by_est[lo:hi])
@@ -381,25 +392,92 @@ def main():
                 longest[x] = secs[x] + max((longest[d] for d in deps[x] if d in c), default=0)
             path[s] = longest[s]
         sinks.sort(key=lambda s: (-sum(secs[x] for x in clos[s]), s))
-        # greedy, biggest sinks first: join the shard whose estimate (longest import path,
-        # or work spread over the slots a runner's memory allows) grows least, as long as
-        # that does not raise the wave's longest shard; otherwise open a new shard
-        shards = []  # [modules, work, longest path]
-        for s in sinks:
-            best = None
-            for i, (ms, w, lp) in enumerate(shards):
-                nw = w + work(clos[s] - ms)
-                cost = max(nw, lp, path[s])
-                if best is None or cost < best[0]:
-                    best = (cost, i, nw)
-            longest = max((max(w, lp) for _, w, lp in shards), default=0.0)
-            if best is None or (best[0] > longest and len(shards) < a.shards):
-                shards.append([set(clos[s]), work(clos[s]), path[s]])
-            else:
-                ms, _, lp = shards[best[1]]
+
+        def pack(limit):
+            """Greedy, biggest sinks first. limit None: join the shard whose estimate (longest
+            import path, or work spread over the slots a runner's memory allows) grows least,
+            as long as that does not raise the wave's longest shard; otherwise open a new
+            shard. limit T: join, of the shards whose estimate stays at most T, the one that
+            has to build the least of the sink's closure on top (an import several shards
+            need is built in each); open a new shard only when none has room."""
+            shards = []  # [modules, work, longest path, sinks]
+            for s in sinks:
+                best = fit = None
+                for i, (ms, w, lp, _) in enumerate(shards):
+                    add = work(clos[s] - ms)
+                    cost = max(w + add, lp, path[s])
+                    if best is None or cost < best[0]:
+                        best = (cost, i, w + add)
+                    if limit is not None and cost <= limit and (fit is None or (add, cost) < fit[:2]):
+                        fit = (add, cost, i, w + add)
+                if fit:
+                    best = fit[1:]
+                elif best is None or len(shards) < a.shards and (
+                        limit is not None or best[0] > max(max(w, lp) for _, w, lp, _ in shards)):
+                    shards.append([set(clos[s]), work(clos[s]), path[s], [s]])
+                    continue
+                ms, _, lp, ss = shards[best[1]]
                 ms |= clos[s]
-                shards[best[1]] = [ms, best[2], max(lp, path[s])]
-        res = wave_memo[lo, hi] = [(ms, simulate(ms)) for ms, _, _ in shards]
+                shards[best[1]] = [ms, best[2], max(lp, path[s]), ss + [s]]
+            if limit is not None:
+                refine(shards, limit)
+            return [sh for sh in shards if sh[3]]
+
+        def refine(shards, limit):
+            """Move a sink to another shard when that shard builds less of its closure on top
+            than its own shard builds for it alone, and stays within `limit`."""
+            cnt = [collections.Counter(x for s in ss for x in clos[s]) for _, _, _, ss in shards]
+            where = {s: i for i, sh in enumerate(shards) for s in sh[3]}
+            for _ in range(2):
+                moved = False
+                for s in reversed(sinks):
+                    i = where[s]
+                    own = [x for x in clos[s] if cnt[i][x] == 1]
+                    rem = work(own)
+                    best = None
+                    for j, (ms, w, lp, _) in enumerate(shards):
+                        if j == i or not shards[j][3]:
+                            continue
+                        add = work(clos[s] - ms)
+                        if add < rem and max(w + add, lp, path[s]) <= limit and (best is None or add < best[0]):
+                            best = (add, j)
+                    if best is None:
+                        continue
+                    add, j = best
+                    cnt[i].subtract(clos[s])
+                    for x in own:
+                        del cnt[i][x]
+                    cnt[j].update(clos[s])
+                    src, dst = shards[i], shards[j]
+                    src[0].difference_update(own)
+                    src[3].remove(s)
+                    src[1] -= rem
+                    src[2] = max((path[r] for r in src[3]), default=0.0)
+                    dst[0] |= clos[s]
+                    dst[1] += add
+                    dst[2] = max(dst[2], path[s])
+                    dst[3].append(s)
+                    where[s] = j
+                    moved = True
+                if not moved:
+                    break
+
+        # the balanced packing sets the wave's length; packing to that length by closure
+        # overlap builds the shared imports in fewer shards, on fewer runners, sometimes a
+        # little longer (the simulation, not the packing's estimate, says), and so does
+        # packing to somewhat more than that length: all are options
+        res, seen, sims = [], set(), {}
+        balanced = pack(None)
+        lim = max(max(w, lp) for _, w, lp, _ in balanced)
+        for shards in balanced, *(pack(lim * f) for f in (1.0, 1.15, 1.3)):
+            keys = [frozenset(ms) for ms, _, _, _ in shards]
+            if frozenset(keys) in seen:
+                continue
+            seen.add(frozenset(keys))
+            sim = [(ms, sims[k] if k in sims else sims.setdefault(k, simulate(ms)))
+                   for (ms, _, _, _), k in zip(shards, keys)]
+            res.append((sim, max(t for _, t in sim), sum(secs[x] for ms, _ in sim for x in ms)))
+        wave_memo[lo, hi] = res
         return res
 
     def bounds(cuts):
@@ -408,9 +486,9 @@ def main():
         return tuple((lo, hi) for lo, hi in zip(idx, idx[1:]) if lo < hi)
 
     def split(cuts):
-        waves = [wave(lo, hi) for lo, hi in bounds(cuts)]
-        total = sum(max(t for _, t in w) + a.wave_overhead for w in waves)
-        return total, waves
+        """[(estimate, built seconds, waves)] for each choice of a packing per wave of `cuts`."""
+        return [(sum(t + a.wave_overhead for _, t, _ in ch), sum(b for _, _, b in ch), [w for w, _, _ in ch])
+                for ch in itertools.product(*(wave(lo, hi) for lo, hi in bounds(cuts)))]
 
     best = None
     serial = sum(secs.values())
@@ -439,10 +517,13 @@ def main():
                 lens = [y - x for x, y in zip(cuts, cuts[1:] + [cp])]
                 return max(lens) - min(lens)
             cands = sorted(cands, key=lambda c: (imbalance(c), c))[:a.max_cut_candidates]
-        for cuts in cands:
-            total, waves = split(cuts)
-            if len(waves) <= a.waves and (best is None or total < best[0]):
-                best = (total, waves, cuts)
+        # the fastest plan, or one at most --estimate-slack slower that builds less in all
+        plans = [(total, built, waves, cuts) for cuts in cands if len(bounds(cuts)) <= a.waves
+                 for total, built, waves in split(cuts)]
+        fastest = min(p[0] for p in plans)
+        total, _, waves, cuts = min((p for p in plans if p[0] <= fastest * (1 + a.estimate_slack)),
+                                    key=lambda p: (p[1], p[0]))
+        best = (total, waves, cuts)
     total, waves, cuts = best if best else (0.0, [], [])
     pad = [[] for _ in range(a.waves - len(waves))]
     planned_waves = [[{"modules": sorted(ms), "estimate_s": round(t)} for ms, t in w] for w in waves]
@@ -460,7 +541,9 @@ def main():
         if w:
             print(f"wave {i + 1}: {len(w)} shards, {sum(len(s['modules']) for s in w)} module builds, "
                   f"longest shard {max(s['estimate_s'] for s in w) / 3600:.2f} h")
-    print(f"estimate {total / 3600:.2f} h (cuts at {[round(c) for c in cuts]} s)")
+    built = sum(secs[x] for w in waves for ms, _ in w for x in ms)
+    print(f"estimate {total / 3600:.2f} h (cuts at {[round(c) for c in cuts]} s); module builds "
+          f"{built / 3600:.2f} runner-h, {(built - serial) / 3600:.2f} h of them repeated in other shards")
     if a.github_output:
         with open(os.environ["GITHUB_OUTPUT"], "a") as f:
             for i, w in enumerate(plan["waves"]):
