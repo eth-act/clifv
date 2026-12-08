@@ -230,8 +230,8 @@ jobs:
           RAM: ${{ vars.FULL_GATE_RAM || '15G' }}
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET || '15G' }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY || '12G' }}
-          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '3' }}
-          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'anon' }}
         run: |
           # without pipefail tee's status hides the planner's refusal (and any other failure of it)
           set -o pipefail
@@ -291,8 +291,8 @@ jobs:
           RAM: ${{ vars.FULL_GATE_RAM || '15G' }}
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET || '15G' }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY || '12G' }}
-          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '3' }}
-          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'anon' }}
         run: |
           set -o pipefail
           read -r -a exes <<< "$GATE_EXES"
@@ -617,8 +617,8 @@ jobs:
         env:
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY }}
-          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS }}
-          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL }}
+          FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'anon' }}
           BASE_ARTIFACT: ${{ needs.plan.outputs.exes-base-artifact }}
         run: |
           set -o pipefail
