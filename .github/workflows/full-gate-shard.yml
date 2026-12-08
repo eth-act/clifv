@@ -58,7 +58,7 @@ jobs:
           FV_CI_BUDGET: ${{ vars.FULL_GATE_BUDGET }}
           FV_CI_HEAVY: ${{ vars.FULL_GATE_HEAVY }}
           FV_CI_MAX_JOBS: ${{ vars.FULL_GATE_MAX_JOBS || '4' }}
-          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'anon' }}
+          FV_CI_MEM_MODEL: ${{ vars.FULL_GATE_MEM_MODEL || 'rss' }}
           FV_SHARD_REUSE: ${{ inputs.shard-reuse && '1' || '' }}
           # stage only the outputs built here (full-gate-shard.sh)
           FV_UNSTAGED_LIST: ${{ runner.temp }}/unstaged.jsonl

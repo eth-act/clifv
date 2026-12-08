@@ -1240,9 +1240,10 @@ mid-end is complete for every configuration: `Opt.optimize_complete_cfg`, `Opt.o
     and takes 57–97 min. Repository variables move the build to a larger runner:
     `FULL_GATE_RUNNER` (JSON `runs-on`), `FULL_GATE_SHARDS`, `FULL_GATE_BUDGET`, `FULL_GATE_HEAVY`,
     `FULL_GATE_MAX_JOBS` (default 4 Lean processes per runner), `FULL_GATE_RAM`, `FULL_GATE_TIME_SCALE`,
-    `FULL_GATE_MEM_MODEL` (default `anon`: module caps from the recorded anonymous memory; `rss`:
-    from peak RSS, which counts the shared `.olean` pages). Cold run 48143811469 with 4/`anon`
-    reached assemble in 3.58 h against 4.88 h with 3/`rss` (48083090801), no shard swapping.
+    `FULL_GATE_MEM_MODEL` (`rss`, the default, or `anon`: module caps from the recorded anonymous
+    memory; the shards read only the committed table, so `anon` acts only where it has a 4th column).
+    Cold run 48143811469 with 4 jobs reached assemble in 3.58 h against 4.88 h with 3 (48083090801),
+    no shard swapping (its shards used RSS caps).
 - When a WP lands, mark it here (`**done** (commit)`) and update §2.
 
 ## 8. Issues and claiming
