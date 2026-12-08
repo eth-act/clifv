@@ -713,7 +713,7 @@ pub fn linker_main(meta_json: &str, argv: Vec<OsString>) -> i32 {
     let _ = fs::remove_file(&exclude_file);
     let mut exclude: BTreeSet<String> = BTreeSet::new();
     let mut round = 0;
-    let (code, coverage, region, ld_args) = loop {
+    let (mut code, coverage, region, ld_args) = loop {
         round += 1;
         // `--lean-link`: the program part, one region the Lean linker writes after the link
         let part = if cfg.lean_link && full {
@@ -867,6 +867,12 @@ pub fn linker_main(meta_json: &str, argv: Vec<OsString>) -> i32 {
             meta.kind
         ));
         r.deferred = Some(output.display().to_string());
+        // not executable: a test that starts it (e.g. through CARGO_BIN_EXE_*) fails instead of
+        // running code no binary check covers
+        if let Err(e) = std::fs::set_permissions(&output, std::os::unix::fs::PermissionsExt::from_mode(0o644)) {
+            eprint_fv(&format!("{}: cannot clear the execute bit: {e}", output.display()));
+            code = 1;
+        }
         write_report(&cfg, &r);
     } else if code == 0 {
         let mut b = check_binary(&output);

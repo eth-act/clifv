@@ -379,6 +379,15 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
     if let Some(k) = exe_kind.as_deref().filter(|k| !matches!(*k, "bin" | "test")) {
         die(&format!("--exe-kind {k}: bin (binaries) or test (test harnesses)"));
     }
+    // a deferred executable has no region and no binary check: its outcomes must never count
+    if let Some(k) = exe_kind.as_deref() {
+        let no_run = cargo_args.iter().any(|a| a == "--no-run");
+        if (sub == "run" && k == "test") || (sub == "test" && k == "bin" && !no_run) {
+            die(&format!(
+                "--exe-kind {k} defers the executables `cargo {sub}` would run; add --no-run or use the other kind"
+            ));
+        }
+    }
     // #1119: the mid-end validator, on by default wherever the executable theorems cover it
     // (plain mode; with `--lean-link` only `--verified`, whose lean-link re-decides the pairs)
     let midval_applies = mode == Mode::Plain && (!lean_link || verified);
