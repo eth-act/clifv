@@ -11,7 +11,7 @@ use std::time::Instant;
 const USAGE: &str = "\
 usage: cargo fv <build|run|test> [--opt | --opt-proven-only] [--no-fallback] [--trap-replaced] [--keep-temps]
                                 [--panic-abort] [--members-only] [--no-binary-check] [--lean-link [--verified]]
-                                [--lean-ld | --rust-lld] [--build-std] [--no-midval]
+                                [--lean-ld | --rust-lld] [--build-std] [--no-midval] [--exe-kind bin|test]
                                 [cargo options] [-- args]
        cargo fv report [--functions] [--json] [--manifest-path PATH]
        cargo fv link-proof [--exe SUBSTR]… [--crate NAME] [--out DIR] [--lean FILE --module NAME]
@@ -80,6 +80,14 @@ Executables run under qemu-aarch64-static. After a build the report is in target
                       re-decides every pair (Link.midPairB) and names the theorem through the
                       validator (…_mid), about the unoptimised dumps' program. --no-midval:
                       separate target dir
+  --exe-kind KIND     only the executables of this kind (bin: binaries; test: test harnesses) get
+                      the region (--lean-link) and the binary check; the build's other
+                      executables are linked from their objects alone (cg_clif's code with
+                      --lean-link; do not run them) and printed as `deferred`. For one cargo
+                      target per job: `cargo test --test T` builds the package's binaries too,
+                      and a second build of the same command with `--no-run --exe-kind bin`
+                      checks them (the CI deps line); separate cargo fv stamp (changing it
+                      rebuilds every target crate)
   --functions         (report) list every function with its status and reason
   --json              (report) print target/fv-report.json
 
@@ -251,6 +259,8 @@ fn stamp_of(cfg: &Config, wrapper: &Path, backend: &str) -> String {
     for k in ["FV_SKIP", "FV_ONLY"] {
         s.push_str(&format!("{k}={}\n", std::env::var(k).unwrap_or_default()));
     }
+    // `--exe-kind`: an executable deferred in one build is fresh to cargo in the next
+    s.push_str(&format!("exe-kind={}\n", cfg.exe_kind.as_deref().unwrap_or_default()));
     for (d, p) in &cfg.pkg_skip {
         s.push_str(&format!("skip {} {p}\n", d.display()));
     }
@@ -327,8 +337,10 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
     let mut verified = false;
     let mut build_std = false;
     let mut midval: Option<bool> = None;
+    let mut exe_kind: Option<String> = None;
     let mut cargo_args = Vec::new();
-    for a in before {
+    let mut it = before.into_iter();
+    while let Some(a) = it.next() {
         match a.as_str() {
             "--opt" => mode = Mode::Opt,
             "--opt-proven-only" => mode = Mode::OptProven,
@@ -348,6 +360,8 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
             "--build-std" => build_std = true,
             "--midval" => midval = Some(true),
             "--no-midval" => midval = Some(false),
+            "--exe-kind" => exe_kind = Some(it.next().unwrap_or_else(|| die("--exe-kind needs a value: bin or test"))),
+            _ if a.starts_with("--exe-kind=") => exe_kind = Some(a["--exe-kind=".len()..].to_string()),
             _ => cargo_args.push(a),
         }
     }
@@ -361,6 +375,18 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
     }
     if lean_link && mode == Mode::Opt {
         die("--lean-link compiles with the proven mid-end rules only (lean-link --opt); use --opt-proven-only");
+    }
+    if let Some(k) = exe_kind.as_deref().filter(|k| !matches!(*k, "bin" | "test")) {
+        die(&format!("--exe-kind {k}: bin (binaries) or test (test harnesses)"));
+    }
+    // a deferred executable has no region and no binary check: its outcomes must never count
+    if let Some(k) = exe_kind.as_deref() {
+        let no_run = cargo_args.iter().any(|a| a == "--no-run");
+        if (sub == "run" && k == "test") || (sub == "test" && k == "bin" && !no_run) {
+            die(&format!(
+                "--exe-kind {k} defers the executables `cargo {sub}` would run; add --no-run or use the other kind"
+            ));
+        }
     }
     // #1119: the mid-end validator, on by default wherever the executable theorems cover it
     // (plain mode; with `--lean-link` only `--verified`, whose lean-link re-decides the pairs)
@@ -465,6 +491,7 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
         backend_serve: std::env::var("FV_BACKEND_SERVE").map_or(true, |v| v.trim() != "0"),
         serve_retire_mb: cargo_fv::config::parse_serve_retire_mb(std::env::var("FV_SERVE_RETIRE_MB").ok().as_deref())
             .unwrap_or_else(|e| die(&e)),
+        exe_kind,
     };
     let wrapper = std::env::current_exe()
         .ok()
@@ -646,6 +673,15 @@ fn cmd_cargo(sub: &str, rest: Vec<String>) -> i32 {
         if let Some(c) = &b.lean_link {
             eprintln!("cargo fv: lean-link {}: covered by {c}", b.path);
         }
+    }
+    // `--exe-kind`: the executables of the other kind, linked without the executable-level work;
+    // a gate that runs the builds of both kinds requires each of them checked in another build
+    // (scripts/gate-line-check.py --merge)
+    for p in report.units.iter().filter_map(|u| u.unit.deferred.as_ref()) {
+        eprintln!(
+            "cargo fv: executable {p}: deferred (--exe-kind {}): no region and no binary check in this build",
+            cfg.exe_kind.as_deref().unwrap_or_default()
+        );
     }
     // #1048: the verified functions `lean-link --verified` leaves out of an executable's region
     // (a per-function input condition fails): cg_clif's code is linked for them there, so the

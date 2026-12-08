@@ -66,16 +66,22 @@ in its `(logs: DIR)`):
   target/fv-report.json (the path its functions line names). The shards are merged into one log
   and the conditions above apply to it as to one run, with the example's pins unchanged (a
   missing shard fails them):
-    - every shard has exactly one `SAME` line with N > 0 (the merged N is the sum: each test
-      belongs to one target), and no `DIFFERENT` line;
+    - every shard has exactly one `SAME` line (N may be 0: a target without tests, or a shard that
+      only builds, `--no-run`; the merged N is the sum, above 0: each test belongs to one
+      target), and no `DIFFERENT` line;
     - executables (`binary check:`, the per-executable `binary` and `lean-link` lines) are counted
       once per path: a shard's `binary check:` line must agree with its own per-executable lines,
       and an executable built by several shards must have the same lines in each;
+    - an executable a shard defers (`cargo fv --exe-kind`: `cargo fv: executable PATH: deferred
+      …`, linked without the region and the binary check, e.g. the binaries `cargo test --test T`
+      builds) must have its per-executable lines in another shard; the merged log keeps the
+      deferred lines of the others, which fail as in one run;
     - the functions line counts compiled crates (rustc units), and every shard compiles the
       shared ones (the dependencies, the library) again, so its merged counts are those of the
       union of the shards' REPORT units by unit name (`<crate><extra-filename>`), not the sum of
       the lines. A unit in several shards must have equal counts in each, and each shard's
       REPORT totals must equal its functions line.
+  In one run (without --merge) a `deferred` executable line fails: no build of the line checks it.
 
 base-pins (run in the checkout): writes to OUT the expected counts of the base revision of this
 run, for `cargo-fv --base OUT`, and prints the revision. The base revision is never the tested
@@ -117,6 +123,8 @@ FV_LINE = re.compile(r"^\s*cargo fv\b|\bfv-rustc: ")
 FALLBACK = re.compile(r"cannot run|\bmissing\b|not checked|linking with rust-lld")
 COVERED = re.compile(r"^cargo fv: lean-link (/\S+): covered by ")
 LEFT_N = re.compile(r"; (\d+) function\(s\) outside the input conditions keep cg_clif's code")
+# `cargo fv --exe-kind`: an executable this build linked without the region and the binary check
+DEFERRED = re.compile(r"^cargo fv: executable (/\S+): deferred ")
 HERE = pathlib.Path(__file__).resolve().parent
 KNOWN = HERE / "gate-known-unverified.txt"
 EXPECTED = HERE / "gate-expected-counts.txt"
@@ -331,10 +339,12 @@ def merge_logs(logs):
     the (compare.sh log, fv log, fv-report.json) texts of every shard. The SAME lines become one
     with the summed outcomes; the per-executable lines are kept once per executable path and the
     binary check line counts those; the functions line counts the union of the reports' units.
-    Every other line is kept. A shard that cannot be merged is an error (no merged lines then)."""
+    Every other line is kept; a `deferred` executable line (cargo fv --exe-kind) only when no shard
+    checks that executable. A shard that cannot be merged is an error (no merged lines then)."""
     lines, fv, errors = [], [], []
     same_n = 0
     per_exe = {}           # (line kind, executable path) -> line, first shard wins
+    deferred = {}          # executable path -> a shard's `deferred` line
     units = {}             # unit name -> (functions, Lean-compiled, verified)
     for i, (text, fv_log, report) in enumerate(logs, 1):
         shard = text.splitlines()
@@ -342,7 +352,8 @@ def merge_logs(logs):
         counts = [COUNT.match(l) for l in shard if l.startswith("cargo fv: binary check:")]
         funcs = [m for m in map(FUNCS.match, shard) if m]
         exes = [m for m in map(EXE.match, shard) if m]
-        # a target without tests (the deps binary) has SAME: 0; the merged total must be above 0
+        # a target without tests or a build-only shard (--no-run) has SAME: 0; the merged total
+        # must be above 0
         if len(same) != 1 or same[0] is None:
             errors.append(f"shard {i}: {len(same)} SAME lines, want 1")
         else:
@@ -377,13 +388,18 @@ def merge_logs(logs):
         for u, c in sorted(got.items()):
             if units.setdefault(u, c) != c:
                 errors.append(f"shard {i}: unit {u} has other counts than in an earlier shard")
+        for m in filter(None, map(DEFERRED.match, shard)):
+            deferred.setdefault(m[1], m[0])
         lines += [l for l in shard if not (l.startswith(("SAME", "cargo fv: binary check:"))
-                                           or FUNCS.match(l) or EXE.match(l) or COVERED.match(l))]
+                                           or FUNCS.match(l) or EXE.match(l) or COVERED.match(l)
+                                           or DEFERRED.match(l))]
         fv.append(fv_log)
     if not errors:
         exes = [l for l in per_exe.values() if EXE.match(l)]
         verified_exes = sum(EXE.match(l)[2].startswith("verified: ") for l in exes)
         funcs_n, lean, verified = (sum(c[k] for c in units.values()) for k in range(3))
+        checked = {EXE.match(l)[1] for l in exes}
+        lines += [l for p, l in deferred.items() if p not in checked]
         lines += list(per_exe.values()) + [
             f"cargo fv: binary check: {verified_exes} of {len(exes)} executable(s) verified "
             f"(merged over {len(logs)} shards)",
@@ -420,6 +436,8 @@ def cargo_fv(example, text, lean_link, known=(), fv_log="", pinned=None, base=No
         fails.append("no function compiled by the Lean backend")
     fails += fallback_fails(fv_log, lean_link)
     fails += binary_fails(lines, list(known))
+    fails += [f"executable {exe_name(m[1])} ({m[1]}) deferred (cargo fv --exe-kind) and checked by no build "
+              "of this line" for m in filter(None, map(DEFERRED.match, lines))]
     got = measured(lines)
     fails += pin_fails(example, got, pinned, rise_ok)
     fails += base_fails(pinned, base)

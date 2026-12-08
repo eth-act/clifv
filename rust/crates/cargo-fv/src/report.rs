@@ -201,6 +201,10 @@ pub struct UnitReport {
     pub functions: Vec<FnReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub binary: Option<BinaryCheck>,
+    /// `--exe-kind`: the executable this unit linked without the executable-level work (another
+    /// kind's build checks it); set instead of `binary`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deferred: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -681,6 +685,7 @@ mod tests {
             cgu_errors: vec![],
             functions,
             binary: None,
+            deferred: None,
         }
     }
 

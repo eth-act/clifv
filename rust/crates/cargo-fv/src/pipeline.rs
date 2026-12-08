@@ -1352,6 +1352,7 @@ mod tests {
             midval: false,
             backend_serve: false,
             serve_retire_mb: crate::config::DEFAULT_SERVE_RETIRE_MB,
+            exe_kind: None,
         }
     }
 
