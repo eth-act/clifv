@@ -1,5 +1,6 @@
 import FV.Backend.Proof.KillBase
 import FV.Backend.Proof.IselContract
+import FV.Backend.Proof.TermSetRootsDefs
 
 /-!
 # Root and oracle policies for the certified ISLE term sets
@@ -11,13 +12,6 @@ proposes literal term sets; the consumers independently prove closure, root cove
 namespace Backend.Proof.Kill
 
 open Backend Backend.Proof Isle Isle.Interp Isle.Aarch64
-
-/-- The black-box oracle terms: the only builders of data with killed defs. -/
-def killOracles : List TermId := [TId.atomic_rmw_loop, TId.atomic_cas_loop, TId.br_table_impl]
-
-/-- The excluded root rules of `lower`: `nop` (587, hand-checked) and the I128 rules 636, 637
-(never match). -/
-def killExcl : List RuleId := [587, 636, 637]
 
 /-- The terms the statement root rules apply. -/
 def killRootsS : List TermId :=
@@ -31,9 +25,6 @@ end Backend.Proof.Kill
 namespace E2E.LinkCheck
 
 open Backend Backend.Proof Isle Isle.Interp Isle.Aarch64
-
-/-- The `call`/`call_indirect` rules of `lower`. -/
-def callExcl : List RuleId := [1031, 1032, 1033]
 
 /-- The terms the root rules apply: those of `lower` but 1031–1033, and those of the
 closure-root rules of `lower_branch`. -/

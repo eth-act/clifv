@@ -3,6 +3,7 @@ import FV.Backend.Proof.TermSetRoots
 import FV.Backend.Proof.TermSetData
 import FV.Backend.Proof.KillTermIds
 import FV.Backend.Proof.KillGen
+import FV.E2E.LinkOwnCallsRunCheck
 
 /-!
 # The ISLE call inversion per run (`CallRunHyp`): runs that emit no call
@@ -13,8 +14,8 @@ predicate "holds no `MInst.Call`/`MInst.CallInd` data" (`vCIn`) and the run rela
 of the terms applied by the rules of `lower` other than the `call`/`call_indirect` rules
 1031–1033 and by the closure-root rules of `lower_branch` (the `try_call` rules 1034–1036 are
 not). The generated literal set is untrusted. Leaf-wise kernel-checked certificates over the
-exported rule data establish that `callTab` is closed and no call site of its rules builds
-`Call`/`CallInd` data. A call is emitted only through `emit` of such data
+exported rule data (`LinkOwnCallsRunCheck.lean`) establish that `callTab` is closed and no call
+site of its rules builds `Call`/`CallInd` data. A call is emitted only through `emit` of such data
 (`Cov.externCtor_shp`, `ofV_call_cIn`), extern constructors build none (`externCtor_c`) and
 extractors return none (`externExtract_c`, the CLIF data holds no `MInst` data).
 
@@ -33,9 +34,6 @@ set_option maxHeartbeats 4000000
 set_option Elab.async false
 
 /-! ## Call data inside values -/
-
-/-- The `MInst` variants of a call. -/
-def isCallV (k : Nat) : Bool := k == VIdx.MInst.Call || k == VIdx.MInst.CallInd
 
 mutual
 /-- Does the value hold `MInst.Call`/`MInst.CallInd` data? -/
@@ -282,47 +280,16 @@ def callSite (ty : TypeId) (t : TermId) : Prop :=
   ∀ term k, termOf program t = .ok term → term.kind = .enumVariant k →
     ¬(ty = tyMInst ∧ isCallV k = true)
 
-/-- `callSite`, decided. -/
-def callSiteB (ty : TypeId) (t : TermId) : Bool :=
-  match program.term? t with
-  | some term =>
-    match term.kind with
-    | .enumVariant k => !(ty == tyMInst && isCallV k)
-    | _ => true
-  | none => true
-
 theorem callSite_of {ty : TypeId} {t : TermId} (h : callSiteB ty t = true) : callSite ty t := by
   intro term k ht hk ⟨hty, hkv⟩
-  rw [callSiteB, Kill.termOf_program_eq ht] at h
+  unfold callSiteB at h
+  rw [Kill.termOf_program_eq ht] at h
   simp [hk, hty, hkv] at h
-
-/-- A rule's terms are in `callTab` and its call sites build no call data. -/
-def callRuleOkB (rl : Rule) : Bool :=
-  (ruleTerms rl).all (callTab.contains ·) && (ruleTys rl).all fun q => callSiteB q.1 q.2
 
 theorem callRuleOk_of {rl : Rule} (h : callRuleOkB rl = true) :
     (∀ u ∈ ruleTerms rl, u ∈ callTab) ∧ ∀ q ∈ ruleTys rl, callSite q.1 q.2 := by
   simp only [callRuleOkB, Bool.and_eq_true, List.all_eq_true] at h
   exact ⟨fun u hu => by simpa using h.1 u hu, fun q hq => callSite_of (h.2 q hq)⟩
-
-theorem callTab_closedB : callTab.all (fun t => (program.rulesOf t).all callRuleOkB) = true := by
-  simp only [callTab, List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-theorem callRootS_ok :
-    (program.rulesOf TId.lower).all (fun rl => callExcl.contains rl.id || callRuleOkB rl) = true := by
-  rw [show TId.lower = 686 from rfl, data_program.r686]
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
-
-theorem callRootB_ok :
-    (program.rulesOf TId.lower_branch).all (fun rl => !closureRoot rl || callRuleOkB rl) = true := by
-  rw [show TId.lower_branch = 687 from rfl, data_program.r687]
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 theorem callTab_closed : ∀ t ∈ callTab, ∀ rl ∈ program.rulesOf t,
     (∀ u ∈ ruleTerms rl, u ∈ callTab) ∧ ∀ q ∈ ruleTys rl, callSite q.1 q.2 :=

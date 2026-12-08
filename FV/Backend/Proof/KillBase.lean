@@ -1,6 +1,7 @@
 import FV.Backend.Proof.SpillCtlPipe
 import FV.Backend.Proof.SpillAvail
 import FV.Backend.Proof.IselFlowExt
+import FV.Backend.Proof.KillBaseDefs
 
 /-!
 # Killed vregs of the ISLE lowering (V4, `SpillKillFree`): the shared definitions
@@ -24,44 +25,6 @@ no `AtomicRMWLoop`/`AtomicCASLoop`/`JTSequence` data (`V.kIn`; those are built o
 (`V.regsD`) are the `try_call`'s result vregs (`KP`); the state invariant `IsK` and the run
 relation `RsK`.
 -/
-
-namespace Isle
-
-mutual
-/-- The terms an expression applies. -/
-def exprTerms : Expr → List TermId
-  | .term _ t args => t :: exprTermsL args
-  | .let _ bs body => bindTerms bs ++ exprTerms body
-  | _ => []
-/-- `exprTerms` of a list. -/
-def exprTermsL : List Expr → List TermId
-  | [] => []
-  | e :: es => exprTerms e ++ exprTermsL es
-/-- `exprTerms` of `let*` bindings. -/
-def bindTerms : List (VarId × TypeId × Expr) → List TermId
-  | [] => []
-  | (_, _, e) :: bs => exprTerms e ++ bindTerms bs
-end
-
-mutual
-/-- The terms a pattern applies (enum variants, structs, extern extractors). -/
-def patTerms : Pattern → List TermId
-  | .bind _ _ q => patTerms q
-  | .term _ t args => t :: patTermsL args
-  | .and _ ps => patTermsL ps
-  | _ => []
-/-- `patTerms` of a list. -/
-def patTermsL : List Pattern → List TermId
-  | [] => []
-  | q :: qs => patTerms q ++ patTermsL qs
-end
-
-/-- The terms a rule applies: in its argument patterns, its if-lets and its right-hand side. -/
-def ruleTerms (r : Rule) : List TermId :=
-  patTermsL r.args ++ r.iflets.flatMap (fun il => patTerms il.lhs ++ exprTerms il.rhs) ++
-    exprTerms r.rhs
-
-end Isle
 
 namespace Backend.Proof.Kill
 
@@ -110,10 +73,6 @@ def regsDL : List V → List Reg
   | [] => []
   | v :: vs => v.regsD ++ regsDL vs
 end
-
-/-- The `MInst` variants with killed defs: the LL/SC loops and `JTSequence`. -/
-def isKVariant (k : Nat) : Bool :=
-  k == VIdx.MInst.AtomicRMWLoop || k == VIdx.MInst.AtomicCASLoop || k == VIdx.MInst.JTSequence
 
 mutual
 /-- Does the value hold `MInst` data of a variant with killed defs? -/

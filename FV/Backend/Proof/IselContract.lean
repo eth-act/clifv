@@ -4,6 +4,7 @@ import FV.Isle.Generated.Closure
 import FV.Backend.Proof.IselData
 import FV.Backend.Proof.RegallocOperands
 import FV.Backend.Proof.AbiClass
+import FV.Backend.Proof.IselContractDefs
 
 /-!
 # The isel contract: what M4 proves about the ISLE rules, and what M7 consumes
@@ -954,9 +955,6 @@ structure LowerTermOk {W : Type} (isem : ISem CV W) (MR : MemRelTW W) (ctx : Ctx
           MR fr.slots cm w₂
 
 /-! ## Per-rule statements and the M4 target predicate -/
-
-/-- Rule `r` is a root rule of the emitter-subset closure (`Isle.Aarch64.Closure`). -/
-def closureRoot (r : Rule) : Bool := Closure.rules.any fun c => c.isRoot && c.rule == r.id
 
 /-- The vreg of every value with a register is below the lowering state's next fresh vreg
 (`buildCtx` starts `nextVreg` above every value's vreg and lowering only increases it), so

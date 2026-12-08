@@ -1,6 +1,7 @@
 import FV.Backend.Proof.DefGenSem
 import FV.Backend.Proof.KillTermIds
 import FV.Backend.Proof.KillGen
+import FV.Backend.Proof.DefGenWrapCheck
 
 /-!
 # Definedness of the ISLE runs: the constructor-tree terms
@@ -8,9 +9,10 @@ import FV.Backend.Proof.KillGen
 `dWrap`: the `wrap` field of `DModel program ctx c s0`. A constructor-tree term
 (`wrapper program t = some ct`: one rule, no if-lets, parameters bound to distinct variables,
 right-hand side a tree of enum variants/structs over those variables) is internal and not multi
-(decided over the exported program, `wrapper_internal_ok`); its rule's argument match binds the
-`i`-th parameter variable to the `i`-th argument (`matchArgs_binds`) and its right-hand side
-builds the value `ctA` describes without touching the lowering state (`ct_eval`).
+(decided over the exported program, `wrapper_internal_ok` in `DefGenWrapCheck.lean`); its rule's
+argument match binds the `i`-th parameter variable to the `i`-th argument (`matchArgs_binds`) and
+its right-hand side builds the value `ctA` describes without touching the lowering state
+(`ct_eval`).
 -/
 
 namespace Backend.Proof.DefGen
@@ -208,27 +210,6 @@ theorem ct_eval {p : Program} {ctx : Ctx} {c : SC} {cfg : Config} {xs : List Nat
                 cases hw
                 exact ⟨hg1 w rfl as D env' hg, hg2 ws rfl as D env' hg⟩⟩
         · cases hc
-
-/-- The constructor-tree terms of the program are internal and not multi. -/
-def wrapperInternalB (t : TermId) : Bool :=
-  (wrapper program t).isNone ||
-    match program.term? t with
-    | some term => match term.kind with
-      | .decl flags (some .internal) _ => !flags.isMulti
-      | _ => false
-    | none => true
-
-set_option maxHeartbeats 4000000 in
-set_option cbv.maxSteps 4000000 in
-theorem wrapper_internal_ok :
-    (List.range program.ruleLists.size).all wrapperInternalB = true := by
-  conv =>
-    lhs
-    arg 1
-    cbv
-  simp only [List.all_cons, List.all_nil, Bool.and_eq_true, and_true]
-  repeat' apply And.intro
-  all_goals decide +kernel
 
 theorem wrapper_internal {t : TermId} {ct : CT} (hw : wrapper program t = some ct) {term : Term}
     (ht : termOf program t = .ok term) :
