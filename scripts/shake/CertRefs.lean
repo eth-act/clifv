@@ -1,5 +1,6 @@
 /-
-Definitional closure of a module's Boolean certificates (scripts/shake/cert-isolation.py).
+Definitional closure of a module's Boolean certificates (plan step 5.1 of #1290: which modules a
+certificate needs, so it can move to a `<M>Check.lean` without the selector hubs).
 
 usage: lake env lean --run scripts/shake/CertRefs.lean <out.json> <Module>
 
