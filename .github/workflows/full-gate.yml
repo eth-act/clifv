@@ -116,13 +116,20 @@ jobs:
           # --no-deps metadata does not depend on the toolchain: skip installing the pinned one
           RUSTUP_TOOLCHAIN: stable
         run: |
-          # one cargo fv deps job per test target (lib, bins, tests); the verdict job merges them
+          # one cargo fv deps job per test target (lib, bins, tests); the verdict job merges them.
+          # `cargo test --test T` also builds the package's binaries: the test jobs check only their
+          # test executables (`--exe-kind test`), and one more job of the first test's command
+          # (`--no-run --exe-kind bin`) checks the binaries, so no job checks two executables
           set -o pipefail
           targets=$(cd examples/deps && cargo metadata --no-deps --format-version 1 | jq -c '
-            [.packages[].targets[] | select(.test) | select(.kind[0] | IN("lib", "rlib", "proc-macro", "bin", "test"))
-             | {name: "\(.kind[0])-\(.name)",
-                args: (if .kind[0] == "bin" then "--bin \(.name)" elif .kind[0] == "test" then "--test \(.name)" else "--lib" end)}]
-            | unique_by(.args)')
+            [.packages[] | . as $p | any($p.targets[]; .kind[0] == "bin") as $bins
+             | [$p.targets[] | select(.test) | select(.kind[0] | IN("lib", "rlib", "proc-macro", "bin", "test"))
+                | {name: "\(.kind[0])-\(.name)",
+                   args: (if .kind[0] == "bin" then "--bin \(.name)" elif .kind[0] == "test" then "--test \(.name)" else "--lib" end),
+                   fv: (if $bins and .kind[0] == "test" then "--exe-kind test" else "" end)}] as $t
+             | $t + (if $bins then [$t[] | select(.name | startswith("test-"))][:1]
+                       | map({name: "bins-\($p.name)", args: "\(.args) --no-run", fv: "--exe-kind bin"}) else [] end)]
+            | flatten | unique_by(.args)')
           [[ $targets != '[]' ]] || { echo "::error::examples/deps has no test target"; exit 1; }
           echo "deps targets: $targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -1120,9 +1127,11 @@ jobs:
     # #691, #734: typed and Stock-lowered functions in one crate (20 dependencies); 58 min as one
     # job on a runner. One job per cargo test target of examples/deps (job plan reads them with
     # `cargo metadata --no-deps`): examples/compare.sh --cargo-target-args runs `cargo test` and
-    # `cargo fv test` on that target only. Each job requires its compare.sh status 0; the gate
-    # line's verdict (SAME, binary check, pinned counts over all targets) is job
-    # cargo-fv-deps-verdict's.
+    # `cargo fv test` on that target only, plus one build-only job (`--no-run`) whose `cargo fv
+    # --exe-kind bin` checks the binaries a `--test` job builds and defers (`--exe-kind test`), so
+    # each job links and checks one executable. Each job requires its compare.sh status 0; the
+    # gate line's verdict (SAME, binary check, every deferred executable checked by another job,
+    # pinned counts over all targets) is job cargo-fv-deps-verdict's.
     name: cargo fv --lean-link --verified (deps, ${{ matrix.target.name }})
     needs: [plan, exes]
     if: ${{ !cancelled() && needs.exes.result == 'success' }}
@@ -1185,18 +1194,21 @@ jobs:
         env:
           LEAN_NUM_THREADS: '4'
           TARGET_ARGS: ${{ matrix.target.args }}
+          TARGET_FV: ${{ matrix.target.fv }}
           TARGET_NAME: ${{ matrix.target.name }}
         run: |
           export LEAN_NUM_THREADS=4  # fv-lean's GITHUB_ENV sets 2; do not rely on env precedence
           mkdir -p shard-logs
           rm -rf examples/deps/target/fv
-          (while sleep 300; do date -u +%T; ps -eo pid,nlwp,pcpu,rss,etimes,comm --sort=-pcpu | awk 'NR <= 9' || true; done) \
+          (while sleep 60; do date -u +%T; ps -eo pid,nlwp,pcpu,rss,etimes,comm --sort=-pcpu | awk 'NR <= 9' || true; done) \
             > shard-logs/deps.ps 2>&1 &
           sampler=$!
           start=$(date +%s)
           rc=0
+          # $TARGET_FV unquoted: none or several words
+          # shellcheck disable=SC2086
           PATH="$PWD/rust/target/release:$PATH" FV_ROOT="$PWD" /usr/bin/time -v -o shard-logs/deps.time \
-            examples/compare.sh examples/deps --cargo-target-args "$TARGET_ARGS" --lean-link --verified \
+            examples/compare.sh examples/deps --cargo-target-args "$TARGET_ARGS" --lean-link --verified $TARGET_FV \
             > shard-logs/deps.log 2>&1 || rc=$?
           kill "$sampler" 2> /dev/null || true
           logs=$(sed -n 's/.*(logs: \(.*\))$/\1/p' shard-logs/deps.log | tail -n 1)

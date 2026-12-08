@@ -109,6 +109,11 @@ pub struct Config {
     /// `FV_SERVE_RETIRE_MB` (default [`DEFAULT_SERVE_RETIRE_MB`]): the peak RSS the idle
     /// workers of one `fv-rustc` process may hold together (the oldest are stopped beyond it).
     pub serve_retire_mb: u64,
+    /// `--exe-kind KIND`: only the executables of this kind (`bin`: binaries; `test`: test
+    /// harnesses) get the executable-level work, the region with `--lean-link` and the binary
+    /// check; the build's other executables are linked from their objects alone (cg_clif's code
+    /// with `--lean-link`) and reported as deferred. `None`: every executable.
+    pub exe_kind: Option<String>,
 }
 
 fn var(k: &str) -> Result<String, String> {
@@ -167,6 +172,12 @@ impl Config {
         self.lean_link || self.mode == Mode::Plain
     }
 
+    /// Whether an executable of rustc kind `kind` (`bin` or `test`, [`crate::report::UnitReport::kind`])
+    /// gets the region and the binary check (`--exe-kind`).
+    pub fn links_exe(&self, kind: &str) -> bool {
+        self.exe_kind.as_deref().is_none_or(|k| k == kind)
+    }
+
     /// The environment `fv-rustc` reads.
     pub fn to_env(&self) -> Vec<(String, String)> {
         let members = self.members.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join("\n");
@@ -192,6 +203,7 @@ impl Config {
             ("FV_MIDVAL".into(), if self.midval { "1" } else { "0" }.into()),
             ("FV_BACKEND_SERVE".into(), if self.backend_serve { "1" } else { "0" }.into()),
             ("FV_SERVE_RETIRE_MB".into(), self.serve_retire_mb.to_string()),
+            ("FV_EXE_KIND".into(), self.exe_kind.clone().unwrap_or_default()),
             (
                 "FV_PKG_SKIP".into(),
                 self.pkg_skip.iter().map(|(d, p)| format!("{}\t{p}", d.display())).collect::<Vec<_>>().join("\n"),
@@ -228,6 +240,7 @@ impl Config {
                 serve_retire_mb: var("FV_SERVE_RETIRE_MB")?
                     .parse()
                     .map_err(|_| "FV_SERVE_RETIRE_MB: not a number".to_string())?,
+                exe_kind: Some(var("FV_EXE_KIND")?).filter(|k| !k.is_empty()),
                 pkg_skip: var("FV_PKG_SKIP")?
                     .lines()
                     .filter_map(|l| l.split_once('\t').map(|(d, p)| (PathBuf::from(d), p.to_string())))

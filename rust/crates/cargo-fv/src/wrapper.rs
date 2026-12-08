@@ -241,6 +241,7 @@ fn new_report(cfg: &Config, m: &UnitMeta, artifact: &Path) -> UnitReport {
         cgu_errors: vec![],
         functions: vec![],
         binary: None,
+        deferred: None,
     }
 }
 
@@ -700,6 +701,9 @@ pub fn linker_main(meta_json: &str, argv: Vec<OsString>) -> i32 {
         }
         return 1;
     }
+    // `--exe-kind`: an executable of another kind is linked from its objects alone, without the
+    // region, and gets no binary check: the build of its own kind writes and checks it
+    let full = cfg.links_exe(&meta.kind);
     // the link map attributes every function of the executable to its input object
     let _ = fs::create_dir_all(&cfg.tmp_dir);
     let map = cfg.tmp_dir.join(format!("link-{}.map", pipeline::tag_of(&output.display().to_string())));
@@ -712,7 +716,7 @@ pub fn linker_main(meta_json: &str, argv: Vec<OsString>) -> i32 {
     let (code, coverage, region, ld_args) = loop {
         round += 1;
         // `--lean-link`: the program part, one region the Lean linker writes after the link
-        let part = if cfg.lean_link {
+        let part = if cfg.lean_link && full {
             match leanlink::program_part(&cfg, &meta.unit, &args, &exclude) {
                 Ok(p) => p,
                 Err(e) => {
@@ -855,7 +859,16 @@ pub fn linker_main(meta_json: &str, argv: Vec<OsString>) -> i32 {
         }
         break (code, coverage, region, ld_args);
     };
-    if code == 0 {
+    if code == 0 && !full {
+        eprint_fv(&format!(
+            "{}: deferred (--exe-kind {}): a {} executable, linked from its objects alone, no region and no binary check in this build",
+            output.display(),
+            cfg.exe_kind.as_deref().unwrap_or_default(),
+            meta.kind
+        ));
+        r.deferred = Some(output.display().to_string());
+        write_report(&cfg, &r);
+    } else if code == 0 {
         let mut b = check_binary(&output);
         b.lean_link = coverage;
         b.lean_link_region = region;

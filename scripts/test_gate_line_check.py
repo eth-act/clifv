@@ -803,6 +803,50 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(self.run_script("cargo-fv", "deps", "--merge", *args[:2]).returncode, 2)
             self.assertEqual(self.run_script("cargo-fv", "deps", "--merge", *args[:5]).returncode, 2)
 
+    def test_merge_deferred_executables(self):
+        # `cargo fv --exe-kind`: the `--test crates` shard links the binary deps_demo (cargo builds
+        # it for the integration test) without the region and the binary check; a build-only shard
+        # of the same command checks it and defers the test executable. Merged, every executable
+        # is checked once and the deferred lines are gone; without the checking shard they fail
+        e, lean, verified = gc.read_expected((HERE / "gate-expected-counts.txt").read_text(), "deps")[0]
+        units = {"serde-0123": (verified, verified)}
+        rep = json.dumps({"totals": {"functions": verified, "verified": verified, "unverified": 0},
+                          "units": [{"unit": u, "counts": {"functions": f, "verified": v, "unverified": 0}}
+                                    for u, (f, v) in units.items()]})
+
+        def deferred(package, stem, h):
+            return f"cargo fv: executable {OUT}/{package}/{h}/out/{stem}-{h}: deferred (--exe-kind x): no region\n"
+        # (checked, deferred, SAME) per shard: lib harness, bin harness, --test crates, binaries
+        shards = [([("deps-demo", "deps_demo", "c3")], [], 2), ([("deps-demo", "deps_demo", "d4")], [], 1),
+                  ([("deps-demo", "crates", "a1")], [("deps-demo", "deps_demo", "b2")], 13),
+                  ([("deps-demo", "deps_demo", "b2")], [("deps-demo", "crates", "a1")], 0)]
+        with tempfile.TemporaryDirectory() as t:
+            t = pathlib.Path(t)
+            args = []
+            for i, (checked, defer, same) in enumerate(shards):
+                log, fvlog, r = t / f"deps{i}.log", t / f"fv{i}.log", t / f"report{i}.json"
+                log.write_text("".join(covered(p, s, 0, h=h * 8) for p, s, h in checked)
+                               + "".join(exe(p, s, h=h * 8) for p, s, h in checked)
+                               + "".join(deferred(p, s, h * 8) for p, s, h in defer) + count(len(checked), len(checked))
+                               + f"cargo fv: {verified} of {verified} functions compiled by the Lean backend ({verified} verified): x\n"
+                               + f"SAME: {same} test outcomes identical (logs: /t)\n")
+                fvlog.write_text(LEAN_LD)
+                r.write_text(rep)
+                args += [log, fvlog, r]
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args)
+            self.assertEqual(r.returncode, 0, r.stdout)
+            self.assertIn(f"binary check: {e} of {e} executable(s) verified", r.stdout)
+            self.assertIn("SAME: 16 test outcomes", r.stdout)
+            # without the build-only shard the binary is checked by no shard
+            r = self.run_script("cargo-fv", "deps", "--lean-link", "--merge", *args[:9])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("executable deps-demo/deps_demo", r.stdout)
+            self.assertIn("deferred (cargo fv --exe-kind) and checked by no build of this line", r.stdout)
+            # one run with a deferred executable: nothing checks it
+            r = self.run_script("cargo-fv", "deps", "--lean-link", args[6], args[7])
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("deferred (cargo fv --exe-kind) and checked by no build of this line", r.stdout)
+
     def test_arm_fault_cosim(self):
         with tempfile.TemporaryDirectory() as t:
             log = pathlib.Path(t) / "faultcosim.log"
