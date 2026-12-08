@@ -1159,17 +1159,17 @@ jobs:
           path: .lake/build/bin
       - name: Tools
         timeout-minutes: 35
-        # the pinned nightly next to the apt packages; rustc-dev only builds cg_clif, which
+        # the pinned nightly and the target of the checkout's toolchain (which rustup installs
+        # first) next to the apt packages; rustc-dev only builds cg_clif, which
         # scripts/build-cg-clif.sh installs itself when the cache below misses
         run: |
-          rustup toolchain install nightly-2026-09-26 --profile minimal \
-            --target aarch64-unknown-linux-musl > "$RUNNER_TEMP/rustup.log" 2>&1 &
-          nightly=$!
+          (rustup toolchain install nightly-2026-09-26 --profile minimal --target aarch64-unknown-linux-musl &&
+            rustup target add aarch64-unknown-linux-musl) > "$RUNNER_TEMP/rustup.log" 2>&1 &
+          rust=$!
           .github/scripts/apt-install.sh qemu-user-static llvm-18
-          rc=0; wait "$nightly" || rc=$?
+          rc=0; wait "$rust" || rc=$?
           cat "$RUNNER_TEMP/rustup.log"
           (( rc == 0 ))
-          rustup target add aarch64-unknown-linux-musl
       - name: Rust build cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
